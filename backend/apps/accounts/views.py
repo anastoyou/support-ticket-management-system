@@ -1,14 +1,105 @@
 from django.db.models import Q
 from django.contrib.auth import authenticate, get_user_model
-from rest_framework import viewsets
+from rest_framework import viewsets, exceptions
+from rest_framework.decorators import action
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.authtoken.models import Token
-from django.contrib.auth import authenticate
 import re
 from .models import Role, CustomUser, PasswordResetOTP, WhatsAppLog
-from .serializers import RoleSerializer, CustomUserSerializer
+from .serializers import (
+    RoleSerializer,
+    CustomUserSerializer,
+    save_user_signature,
+    clear_user_signature,
+    is_administrator_actor,
+)
+
+
+def _serialize_auth_user_payload(user, use_subdept_dicts=True):
+    profile_image_url = None
+    if user.profile_image:
+        try:
+            profile_image_url = user.profile_image.url
+        except Exception:
+            profile_image_url = None
+
+    signature_url = None
+    if getattr(user, 'signature', None):
+        try:
+            signature_url = user.signature.url
+        except Exception:
+            signature_url = None
+    has_sig = bool(getattr(user, 'has_signature', False) and signature_url)
+    sig_verified = bool(has_sig and getattr(user, 'signature_verified', False))
+    verified_by = getattr(user, 'signature_verified_by', None) if sig_verified else None
+
+    managed_store_data = None
+    managed_store = getattr(user, 'managed_store', None)
+    if managed_store:
+        managed_store_data = {
+            'store_id': managed_store.store_id,
+            'store_name': managed_store.store_name,
+            'type': managed_store.type,
+            'area_name': managed_store.area.area_name if managed_store.area else None,
+            'address': managed_store.address,
+            'phone': managed_store.phone,
+            'whatsapp_number': managed_store.whatsapp_number,
+            'longitude': str(managed_store.longitude) if managed_store.longitude is not None else None,
+            'latitude': str(managed_store.latitude) if managed_store.latitude is not None else None,
+            'store_updated_at': managed_store.store_updated_at.isoformat() if managed_store.store_updated_at else None,
+        }
+
+    if use_subdept_dicts:
+        sub_depts_data = [
+            {
+                "sub_department_id": sd.sub_department_id,
+                "sub_department_name": sd.sub_department_name,
+                "department": {
+                    "department_id": sd.department.department_id,
+                    "department_name": sd.department.department_name,
+                    "short_code": sd.department.short_code,
+                }
+            }
+            for sd in user.sub_departments.select_related('department').all()
+        ]
+    else:
+        sub_depts_data = [sd.sub_department_name for sd in user.sub_departments.all()]
+
+    return {
+        "user_id": user.user_id,
+        "username": user.username,
+        "email": user.email,
+        "employee_no": user.employee_no,
+        "full_name": user.full_name,
+        "phone": user.phone,
+        "whatsapp_number": user.whatsapp_number,
+        "role": user.role.role_name if user.role else None,
+        "active": user.active,
+        "is_superuser": user.is_superuser,
+        "profile_image": profile_image_url,
+        "profile_updated_at": user.profile_updated_at.isoformat() if user.profile_updated_at else None,
+        "signature": signature_url,
+        "has_signature": has_sig,
+        "signature_verified": sig_verified,
+        "signature_verified_by": verified_by.pk if verified_by else None,
+        "signature_verified_by_name": (verified_by.full_name or verified_by.username) if verified_by else None,
+        "signature_verified_at": (
+            user.signature_verified_at.isoformat()
+            if (sig_verified and getattr(user, 'signature_verified_at', None))
+            else None
+        ),
+        "signature_status": (
+            "verified" if sig_verified else ("pending_verification" if has_sig else "missing")
+        ),
+        "last_login": user.last_login.isoformat() if user.last_login else None,
+        "sub_departments": sub_depts_data,
+        "natures": [sn.nature.nature_name for sn in user.skilled_natures.select_related('nature').all()],
+        "tickets_created_count": user.created_tickets.count(),
+        "tickets_assigned_count": user.allocations.count(),
+        "managed_store": managed_store_data,
+    }
 
 
 class RoleViewSet(viewsets.ModelViewSet):
@@ -75,6 +166,127 @@ class CustomUserViewSet(viewsets.ModelViewSet):
             )
 
         return qs.distinct()
+
+    @action(detail=True, methods=['post', 'delete'], url_path='signature')
+    def signature_action(self, request, pk=None):
+        actor = request.user
+        if not actor or actor.is_anonymous:
+            return Response({'detail': 'Unauthorized'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        role_name = (actor.role.role_name.lower() if hasattr(actor, 'role') and actor.role else '')
+        can_manage = (
+            actor.is_superuser or
+            any(r in role_name for r in ('administrator', 'admin', 'office admin', 'office administrator')) or
+            actor.has_perm('accounts.change_customuser')
+        )
+        target_user = self.get_object()
+        if not can_manage and actor.pk != target_user.pk:
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+
+        if request.method == 'DELETE':
+            clear_user_signature(target_user)
+            return Response({
+                'has_signature': False,
+                'signature': None,
+                'signature_verified': False,
+                'signature_verified_by': None,
+                'signature_verified_by_name': None,
+                'signature_verified_at': None,
+                'signature_status': 'missing',
+                'user_id': target_user.pk,
+            }, status=status.HTTP_200_OK)
+
+        sig_file = request.FILES.get('signature')
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            save_user_signature(
+                target_user,
+                signature_file=sig_file,
+                actor=actor,
+                auto_verify=is_administrator_actor(actor),
+            )
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+        vb = target_user.signature_verified_by if target_user.signature_verified else None
+        return Response({
+            'has_signature': bool(target_user.has_signature),
+            'signature': target_user.signature.url if target_user.signature else None,
+            'signature_verified': bool(target_user.signature_verified),
+            'signature_verified_by': vb.pk if vb else None,
+            'signature_verified_by_name': (vb.full_name or vb.username) if vb else None,
+            'signature_verified_at': (
+                target_user.signature_verified_at.isoformat()
+                if (target_user.signature_verified and target_user.signature_verified_at)
+                else None
+            ),
+            'signature_status': target_user.get_signature_status(),
+            'user_id': target_user.pk,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='verify-signature')
+    def verify_signature_action(self, request, pk=None):
+        actor = request.user
+        if not actor or actor.is_anonymous:
+            return Response({'detail': 'Unauthorized'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        if not is_administrator_actor(actor) and not actor.has_perm('accounts.verify_user_signature'):
+            return Response(
+                {'detail': 'Permission denied. Only Administrators can verify uploaded signatures.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        target_user = self.get_object()
+        raw_verified = request.data.get('verified', True)
+        verified = raw_verified if isinstance(raw_verified, bool) else str(raw_verified).strip().lower() in ('1', 'true', 'yes', 'on')
+        clear_sig = request.data.get('clear_signature', False)
+        if not isinstance(clear_sig, bool):
+            clear_sig = str(clear_sig).strip().lower() in ('1', 'true', 'yes', 'on')
+
+        from django.utils import timezone
+        if verified:
+            if not target_user.has_signature or not target_user.signature:
+                return Response(
+                    {'detail': 'Cannot verify signature because no signature image has been uploaded yet.'},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            target_user.signature_verified = True
+            target_user.signature_verified_by = actor
+            target_user.signature_verified_at = timezone.now()
+            target_user.save(update_fields=[
+                'signature_verified',
+                'signature_verified_by',
+                'signature_verified_at',
+            ])
+        else:
+            if clear_sig:
+                clear_user_signature(target_user)
+            else:
+                target_user.signature_verified = False
+                target_user.signature_verified_by = None
+                target_user.signature_verified_at = None
+                target_user.save(update_fields=[
+                    'signature_verified',
+                    'signature_verified_by',
+                    'signature_verified_at',
+                ])
+
+        vb = target_user.signature_verified_by if target_user.signature_verified else None
+        return Response({
+            'user_id': target_user.pk,
+            'has_signature': bool(target_user.has_signature and target_user.signature),
+            'signature': target_user.signature.url if target_user.signature else None,
+            'signature_verified': bool(target_user.signature_verified),
+            'signature_verified_by': vb.pk if vb else None,
+            'signature_verified_by_name': (vb.full_name or vb.username) if vb else None,
+            'signature_verified_at': (
+                target_user.signature_verified_at.isoformat()
+                if (target_user.signature_verified and target_user.signature_verified_at)
+                else None
+            ),
+            'signature_status': target_user.get_signature_status(),
+        }, status=status.HTTP_200_OK)
 
 
 class SignupView(APIView):
@@ -309,62 +521,11 @@ class LoginView(APIView):
         # Generate or get token
         token, created = Token.objects.get_or_create(user=user)
 
-        # Build image URL if it exists
-        profile_image_url = None
-        if user.profile_image:
-            profile_image_url = user.profile_image.url
-
-        managed_store_data = None
-        managed_store = getattr(user, 'managed_store', None)
-        if managed_store:
-            managed_store_data = {
-                'store_id': managed_store.store_id,
-                'store_name': managed_store.store_name,
-                'type': managed_store.type,
-                'area_name': managed_store.area.area_name if managed_store.area else None,
-                'address': managed_store.address,
-                'phone': managed_store.phone,
-                'whatsapp_number': managed_store.whatsapp_number,
-                'longitude': str(managed_store.longitude) if managed_store.longitude is not None else None,
-                'latitude': str(managed_store.latitude) if managed_store.latitude is not None else None,
-                'store_updated_at': managed_store.store_updated_at.isoformat() if managed_store.store_updated_at else None,
-            }
-
         return Response({
             "token": token.key,
             "permissions": list(user.get_all_permissions()),
             "accessible_stores": [{"store_id": s.store_id, "store_name": s.store_name} for s in user.accessible_stores.all()],
-            "user": {
-                "user_id": user.user_id,
-                "username": user.username,
-                "email": user.email,
-                "employee_no": user.employee_no,
-                "full_name": user.full_name,
-                "phone": user.phone,
-                "whatsapp_number": user.whatsapp_number,
-                "role": user.role.role_name if user.role else None,
-                "active": user.active,
-                "is_superuser": user.is_superuser,
-                "profile_image": profile_image_url,
-                "profile_updated_at": user.profile_updated_at.isoformat() if user.profile_updated_at else None,
-                "last_login": user.last_login.isoformat() if user.last_login else None,
-                "sub_departments": [
-                    {
-                        "sub_department_id": sd.sub_department_id,
-                        "sub_department_name": sd.sub_department_name,
-                        "department": {
-                            "department_id": sd.department.department_id,
-                            "department_name": sd.department.department_name,
-                            "short_code": sd.department.short_code,
-                        }
-                    }
-                    for sd in user.sub_departments.select_related('department').all()
-                ],
-                "natures": [sn.nature.nature_name for sn in user.skilled_natures.select_related('nature').all()],
-                "tickets_created_count": user.created_tickets.count(),
-                "tickets_assigned_count": user.allocations.count(),
-                "managed_store": managed_store_data,
-            }
+            "user": _serialize_auth_user_payload(user, use_subdept_dicts=True),
         }, status=status.HTTP_200_OK)
 
 
@@ -377,61 +538,10 @@ class ProfileView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED
             )
 
-        # Build image URL if it exists
-        profile_image_url = None
-        if user.profile_image:
-            profile_image_url = user.profile_image.url
-
-        managed_store_data = None
-        managed_store = getattr(user, 'managed_store', None)
-        if managed_store:
-            managed_store_data = {
-                'store_id': managed_store.store_id,
-                'store_name': managed_store.store_name,
-                'type': managed_store.type,
-                'area_name': managed_store.area.area_name if managed_store.area else None,
-                'address': managed_store.address,
-                'phone': managed_store.phone,
-                'whatsapp_number': managed_store.whatsapp_number,
-                'longitude': str(managed_store.longitude) if managed_store.longitude is not None else None,
-                'latitude': str(managed_store.latitude) if managed_store.latitude is not None else None,
-                'store_updated_at': managed_store.store_updated_at.isoformat() if managed_store.store_updated_at else None,
-            }
-
         return Response({
             "permissions": list(user.get_all_permissions()),
             "accessible_stores": [{"store_id": s.store_id, "store_name": s.store_name} for s in user.accessible_stores.all()],
-            "user": {
-                "user_id": user.user_id,
-                "username": user.username,
-                "email": user.email,
-                "employee_no": user.employee_no,
-                "full_name": user.full_name,
-                "phone": user.phone,
-                "whatsapp_number": user.whatsapp_number,
-                "role": user.role.role_name if user.role else None,
-                "active": user.active,
-                "is_superuser": user.is_superuser,
-                "profile_image": profile_image_url,
-                "profile_updated_at": user.profile_updated_at.isoformat() if user.profile_updated_at else None,
-                "last_login": user.last_login.isoformat() if user.last_login else None,
-                "sub_departments": [
-                    {
-                        "sub_department_id": sd.sub_department_id,
-                        "sub_department_name": sd.sub_department_name,
-                        "department": {
-                            "department_id": sd.department.department_id,
-                            "department_name": sd.department.department_name,
-                            "short_code": sd.department.short_code,
-                        }
-                    }
-                    for sd in user.sub_departments.select_related('department').all()
-                ],
-                "natures": [sn.nature.nature_name for sn in user.skilled_natures.select_related('nature').all()],
-                "tickets_created_count": user.created_tickets.count(),
-                "tickets_assigned_count": user.allocations.count(),
-                "managed_store": managed_store_data,
-            }
+            "user": _serialize_auth_user_payload(user, use_subdept_dicts=True),
         }, status=status.HTTP_200_OK)
 
     def patch(self, request):
@@ -497,50 +607,63 @@ class ProfileView(APIView):
         user.profile_updated_at = timezone.now()
         user.save()
 
-        # Build image URL if it exists
-        profile_image_url = None
-        if user.profile_image:
-            profile_image_url = user.profile_image.url
-
-        managed_store_data = None
-        managed_store = getattr(user, 'managed_store', None)
-        if managed_store:
-            managed_store_data = {
-                'store_id': managed_store.store_id,
-                'store_name': managed_store.store_name,
-                'type': managed_store.type,
-                'area_name': managed_store.area.area_name if managed_store.area else None,
-                'address': managed_store.address,
-                'phone': managed_store.phone,
-                'whatsapp_number': managed_store.whatsapp_number,
-                'longitude': str(managed_store.longitude) if managed_store.longitude is not None else None,
-                'latitude': str(managed_store.latitude) if managed_store.latitude is not None else None,
-                'store_updated_at': managed_store.store_updated_at.isoformat() if managed_store.store_updated_at else None,
-            }
-
         return Response({
             "permissions": list(user.get_all_permissions()),
             "accessible_stores": [{"store_id": s.store_id, "store_name": s.store_name} for s in user.accessible_stores.all()],
-            "user": {
-                "user_id": user.user_id,
-                "username": user.username,
-                "email": user.email,
-                "employee_no": user.employee_no,
-                "full_name": user.full_name,
-                "phone": user.phone,
-                "whatsapp_number": user.whatsapp_number,
-                "role": user.role.role_name if user.role else None,
-                "active": user.active,
-                "is_superuser": user.is_superuser,
-                "profile_image": profile_image_url,
-                "profile_updated_at": user.profile_updated_at.isoformat() if user.profile_updated_at else None,
-                "last_login": user.last_login.isoformat() if user.last_login else None,
-                "sub_departments": [sd.sub_department_name for sd in user.sub_departments.all()],
-                "natures": [sn.nature.nature_name for sn in user.skilled_natures.select_related('nature').all()],
-                "tickets_created_count": user.created_tickets.count(),
-                "tickets_assigned_count": user.allocations.count(),
-                "managed_store": managed_store_data,
-            }
+            "user": _serialize_auth_user_payload(user, use_subdept_dicts=False),
+        }, status=status.HTTP_200_OK)
+
+
+class ProfileSignatureView(APIView):
+    def post(self, request):
+        user = request.user
+        if not user or user.is_anonymous:
+            return Response({"detail": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        sig_file = request.FILES.get('signature')
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            save_user_signature(
+                user,
+                signature_file=sig_file,
+                actor=user,
+                auto_verify=is_administrator_actor(user),
+            )
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        vb = user.signature_verified_by if user.signature_verified else None
+        return Response({
+            "has_signature": bool(user.has_signature),
+            "signature": user.signature.url if user.signature else None,
+            "signature_verified": bool(user.signature_verified),
+            "signature_verified_by": vb.pk if vb else None,
+            "signature_verified_by_name": (vb.full_name or vb.username) if vb else None,
+            "signature_verified_at": (
+                user.signature_verified_at.isoformat()
+                if (user.signature_verified and user.signature_verified_at)
+                else None
+            ),
+            "signature_status": user.get_signature_status(),
+            "user": _serialize_auth_user_payload(user, use_subdept_dicts=True),
+        }, status=status.HTTP_200_OK)
+
+    def delete(self, request):
+        user = request.user
+        if not user or user.is_anonymous:
+            return Response({"detail": "Unauthorized"}, status=status.HTTP_401_UNAUTHORIZED)
+
+        clear_user_signature(user)
+        return Response({
+            "has_signature": False,
+            "signature": None,
+            "signature_verified": False,
+            "signature_verified_by": None,
+            "signature_verified_by_name": None,
+            "signature_verified_at": None,
+            "signature_status": "missing",
+            "user": _serialize_auth_user_payload(user, use_subdept_dicts=True),
         }, status=status.HTTP_200_OK)
 
 

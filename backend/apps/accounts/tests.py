@@ -127,3 +127,153 @@ class ProfileImageValidatorTestCase(TestCase):
         self.assertNotIn("name 'Image' is not defined", str(cm.exception))
 
 
+import tempfile
+import shutil
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from .models import Role
+
+
+class UserSignatureUploadAndVerificationTests(APITestCase):
+    def setUp(self):
+        self.temp_media = tempfile.mkdtemp(prefix="sig_test_media_")
+        self.addCleanup(lambda: shutil.rmtree(self.temp_media, ignore_errors=True))
+
+        self.admin_role, _ = Role.objects.get_or_create(role_name="Administrator")
+        self.tech_role, _ = Role.objects.get_or_create(role_name="Technician")
+        self.cash_role, _ = Role.objects.get_or_create(role_name="Cash Officer")
+
+        self.admin = User.objects.create_user(
+            username="admin_sig",
+            employee_no="90001",
+            full_name="Admin User",
+            email="admin_sig@example.com",
+            role=self.admin_role,
+            active=True,
+        )
+        self.tech = User.objects.create_user(
+            username="tech_sig",
+            employee_no="90002",
+            full_name="Tech User",
+            email="tech_sig@example.com",
+            role=self.tech_role,
+            active=True,
+        )
+        self.cash_officer = User.objects.create_user(
+            username="cash_sig",
+            employee_no="90003",
+            full_name="Cash Officer User",
+            email="cash_sig@example.com",
+            role=self.cash_role,
+            active=True,
+        )
+
+    def _make_signature_image(self, filename="sig.png", color=(20, 30, 50), blank=False):
+        img = Image.new("RGBA", (180, 70), (255, 255, 255, 255))
+        if not blank:
+            for x in range(25, 150):
+                for y in range(25, 42):
+                    img.putpixel((x, y), (*color, 255))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return SimpleUploadedFile(filename, buf.getvalue(), content_type="image/png")
+
+    def test_self_upload_pending_then_admin_verify_and_reject(self):
+        with override_settings(MEDIA_ROOT=self.temp_media):
+            # Blank signature rejected
+            self.client.force_authenticate(user=self.tech)
+            blank_res = self.client.post(
+                "/api/accounts/profile/signature/",
+                {"signature": self._make_signature_image("blank.png", blank=True)},
+                format="multipart",
+            )
+            self.assertEqual(blank_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+            # Technician uploads valid signature -> pending_verification + transparent PNG stored
+            up_res = self.client.post(
+                "/api/accounts/profile/signature/",
+                {"signature": self._make_signature_image("tech.png")},
+                format="multipart",
+            )
+            self.assertEqual(up_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(up_res.data["has_signature"])
+            self.assertFalse(up_res.data["signature_verified"])
+            self.assertEqual(up_res.data["signature_status"], "pending_verification")
+            self.assertTrue(up_res.data["signature"])
+
+            self.tech.refresh_from_db()
+            with Image.open(self.tech.signature.path) as saved_img:
+                self.assertEqual(saved_img.mode, "RGBA")
+                self.assertEqual(saved_img.getpixel((0, 0))[3], 0)
+
+            # Cash officer uploads valid signature -> pending_verification
+            self.client.force_authenticate(user=self.cash_officer)
+            co_res = self.client.post(
+                "/api/accounts/profile/signature/",
+                {"signature": self._make_signature_image("co.png")},
+                format="multipart",
+            )
+            self.assertEqual(co_res.status_code, status.HTTP_200_OK)
+            self.assertEqual(co_res.data["signature_status"], "pending_verification")
+
+            # Non-admin cannot verify signatures
+            forbidden_res = self.client.post(
+                f"/api/accounts/customuser/{self.tech.pk}/verify-signature/",
+                {"verified": True},
+                format="json",
+            )
+            self.assertEqual(forbidden_res.status_code, status.HTTP_403_FORBIDDEN)
+
+            # Admin verifies technician signature
+            self.client.force_authenticate(user=self.admin)
+            v_res = self.client.post(
+                f"/api/accounts/customuser/{self.tech.pk}/verify-signature/",
+                {"verified": True},
+                format="json",
+            )
+            self.assertEqual(v_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(v_res.data["signature_verified"])
+            self.assertEqual(v_res.data["signature_status"], "verified")
+            self.assertEqual(v_res.data["signature_verified_by"], self.admin.pk)
+
+            # Admin revokes verification without clearing file
+            rev_res = self.client.post(
+                f"/api/accounts/customuser/{self.tech.pk}/verify-signature/",
+                {"verified": False, "clear_signature": False},
+                format="json",
+            )
+            self.assertEqual(rev_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(rev_res.data["has_signature"])
+            self.assertFalse(rev_res.data["signature_verified"])
+            self.assertEqual(rev_res.data["signature_status"], "pending_verification")
+
+            # Admin rejects and clears cash officer signature
+            rej_res = self.client.post(
+                f"/api/accounts/customuser/{self.cash_officer.pk}/verify-signature/",
+                {"verified": False, "clear_signature": True},
+                format="json",
+            )
+            self.assertEqual(rej_res.status_code, status.HTTP_200_OK)
+            self.assertFalse(rej_res.data["has_signature"])
+            self.assertEqual(rej_res.data["signature_status"], "missing")
+
+            # Admin uploading via workforce customuser endpoint auto-verifies
+            wf_res = self.client.post(
+                f"/api/accounts/customuser/{self.cash_officer.pk}/signature/",
+                {"signature": self._make_signature_image("wf_co.png")},
+                format="multipart",
+            )
+            self.assertEqual(wf_res.status_code, status.HTTP_200_OK)
+            self.assertTrue(wf_res.data["has_signature"])
+            self.assertTrue(wf_res.data["signature_verified"])
+            self.assertEqual(wf_res.data["signature_status"], "verified")
+
+            # Admin deletes via workforce customuser endpoint
+            del_res = self.client.delete(
+                f"/api/accounts/customuser/{self.cash_officer.pk}/signature/"
+            )
+            self.assertEqual(del_res.status_code, status.HTTP_200_OK)
+            self.assertFalse(del_res.data["has_signature"])
+            self.assertEqual(del_res.data["signature_status"], "missing")
+
+

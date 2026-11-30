@@ -64,6 +64,15 @@ def move_profile_image_to_correct_path(instance):
                 pass
 
 
+def get_signature_image_path(instance, filename):
+    import uuid
+    cleaned_user = re.sub(
+        r'[^a-zA-Z0-9_\-]', '_', (instance.username or 'user').lower()
+    ).strip('_') or 'user'
+    uid = instance.pk or 'new'
+    return f"signatures/{uid}_{cleaned_user}_{uuid.uuid4().hex[:8]}.png"
+
+
 class Role(models.Model):
     role_id = models.AutoField(primary_key=True)
     role_name = models.CharField(max_length=100, unique=True)
@@ -92,6 +101,14 @@ class CustomUser(AbstractUser):
     profile_image = models.ImageField(
         upload_to=get_profile_image_path, null=True, blank=True,
         validators=[validate_profile_image_is_human])
+    signature = models.ImageField(
+        upload_to=get_signature_image_path, null=True, blank=True)
+    has_signature = models.BooleanField(default=False)
+    signature_verified = models.BooleanField(default=False)
+    signature_verified_by = models.ForeignKey(
+        'self', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='verified_user_signatures')
+    signature_verified_at = models.DateTimeField(null=True, blank=True)
     role = models.ForeignKey(
         Role, on_delete=models.SET_NULL, null=True, blank=True, related_name='users')
     accessible_stores = models.ManyToManyField(
@@ -125,6 +142,7 @@ class CustomUser(AbstractUser):
             ("change_active", "Can change active"),
             ("can_edit_full_manager_details", "Can edit full manager details"),
             ("can_edit_half_manager_details", "Can edit half manager details"),
+            ("verify_user_signature", "Can verify employee uploaded signature"),
         ]
 
     def clean(self):
@@ -135,7 +153,26 @@ class CustomUser(AbstractUser):
     def save(self, *args, **kwargs):
         if self.employee_no == "" or (isinstance(self.employee_no, str) and not self.employee_no.strip()):
             self.employee_no = None
+        self.has_signature = bool(self.signature)
+        if not self.has_signature:
+            self.signature_verified = False
+            self.signature_verified_by = None
+            self.signature_verified_at = None
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None and 'signature' in update_fields:
+            uf = list(update_fields)
+            for extra in ('has_signature', 'signature_verified', 'signature_verified_by', 'signature_verified_at'):
+                if extra not in uf:
+                    uf.append(extra)
+            kwargs['update_fields'] = uf
         super().save(*args, **kwargs)
+
+    def get_signature_status(self):
+        if not self.has_signature or not self.signature:
+            return 'missing'
+        if self.signature_verified:
+            return 'verified'
+        return 'pending_verification'
 
     def __str__(self):
         return self.full_name if self.full_name else self.username

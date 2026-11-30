@@ -29,6 +29,13 @@ export interface UserDetails {
   role: string | null;
   active: boolean;
   profile_image: string | null;
+  signature?: string | null;
+  has_signature?: boolean;
+  signature_verified?: boolean;
+  signature_verified_by?: number | null;
+  signature_verified_by_name?: string | null;
+  signature_verified_at?: string | null;
+  signature_status?: 'verified' | 'pending_verification' | 'missing';
   sub_departments: string[];
   natures?: string[];
   tickets_created_count?: number;

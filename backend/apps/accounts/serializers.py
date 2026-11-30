@@ -104,6 +104,138 @@ def assign_role_group(user):
         ensure_office_admin_default_nature(user)
 
 
+def is_administrator_actor(user):
+    if not user or getattr(user, 'is_anonymous', True):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    role_obj = getattr(user, 'role', None)
+    role_name = (
+        role_obj.role_name.strip().lower()
+        if role_obj and getattr(role_obj, 'role_name', None)
+        else ''
+    )
+    return role_name in ('administrator', 'admin', 'office administrator')
+
+
+def save_user_signature(user, signature_file=None, actor=None, auto_verify=False):
+    """
+    Validates, normalizes (transparent ink PNG), and saves an uploaded user signature image
+    directly to media on CustomUser.signature. Digital canvas drawings are rejected; only real
+    image file uploads are permitted. Sets verification status according to `auto_verify`.
+    """
+    import io
+    import uuid
+    from PIL import Image
+    from django.core.files.base import ContentFile
+    from django.core.exceptions import ValidationError
+    from django.utils import timezone
+
+    if signature_file is None or not hasattr(signature_file, 'read'):
+        raise ValidationError(
+            "Please upload a signature image file (PNG, JPG, WEBP). Digital drawing is not accepted."
+        )
+
+    raw_bytes = signature_file.read()
+    if not raw_bytes:
+        raise ValidationError("Uploaded signature image file is empty.")
+
+    try:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img.load()
+    except Exception:
+        raise ValidationError("Uploaded signature is not a valid image file.")
+
+    img = img.convert('RGBA')
+    width, height = img.size
+    if width < 10 or height < 10:
+        raise ValidationError("Signature image is too small.")
+
+    # Convert near-white background pixels to transparent so uploaded scans layer cleanly onto receipts
+    pixels = img.getdata()
+    new_pixels = []
+    has_ink = False
+    for r, g, b, a in pixels:
+        if a < 20:
+            new_pixels.append((0, 0, 0, 0))
+        elif r > 232 and g > 232 and b > 232 and (max(r, g, b) - min(r, g, b)) < 25:
+            new_pixels.append((0, 0, 0, 0))
+        else:
+            has_ink = True
+            new_pixels.append((r, g, b, a))
+
+    if not has_ink:
+        raise ValidationError(
+            "Signature image appears blank. Please upload a clear signature image.")
+
+    img.putdata(new_pixels)
+    bbox = img.getbbox()
+    if bbox:
+        pad = 8
+        crop_box = (
+            max(0, bbox[0] - pad),
+            max(0, bbox[1] - pad),
+            min(width, bbox[2] + pad),
+            min(height, bbox[3] + pad),
+        )
+        img = img.crop(crop_box)
+
+    max_w, max_h = 600, 220
+    if img.width > max_w or img.height > max_h:
+        img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+
+    out = io.BytesIO()
+    img.save(out, format='PNG')
+    out.seek(0)
+
+    if user.signature:
+        try:
+            user.signature.delete(save=False)
+        except Exception:
+            pass
+
+    filename = f"sig_{user.pk or 'user'}_{uuid.uuid4().hex[:8]}.png"
+    user.signature.save(filename, ContentFile(out.getvalue()), save=False)
+    user.has_signature = True
+    if auto_verify:
+        user.signature_verified = True
+        user.signature_verified_by = actor
+        user.signature_verified_at = timezone.now()
+    else:
+        user.signature_verified = False
+        user.signature_verified_by = None
+        user.signature_verified_at = None
+    user.save(update_fields=[
+        'signature',
+        'has_signature',
+        'signature_verified',
+        'signature_verified_by',
+        'signature_verified_at',
+    ])
+    return user
+
+
+def clear_user_signature(user):
+    if user.signature:
+        try:
+            user.signature.delete(save=False)
+        except Exception:
+            pass
+    user.signature = None
+    user.has_signature = False
+    user.signature_verified = False
+    user.signature_verified_by = None
+    user.signature_verified_at = None
+    user.save(update_fields=[
+        'signature',
+        'has_signature',
+        'signature_verified',
+        'signature_verified_by',
+        'signature_verified_at',
+    ])
+    return user
+
+
 class CustomUserSerializer(serializers.ModelSerializer):
     hourly_rate = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, write_only=True, allow_null=True)
@@ -116,10 +248,19 @@ class CustomUserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CustomUser
-        extra_kwargs = {'password': {'write_only': True}}
+        extra_kwargs = {
+            'password': {'write_only': True},
+            'signature': {'required': False, 'allow_null': True},
+            'has_signature': {'read_only': True},
+            'signature_verified': {'read_only': True},
+            'signature_verified_at': {'read_only': True},
+            'signature_verified_by': {'read_only': True},
+        }
         fields = [
             'user_id', 'username', 'email', 'first_name', 'last_name',
             'employee_no', 'full_name', 'phone', 'whatsapp_number', 'profile_image',
+            'signature', 'has_signature',
+            'signature_verified', 'signature_verified_by', 'signature_verified_at',
             'role', 'accessible_stores', 'sub_departments', 'active', 'password',
             'hourly_rate', 'skills', 'effective_from', 'effective_to'
         ]
@@ -218,9 +359,11 @@ class CustomUserSerializer(serializers.ModelSerializer):
         password = validated_data.pop('password', None)
         effective_from = validated_data.pop('effective_from', None)
         effective_to = validated_data.pop('effective_to', None)
+        signature_file = validated_data.pop('signature', None)
 
         # Enforce department restriction for non-superusers
         request = self.context.get('request')
+        req_user = getattr(request, 'user', None) if request else None
         if request and request.user and not request.user.is_superuser:
             from apps.maintenance.models import WorkNature
             req_user = request.user
@@ -246,6 +389,18 @@ class CustomUserSerializer(serializers.ModelSerializer):
         if password:
             user.set_password(password)
             user.save()
+
+        if signature_file:
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                save_user_signature(
+                    user,
+                    signature_file=signature_file,
+                    actor=req_user,
+                    auto_verify=is_administrator_actor(req_user),
+                )
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({'signature': e.messages[0]})
 
         # Assign role-based permission group
         assign_role_group(user)
@@ -281,9 +436,11 @@ class CustomUserSerializer(serializers.ModelSerializer):
         password = validated_data.pop('password', None)
         effective_from = validated_data.pop('effective_from', None)
         effective_to = validated_data.pop('effective_to', None)
+        signature_file = validated_data.pop('signature', None)
 
         # Enforce department restriction for non-superusers
         request = self.context.get('request')
+        req_user = getattr(request, 'user', None) if request else None
         if request and request.user and not request.user.is_superuser:
             from apps.maintenance.models import WorkNature
             req_user = request.user
@@ -305,6 +462,18 @@ class CustomUserSerializer(serializers.ModelSerializer):
         if password:
             user.set_password(password)
             user.save()
+
+        if signature_file:
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                save_user_signature(
+                    user,
+                    signature_file=signature_file,
+                    actor=req_user,
+                    auto_verify=is_administrator_actor(req_user),
+                )
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({'signature': e.messages[0]})
 
         # Assign role-based permission group
         assign_role_group(user)
@@ -356,6 +525,33 @@ class CustomUserSerializer(serializers.ModelSerializer):
             instance.accessible_stores.all(), many=True).data
         representation['sub_departments'] = SubDepartmentSerializer(
             instance.sub_departments.all(), many=True).data
+
+        sig_url = None
+        if getattr(instance, 'signature', None):
+            try:
+                sig_url = instance.signature.url
+            except Exception:
+                sig_url = None
+        has_sig = bool(getattr(instance, 'has_signature', False) and sig_url)
+        sig_verified = bool(has_sig and getattr(
+            instance, 'signature_verified', False))
+        vb = getattr(instance, 'signature_verified_by',
+                     None) if sig_verified else None
+        representation['signature'] = sig_url
+        representation['has_signature'] = has_sig
+        representation['signature_verified'] = sig_verified
+        representation['signature_verified_by'] = vb.pk if vb else None
+        representation['signature_verified_by_name'] = (
+            vb.full_name or vb.username) if vb else None
+        representation['signature_verified_at'] = (
+            instance.signature_verified_at.isoformat()
+            if (sig_verified and getattr(instance, 'signature_verified_at', None))
+            else None
+        )
+        representation['signature_status'] = (
+            'verified' if sig_verified else (
+                'pending_verification' if has_sig else 'missing')
+        )
 
         # Add current hourly rate
         latest_rate = instance.rates.order_by(

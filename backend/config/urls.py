@@ -89,6 +89,7 @@ def serve_root_static(request, path):
 # Serve root PWA and brand static files directly if requested without /static/ prefix
 ROOT_STATIC_FILES = [
     'document_logo.png',
+    'sig.gif',
     'manifest.webmanifest',
     'sw.js',
     'icon-192x192.png',
