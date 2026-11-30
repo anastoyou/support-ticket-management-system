@@ -25,7 +25,7 @@ interface DashboardUpdate {
 const getYoutubeVideoId = (url?: string | null): string => {
     if (!url) return "";
     try {
-        const parsed = new URL(url);
+        const parsed = new URL(url.trim());
 
         // Detect YouTube Shorts URL format: /shorts/VIDEO_ID
         if (parsed.pathname.includes("/shorts/")) {
@@ -38,7 +38,7 @@ const getYoutubeVideoId = (url?: string | null): string => {
 
         return (
             parsed.searchParams.get("v") ||
-            parsed.pathname.split("/").pop() ||
+            parsed.pathname.split("/").filter(Boolean).pop() ||
             ""
         );
     } catch {
@@ -48,10 +48,19 @@ const getYoutubeVideoId = (url?: string | null): string => {
 
 const getYoutubeEmbedUrl = (url?: string | null): string => {
     const id = getYoutubeVideoId(url);
+    if (!id) return "";
 
-    return id
-        ? `https://www.youtube-nocookie.com/embed/${id}?autoplay=1&rel=0`
-        : "";
+    const params = new URLSearchParams({
+        autoplay: "1",
+        rel: "0",
+        playsinline: "1",
+    });
+
+    if (typeof window !== "undefined" && window.location?.origin) {
+        params.set("origin", window.location.origin);
+    }
+
+    return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?${params.toString()}`;
 };
 
 const checkIsVerticalVideo = (item?: DashboardUpdate | null): boolean => {
@@ -459,7 +468,8 @@ export default function DashboardUpdates() {
                                     src={getYoutubeEmbedUrl(video)}
                                     title="Update tutorial"
                                     className="h-full w-full"
-                                    allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                                    allow="autoplay; accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; compute-pressure"
+                                    referrerPolicy="strict-origin-when-cross-origin"
                                     allowFullScreen
                                 />
                             </div>
