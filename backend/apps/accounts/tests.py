@@ -296,8 +296,8 @@ class UserSignatureUploadAndVerificationTests(APITestCase):
         with override_settings(MEDIA_ROOT=self.temp_media):
             self.client.force_authenticate(user=self.tech)
 
-            # Blank transparent PNG and blank off-white PNG (> 200) must both be rejected
-            for bg in ((0, 0, 0, 0), (220, 215, 205, 255)):
+            # Blank transparent, blank off-white (> 200), and uniform shaded gray PNGs must all be rejected
+            for bg in ((0, 0, 0, 0), (220, 215, 205, 255), (155, 152, 150, 255)):
                 blank_buf = BytesIO()
                 Image.new("RGBA", (60, 30), bg).save(blank_buf, format="PNG")
                 blank_file = SimpleUploadedFile("blank.png", blank_buf.getvalue(), content_type="image/png")
@@ -321,12 +321,13 @@ class UserSignatureUploadAndVerificationTests(APITestCase):
                 cx, cy = saved_img.width // 2, saved_img.height // 2
                 self.assertGreater(saved_img.getpixel((cx, cy))[3], 0)
 
-            # Seed an old uncleaned signature file in MEDIA_ROOT/signatures and clean via command
+            # Seed an old dim-paper camera photo (brightness ~155 <= 200) and clean via command
             sig_dir = os.path.join(self.temp_media, "signatures")
             legacy_path = os.path.join(sig_dir, "legacy_old.png")
-            legacy_img = Image.new("RGBA", (80, 40), (218, 212, 210, 255))
-            for x in range(15, 65):
-                legacy_img.putpixel((x, 20), (15, 20, 40, 255))
+            legacy_img = Image.new("RGBA", (120, 60), (158, 154, 150, 255))
+            for x in range(25, 95):
+                for y in range(26, 30):
+                    legacy_img.putpixel((x, y), (20, 30, 60, 255))
             legacy_img.save(legacy_path, "PNG")
 
             backup_dir = os.path.join(self.temp_media, "signatures_backup")
@@ -340,6 +341,6 @@ class UserSignatureUploadAndVerificationTests(APITestCase):
             with Image.open(legacy_path) as cleaned_img:
                 self.assertEqual(cleaned_img.mode, "RGBA")
                 self.assertEqual(cleaned_img.getpixel((0, 0)), (255, 255, 255, 0))
-                self.assertEqual(cleaned_img.getpixel((30, 20)), (15, 20, 40, 255))
+                self.assertEqual(cleaned_img.getpixel((50, 28)), (20, 30, 60, 255))
 
 
