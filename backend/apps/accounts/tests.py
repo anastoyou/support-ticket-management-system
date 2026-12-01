@@ -276,4 +276,70 @@ class UserSignatureUploadAndVerificationTests(APITestCase):
             self.assertFalse(del_res.data["has_signature"])
             self.assertEqual(del_res.data["signature_status"], "missing")
 
+    def test_upload_removes_offwhite_background_over_threshold_and_command_cleans_old_files(self):
+        import os
+        from io import BytesIO
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from django.core.management import call_command
+        from django.test import override_settings
+
+        # Off-white/shaded paper RGB (220, 215, 205) -> avg 213.3 > 200 -> should become transparent
+        img = Image.new("RGB", (180, 70), (220, 215, 205))
+        for x in range(30, 140):
+            for y in range(25, 42):
+                img.putpixel((x, y), (25, 35, 90))
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        uploaded = SimpleUploadedFile("offwhite_sig.png", buf.getvalue(), content_type="image/png")
+
+        with override_settings(MEDIA_ROOT=self.temp_media):
+            self.client.force_authenticate(user=self.tech)
+
+            # Blank transparent PNG and blank off-white PNG (> 200) must both be rejected
+            for bg in ((0, 0, 0, 0), (220, 215, 205, 255)):
+                blank_buf = BytesIO()
+                Image.new("RGBA", (60, 30), bg).save(blank_buf, format="PNG")
+                blank_file = SimpleUploadedFile("blank.png", blank_buf.getvalue(), content_type="image/png")
+                blank_res = self.client.post(
+                    "/api/accounts/profile/signature/",
+                    {"signature": blank_file},
+                    format="multipart",
+                )
+                self.assertEqual(blank_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+            res = self.client.post(
+                "/api/accounts/profile/signature/",
+                {"signature": uploaded},
+                format="multipart",
+            )
+            self.assertEqual(res.status_code, status.HTTP_200_OK)
+            self.tech.refresh_from_db()
+            with Image.open(self.tech.signature.path) as saved_img:
+                self.assertEqual(saved_img.mode, "RGBA")
+                self.assertEqual(saved_img.getpixel((0, 0)), (255, 255, 255, 0))
+                cx, cy = saved_img.width // 2, saved_img.height // 2
+                self.assertGreater(saved_img.getpixel((cx, cy))[3], 0)
+
+            # Seed an old uncleaned signature file in MEDIA_ROOT/signatures and clean via command
+            sig_dir = os.path.join(self.temp_media, "signatures")
+            legacy_path = os.path.join(sig_dir, "legacy_old.png")
+            legacy_img = Image.new("RGBA", (80, 40), (218, 212, 210, 255))
+            for x in range(15, 65):
+                legacy_img.putpixel((x, 20), (15, 20, 40, 255))
+            legacy_img.save(legacy_path, "PNG")
+
+            backup_dir = os.path.join(self.temp_media, "signatures_backup")
+            call_command(
+                "remove_signature_backgrounds",
+                dir=sig_dir,
+                backup_dir=backup_dir,
+            )
+
+            self.assertTrue(os.path.exists(os.path.join(backup_dir, "legacy_old.png")))
+            with Image.open(legacy_path) as cleaned_img:
+                self.assertEqual(cleaned_img.mode, "RGBA")
+                self.assertEqual(cleaned_img.getpixel((0, 0)), (255, 255, 255, 0))
+                self.assertEqual(cleaned_img.getpixel((30, 20)), (15, 20, 40, 255))
+
 

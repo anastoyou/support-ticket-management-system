@@ -146,30 +146,21 @@ def save_user_signature(user, signature_file=None, actor=None, auto_verify=False
     except Exception:
         raise ValidationError("Uploaded signature is not a valid image file.")
 
+    from apps.accounts.signature_utils import strip_signature_background
+
     img = img.convert('RGBA')
     width, height = img.size
     if width < 10 or height < 10:
         raise ValidationError("Signature image is too small.")
 
-    # Convert near-white background pixels to transparent so uploaded scans layer cleanly onto receipts
-    pixels = img.getdata()
-    new_pixels = []
-    has_ink = False
-    for r, g, b, a in pixels:
-        if a < 20:
-            new_pixels.append((0, 0, 0, 0))
-        elif r > 232 and g > 232 and b > 232 and (max(r, g, b) - min(r, g, b)) < 25:
-            new_pixels.append((0, 0, 0, 0))
-        else:
-            has_ink = True
-            new_pixels.append((r, g, b, a))
+    # Convert bright/white background pixels (brightness > 200) to transparent so uploaded scans layer cleanly onto receipts
+    img, has_ink, _ = strip_signature_background(img)
 
     if not has_ink:
         raise ValidationError(
             "Signature image appears blank. Please upload a clear signature image.")
 
-    img.putdata(new_pixels)
-    bbox = img.getbbox()
+    bbox = img.getchannel('A').getbbox()
     if bbox:
         pad = 8
         crop_box = (
