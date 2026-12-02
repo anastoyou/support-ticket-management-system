@@ -145,7 +145,7 @@ export const resolveExpenseStatus = (exp: any, currentUser?: any): ResolvedExpen
 
   const displayLabel =
     statusText === 'Paid'
-      ? 'Paid & Settled'
+      ? 'Paid'
       : statusText === 'Rework'
         ? 'Rework Needed'
         : hasCurrentUserApproved
@@ -219,11 +219,10 @@ export const renderFinanceStatusBadge = (
       return (
         <div title={titleAttr} className={`inline-flex flex-col ${alignClass} gap-0.5`}>
           <span
-            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${
-              isActionableForMe
-                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
-                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-            }`}
+            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${isActionableForMe
+              ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
+              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+              }`}
           >
             In Review
           </span>
@@ -250,11 +249,10 @@ export const renderFinanceStatusBadge = (
       return (
         <div title={titleAttr} className={`inline-flex flex-col ${alignClass} gap-0.5`}>
           <span
-            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${
-              isActionableForMe
-                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
-                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-            }`}
+            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${isActionableForMe
+              ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
+              : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+              }`}
           >
             Pending Approval
           </span>
@@ -299,7 +297,7 @@ export const renderFinanceStatusBadge = (
           title={titleAttr}
           className="px-2 py-0.5 rounded text-xs font-medium bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20"
         >
-          Paid & Settled
+          Paid
         </span>
       );
     default:
@@ -317,11 +315,10 @@ export const renderFinanceStatusBadge = (
         return (
           <div title={titleAttr} className={`inline-flex flex-col ${alignClass} gap-0.5`}>
             <span
-              className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${
-                isActionableForMe
-                  ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
-                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
-              }`}
+              className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${isActionableForMe
+                ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
+                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                }`}
             >
               {status}
             </span>

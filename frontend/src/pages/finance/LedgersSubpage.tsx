@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../../store';
 import {
   Layers, PlusCircle, Trash2, X, AlertCircle, Loader2, Building2, ShieldCheck,
   CheckCircle2, AlertTriangle, Boxes, Tag, ChevronDown, ChevronRight, Rows3,
   ChevronsUp, Check, RotateCcw, User, Calendar, Users, Receipt,
   FileText, ExternalLink, Eye, EyeOff, Clock, FolderKanban, Lock, CheckCircle, Package,
   RefreshCw, Plus, GitCommit, Send, CreditCard, Banknote, Search,
-  ArrowUpDown, ArrowUp, ArrowDown, Printer
+  ArrowUpDown, ArrowUp, ArrowDown, Printer, ArrowRightLeft, MapPin
 } from 'lucide-react';
-import { getUserId, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem } from './types';
+import { getUserId, isCashOfficeRoleUser, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem, type PaymentSettingsItem } from './types';
 import { Pagination } from './Pagination';
 import { SearchableSelect, type SelectOption } from '../../components/SearchableSelect';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
@@ -16,6 +18,7 @@ import { MonthlyLocationReportModal } from './MonthlyLocationReportModal';
 import {
   buildPaymentSlipDetails,
   printAllPaymentSlips,
+  printAllSignedSlips,
 } from './PaymentSlip';
 import { AvatarCircle } from '../ticket/TicketsTypesAndComponents';
 import Can from '@/hooks/Can';
@@ -84,6 +87,8 @@ interface LedgersSubpageProps {
   } | null;
   errorMessage?: string | null;
   setErrorMessage?: (msg: string | null) => void;
+  paymentSettings?: PaymentSettingsItem | null;
+  openTransferPaymentModal?: (bundle: WorkerClaimItem) => void;
 }
 
 export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
@@ -143,9 +148,12 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   syncingLedgerInfo = null,
   errorMessage = null,
   setErrorMessage,
+  paymentSettings = null,
+  openTransferPaymentModal,
 }) => {
-  // Stepper Visibility State
+  // Stepper Visibility State (disabled for Cash Office accounts)
   const [showStepper, setShowStepper] = useState<boolean>(true);
+  const isPipelineDisabled = useMemo(() => isCashOfficeRoleUser(currentUser), [currentUser]);
   const [isAddingToExistingGroup, setIsAddingToExistingGroup] = useState<boolean>(false);
 
   useEffect(() => {
@@ -279,6 +287,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   const [payRemarks, setPayRemarks] = useState('');
   const [payingGroupError, setPayingGroupError] = useState<string | null>(null);
   const [printingGroupSlipsId, setPrintingGroupSlipsId] = useState<string | number | null>(null);
+  const [printingSignedSlipsId, setPrintingSignedSlipsId] = useState<string | number | null>(null);
   const [mobileActiveGroupId, setMobileActiveGroupId] = useState<string | number | null>(null);
 
   // Cash Settlement API Handler
@@ -1745,8 +1754,68 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     return sortedGroupedLedgerClusters.slice(start, start + itemsPerPage);
   }, [isServerPaginated, sortedGroupedLedgerClusters, currentPage, itemsPerPage]);
 
+  const accessibleStores = useSelector((state: RootState) => state.auth.accessibleStores);
+
+  const isMainCashOfficeUser = useMemo(() => {
+    const mainStoreId = paymentSettings?.default_collection_store
+      ? String(paymentSettings.default_collection_store)
+      : null;
+    if (!mainStoreId) return false;
+    return (accessibleStores || []).some(
+      (s: any) => String(s?.store_id ?? s) === mainStoreId
+    );
+  }, [accessibleStores, paymentSettings?.default_collection_store]);
+
+  const canTransferPayments = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser?.is_superuser) return true;
+    const roleName = (
+      (currentUser?.role as any)?.role_name ||
+      (typeof currentUser?.role === 'string' ? currentUser.role : '') ||
+      ''
+    )
+      .toLowerCase()
+      .trim();
+    if (roleName === 'administrator' || roleName === 'admin') return true;
+    if (
+      [
+        'office administrator',
+        'management',
+        'management team',
+        'finance',
+        'accountant',
+        'accounts',
+        'auditor',
+      ].includes(roleName)
+    ) {
+      return false;
+    }
+    return Boolean(
+      isMainCashOfficeUser && (isCashOfficeRoleUser(currentUser) || canSinglePay)
+    );
+  }, [currentUser, isMainCashOfficeUser, canSinglePay]);
+
   const getSortedGroupBundleBreakdown = (cluster: LedgerGroupCluster): GroupBundleBreakdownItem[] => {
-    const list = getGroupBundleBreakdown(cluster);
+    let list = getGroupBundleBreakdown(cluster);
+    const isAdminOrOversight = Boolean(
+      currentUser?.is_superuser ||
+      hasPermission('finance.approve_ledger') ||
+      hasPermission('finance.super_permission') ||
+      ['administrator', 'admin', 'office administrator', 'management', 'auditor', 'accounts'].some((r) =>
+        String((currentUser?.role as any)?.role_name || currentUser?.role || '').toLowerCase().includes(r)
+      )
+    );
+    const shouldScopeToCashOffice =
+      !isAdminOrOversight &&
+      canSinglePay &&
+      !isMainCashOfficeUser;
+    if (shouldScopeToCashOffice) {
+      list = list.filter((item) => {
+        if (item.status === 'Paid') return true;
+        const bObj = item.bundleObj || (bundles || []).find((b) => b.claim_id === item.bundleId);
+        return bObj?.can_current_user_pay !== false || bObj?.can_current_user_transfer !== false;
+      });
+    }
     if (!bundleSortField) return list;
     return [...list].sort((a, b) => {
       let comparison = 0;
@@ -1831,6 +1900,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
       period_to: baseBundle?.period_to || bundleItem.periodTo,
       ledger_batches: bundleItem.ledgerBatches,
       payment_receipt_image: receiptUrl,
+      collected_by_detail: baseBundle?.collected_by_detail || null,
       ledger_details: baseBundle?.ledger_details || {
         ledger_id: cluster.ledgers[0]?.ledger_id || 0,
         ledger_group_id: Number(cluster.groupId) || undefined,
@@ -1858,6 +1928,191 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     setShowPaymentModal(buildBundleTargetForModal(cluster, bundleItem) as any);
   };
 
+  const renderBundleCashActions = (
+    cluster: LedgerGroupCluster,
+    bundleItem: GroupBundleBreakdownItem,
+    isGroupPaid: boolean,
+    groupStatus: string,
+    isGroupInReview: boolean,
+    isMobile = false
+  ) => {
+    const baseBundle =
+      bundleItem.bundleObj || (bundles || []).find((b) => b.claim_id === bundleItem.bundleId);
+
+    if (bundleItem.status === 'Paid' || isGroupPaid) {
+      const bundleReceiptUrl = getBundleReceiptUrl(cluster, bundleItem);
+      return (
+        <>
+          <span
+            className={
+              isMobile
+                ? 'h-9 px-3 rounded text-xs font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1.5'
+                : 'px-2 py-0.5 rounded text-[11px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0'
+            }
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            <span>Settled</span>
+          </span>
+          <button
+            type="button"
+            onClick={(e) => handleSettledBundlePreview(cluster, bundleItem, e)}
+            className={
+              isMobile
+                ? 'h-9 px-3 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors'
+                : 'px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0'
+            }
+            title={
+              bundleReceiptUrl
+                ? 'Preview signed settlement receipt'
+                : 'View settlement details'
+            }
+          >
+            <Eye className={isMobile ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
+
+          </button>
+        </>
+      );
+    }
+
+    if (cluster.allApproved || cluster.isCompleted) {
+      const canPayThisBundle = baseBundle?.can_current_user_pay !== false;
+      const canTransferThisBundle = baseBundle?.can_current_user_transfer !== false;
+      const cashOffice = baseBundle?.assigned_cash_office_detail;
+      const cashOfficer = baseBundle?.assigned_cash_officer_detail;
+      const isManualTransfer =
+        baseBundle?.cash_office_assignment_mode === 'manual_transfer' ||
+        Boolean(baseBundle?.last_transferred_at) ||
+        Boolean(baseBundle?.assigned_cash_officer) ||
+        Boolean(baseBundle?.transfer_history && baseBundle.transfer_history.length > 0);
+      const assignmentModeLabel =
+        baseBundle?.cash_office_assignment_label ||
+        (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
+
+      return (
+        <>
+          {cashOffice?.store_name && (
+            <span
+              className="px-2 py-0.5 rounded text-[10px] font-semibold bg-surface-container-high text-on-surface-variant border border-outline-variant inline-flex items-center gap-1.5 shrink-0"
+              title={
+                cashOfficer
+                  ? `Cash Office: ${cashOffice.store_id} — ${cashOffice.store_name} (${assignmentModeLabel}) | Officer: ${cashOfficer.full_name || cashOfficer.username}`
+                  : `Cash Office: ${cashOffice.store_id} — ${cashOffice.store_name} (${assignmentModeLabel})`
+              }
+            >
+              <MapPin className="w-3 h-3 text-primary shrink-0" />
+              <span>
+                {cashOffice.store_id}
+                {cashOfficer ? ` (${cashOfficer.full_name || cashOfficer.username})` : ''}
+              </span>
+              <span
+                className={`px-1 py-0.25 rounded text-[9px] font-medium border ${isManualTransfer
+                  ? 'bg-primary/10 text-primary border-primary/25'
+                  : 'bg-surface-container text-on-surface-variant border-outline-variant/70'
+                  }`}
+              >
+                {assignmentModeLabel}
+              </span>
+            </span>
+          )}
+
+          {canSinglePay ? (
+            <Can permission="finance.single_payment_process">
+              <button
+                type="button"
+                disabled={!canPayThisBundle}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!canPayThisBundle) return;
+                  setShowPaymentModal(buildBundleTargetForModal(cluster, bundleItem) as any);
+                }}
+                className={
+                  isMobile
+                    ? `flex-1 h-10 px-3 rounded text-xs font-semibold inline-flex items-center justify-center gap-1.5 ${canPayThisBundle
+                      ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-xs cursor-pointer'
+                      : 'bg-surface-container-high text-on-surface-variant border border-outline-variant opacity-60 cursor-not-allowed'
+                    }`
+                    : `px-2.5 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0 ${canPayThisBundle
+                      ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-xs hover:shadow cursor-pointer'
+                      : 'bg-surface-container-high text-on-surface-variant border border-outline-variant opacity-60 cursor-not-allowed'
+                    }`
+                }
+                title={
+                  canPayThisBundle
+                    ? `Perform Cash Settlement for Bundle #${bundleItem.bundleId}`
+                    : (baseBundle?.payment_access_reason || 'Assigned to another Cash Office')
+                }
+              >
+                <Banknote className={isMobile ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+                {/* <span>Cash Settlement</span> */}
+              </button>
+            </Can>
+          ) : (
+            <span
+              className={
+                isMobile
+                  ? 'h-9 px-3 rounded text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5'
+                  : 'px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0'
+              }
+              title="Waiting in Cash Office for settlement"
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+              <span>Waiting in CO</span>
+            </span>
+          )}
+
+          {openTransferPaymentModal && canTransferPayments && (
+            <button
+              type="button"
+              disabled={!canTransferThisBundle}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!canTransferThisBundle) return;
+                openTransferPaymentModal(buildBundleTargetForModal(cluster, bundleItem));
+              }}
+              className={
+                isMobile
+                  ? `h-10 px-3 rounded text-xs font-semibold inline-flex items-center justify-center gap-1.5 border ${canTransferThisBundle
+                    ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 cursor-pointer'
+                    : 'border-outline-variant bg-surface-container-high text-on-surface-variant opacity-55 cursor-not-allowed'
+                  }`
+                  : `px-2.5 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0 border ${canTransferThisBundle
+                    ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 cursor-pointer'
+                    : 'border-outline-variant bg-surface-container-high text-on-surface-variant opacity-55 cursor-not-allowed'
+                  }`
+              }
+              title={
+                canTransferThisBundle
+                  ? `Transfer Bundle #${bundleItem.bundleId} payment to another Cash Officer`
+                  : (baseBundle?.transfer_access_reason || 'Cannot transfer this bundle')
+              }
+            >
+              <ArrowRightLeft className={isMobile ? 'w-4 h-4' : 'w-3.5 h-3.5'} />
+
+            </button>
+          )}
+        </>
+      );
+    }
+
+    if (groupStatus === 'In Review' || isGroupInReview || (!cluster.allApproved && groupStatus !== 'Draft')) {
+      return (
+        <span
+          className={
+            isMobile
+              ? 'h-9 px-3 rounded text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5'
+              : 'px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0'
+          }
+          title="Waiting for ledger approval"
+        >
+          <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+          <span>Waiting Approval</span>
+        </span>
+      );
+    }
+
+    return null;
+  };
+
   const handlePrintGroupSlips = async (
     cluster: LedgerGroupCluster,
     e?: React.MouseEvent
@@ -1882,6 +2137,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     cluster: LedgerGroupCluster,
     variant: 'compact' | 'mobile-sheet' = 'compact'
   ) => {
+    if (!paymentSettings?.enable_print_all_unsigned_slips) return null;
     const isPreparing = printingGroupSlipsId === cluster.groupId;
     return (
       <Can permission="finance.single_payment_process">
@@ -1904,11 +2160,88 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
           ) : (
             <>
               <Printer className="w-3.5 h-3.5" />
-              <span>Print All Slips</span>
+              <span>Print All unsigned Slips</span>
             </>
           )}
         </button>
       </Can>
+    );
+  };
+
+  const getGroupSignedSlipEntries = (cluster: LedgerGroupCluster) => {
+    const bundleList = getSortedGroupBundleBreakdown(cluster);
+    return bundleList
+      .map((bundleItem) => {
+        const receiptUrl = getBundleReceiptUrl(cluster, bundleItem);
+        if (!receiptUrl) return null;
+        return {
+          source: receiptUrl,
+          fileTag: `Bundle_${bundleItem.bundleId}`,
+        };
+      })
+      .filter((entry): entry is { source: string; fileTag: string } => entry !== null);
+  };
+
+  const handlePrintGroupSignedSlips = async (
+    cluster: LedgerGroupCluster,
+    e?: React.MouseEvent
+  ) => {
+    e?.stopPropagation();
+    setLastActiveRowKey(`group_${cluster.groupId}`);
+    const entries = getGroupSignedSlipEntries(cluster);
+    if (entries.length === 0) return;
+    setPrintingSignedSlipsId(cluster.groupId);
+    try {
+      await printAllSignedSlips(entries, cluster.groupName);
+    } finally {
+      setPrintingSignedSlipsId(null);
+    }
+  };
+
+  const renderPrintAllSignedSlipsButton = (
+    cluster: LedgerGroupCluster,
+    isGroupPaid: boolean,
+    variant: 'compact' | 'mobile-sheet' = 'compact'
+  ) => {
+    if (!paymentSettings?.enable_download_all_signed_slips) return null;
+    if (!isGroupPaid) return null;
+    const bundleList = getSortedGroupBundleBreakdown(cluster);
+    if (bundleList.length === 0) return null;
+    const allSettled = bundleList.every((b) => b.status === 'Paid' || isGroupPaid);
+    if (!allSettled) return null;
+
+    const signedEntries = getGroupSignedSlipEntries(cluster);
+    const isPreparing = printingSignedSlipsId === cluster.groupId;
+    const hasSignedSlips = signedEntries.length > 0;
+
+    return (
+      <button
+        type="button"
+        disabled={isPreparing || !hasSignedSlips}
+        onClick={(e) => handlePrintGroupSignedSlips(cluster, e)}
+        className={
+          variant === 'mobile-sheet'
+            ? 'flex-1 min-w-[140px] h-9 px-3 rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed'
+            : 'px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0'
+        }
+        title={
+          hasSignedSlips
+            ? `Print all ${signedEntries.length} signed settlement slip${signedEntries.length !== 1 ? 's' : ''} (1/2 A4 each)`
+            : 'No signed settlement slips available to print yet'
+        }
+      >
+        {isPreparing ? (
+          <>
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Preparing...</span>
+          </>
+        ) : (
+          <>
+            <Printer className="w-3.5 h-3.5" />
+            <span>All Signed Slips</span>
+          </>
+        )}
+      </button>
     );
   };
 
@@ -2665,19 +2998,21 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
               </button>
             </div>
 
-            {/* Toggle Stepper Visibility Button (Desktop) */}
-            <button
-              type="button"
-              onClick={() => setShowStepper(prev => !prev)}
-              className={`hidden md:flex px-2.5 py-1.5 rounded border text-[11px] font-medium items-center gap-1.5 transition-colors cursor-pointer ${showStepper
-                ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800 font-semibold'
-                : 'border-outline-variant text-on-surface hover:bg-surface-container'
-                }`}
-              title={showStepper ? "Approval Stepper is ON - click to hide" : "Approval Stepper is OFF - click to show"}
-            >
-              <GitCommit className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>Stepper {showStepper ? 'On' : 'Off'}</span>
-            </button>
+            {/* Toggle Stepper Visibility Button (Desktop) — hidden when Approval Pipeline is disabled for Cash Office */}
+            {!isPipelineDisabled && (
+              <button
+                type="button"
+                onClick={() => setShowStepper(prev => !prev)}
+                className={`hidden md:flex px-2.5 py-1.5 rounded border text-[11px] font-medium items-center gap-1.5 transition-colors cursor-pointer ${showStepper
+                  ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800 font-semibold'
+                  : 'border-outline-variant text-on-surface hover:bg-surface-container'
+                  }`}
+                title={showStepper ? "Approval Stepper is ON - click to hide" : "Approval Stepper is OFF - click to show"}
+              >
+                <GitCommit className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Stepper {showStepper ? 'On' : 'Off'}</span>
+              </button>
+            )}
 
             {/* Close All Button (Desktop) */}
             <button
@@ -3100,7 +3435,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                           {/* 3. Batches / Bundles Count */}
                           <td className="px-4 py-3">
                             {hierarchyGrouping === 'bundle_wise' ? (() => {
-                              const breakdown = getGroupBundleBreakdown(cluster);
+                              const breakdown = getSortedGroupBundleBreakdown(cluster);
                               const settledCount = breakdown.filter(b => b.status === 'Paid' || isGroupPaid).length;
                               const totalCount = breakdown.length;
 
@@ -3336,12 +3671,20 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
                         {/* 1.5 GROUP APPROVAL STEPPER, PRINT ALL SLIPS & INLINE ACTION CONTROLS */}
                         {!isGroupCollapsed && (() => {
+                          const bundleCount = getGroupBundleBreakdown(cluster).length;
                           const canShowPrintAllSlips =
+                            Boolean(paymentSettings?.enable_print_all_unsigned_slips) &&
+                            canSinglePay &&
                             (cluster.allApproved || cluster.isCompleted || isGroupPaid) &&
-                            getGroupBundleBreakdown(cluster).length > 0;
-                          const showStepperSection = showStepper && groupStatus !== 'Draft';
+                            bundleCount > 0;
+                          const canShowDownloadSignedSlips =
+                            Boolean(paymentSettings?.enable_download_all_signed_slips) &&
+                            isGroupPaid &&
+                            bundleCount > 0;
+                          const canShowAnyGroupSlipAction = canShowPrintAllSlips || canShowDownloadSignedSlips;
+                          const showStepperSection = !isPipelineDisabled && showStepper && groupStatus !== 'Draft';
                           const showPendingApproveBar = isGroupInReview && canUserApproveGroup && groupStatus !== 'Draft';
-                          if (!showStepperSection && !showPendingApproveBar && !canShowPrintAllSlips) {
+                          if (!showStepperSection && !showPendingApproveBar && !canShowAnyGroupSlipAction) {
                             return null;
                           }
                           return (
@@ -3354,8 +3697,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                         <GitCommit className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                                         <span>Approval Pipeline • {cluster.groupName}</span>
                                       </span>
-                                      <div className="flex items-center gap-2.5">
+                                      <div className="flex items-center gap-2.5 flex-wrap">
                                         {canShowPrintAllSlips && renderPrintAllSlipsButton(cluster, 'compact')}
+                                        {canShowDownloadSignedSlips &&
+                                          renderPrintAllSignedSlipsButton(cluster, isGroupPaid, 'compact')}
                                         {/* <span className="text-[10px] text-on-surface-variant font-medium">
                                           Status: <span className="font-semibold text-on-surface">{groupStatus}</span>
                                         </span> */}
@@ -3363,12 +3708,16 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     </div>
                                     {renderGroupApprovalStepper(cluster)}
                                   </>
-                                ) : canShowPrintAllSlips ? (
-                                  <div className="flex items-center justify-between gap-2">
+                                ) : canShowAnyGroupSlipAction ? (
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
                                     <span className="text-[11px] font-semibold text-on-surface-variant">
-                                      {cluster.groupName} • {getGroupBundleBreakdown(cluster).length} Bundle Slip{getGroupBundleBreakdown(cluster).length !== 1 ? 's' : ''}
+                                      {cluster.groupName} • {bundleCount} Bundle Slip{bundleCount !== 1 ? 's' : ''}
                                     </span>
-                                    {renderPrintAllSlipsButton(cluster, 'compact')}
+                                    <div className="flex items-center gap-2 flex-wrap">
+                                      {canShowPrintAllSlips && renderPrintAllSlipsButton(cluster, 'compact')}
+                                      {canShowDownloadSignedSlips &&
+                                        renderPrintAllSignedSlipsButton(cluster, isGroupPaid, 'compact')}
+                                    </div>
                                   </div>
                                 ) : null}
 
@@ -3489,7 +3838,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                 title="Sort by Bundle Total Amount"
                               >
                                 <div className="inline-flex items-center justify-end gap-1 w-full">
-                                  <span>Bundle Total</span>
+                                  <span>Total</span>
                                   {renderSortIndicator(bundleSortField, 'bundle_total', bundleSortDirection)}
                                 </div>
                               </th>
@@ -3562,62 +3911,15 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     </td>
                                     <td className="px-4 py-2.5 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
                                       <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                                        {/* Cash Settlement Action / Status for Bundle */}
-                                        {bundleItem.status === 'Paid' || isGroupPaid ? (
-                                          (() => {
-                                            const bundleReceiptUrl = getBundleReceiptUrl(cluster, bundleItem);
-                                            return (
-                                              <>
-                                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0">
-                                                  <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-                                                  <span>Settled</span>
-                                                </span>
-                                                <button
-                                                  type="button"
-                                                  onClick={(e) => handleSettledBundlePreview(cluster, bundleItem, e)}
-                                                  className="px-2 py-1 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0"
-                                                  title={
-                                                    bundleReceiptUrl
-                                                      ? 'Preview uploaded settlement receipt'
-                                                      : 'View settlement details & payment slip'
-                                                  }
-                                                >
-                                                  <Eye className="w-3 h-3" />
-                                                  <span>Preview</span>
-                                                </button>
-                                              </>
-                                            );
-                                          })()
-                                        ) : (cluster.allApproved || cluster.isCompleted) ? (
-                                          canSinglePay ? (
-                                            <Can permission="finance.single_payment_process">
-                                              <button
-                                                type="button"
-                                                onClick={(e) => {
-                                                  e.stopPropagation();
-                                                  setShowPaymentModal(
-                                                    buildBundleTargetForModal(cluster, bundleItem) as any
-                                                  );
-                                                }}
-                                                className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer shrink-0"
-                                                title={`Perform Cash Settlement for Bundle #${bundleItem.bundleId}`}
-                                              >
-                                                <Banknote className="w-3.5 h-3.5" />
-                                                <span>Cash Settlement</span>
-                                              </button>
-                                            </Can>
-                                          ) : (
-                                            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0" title="Waiting in Cash Office for settlement">
-                                              <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                              <span>Waiting in CO</span>
-                                            </span>
-                                          )
-                                        ) : (groupStatus === 'In Review' || isGroupInReview || (!cluster.allApproved && groupStatus !== 'Draft')) ? (
-                                          <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0" title="Waiting for ledger approval">
-                                            <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                                            <span>Waiting Approval</span>
-                                          </span>
-                                        ) : null}
+                                        {/* Cash Settlement & Transfer Actions for Bundle */}
+                                        {renderBundleCashActions(
+                                          cluster,
+                                          bundleItem,
+                                          isGroupPaid,
+                                          groupStatus,
+                                          isGroupInReview,
+                                          false
+                                        )}
 
                                         {/* Remove Bundle action (If in review or approved, requires super_permission) */}
                                         {(() => {
@@ -4687,7 +4989,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                         {/* END OF LEDGER CLOSING FOOTER */}
                         {!isGroupCollapsed && (
                           <tr className="bg-indigo-50/70 dark:bg-indigo-950/40 border-b-2 border-indigo-500/40 border-l-4 border-l-indigo-600 select-none">
-                            <td colSpan={8} className="px-5 py-2.5">
+                            {/* <td colSpan={8} className="px-5 py-2.5">
                               <div className="flex items-center justify-between text-xs">
                                 <div className="flex items-center gap-2 text-indigo-950 dark:text-indigo-200 font-medium">
                                   <Layers className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
@@ -4707,7 +5009,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   <span>Collapse Ledger</span>
                                 </button>
                               </div>
-                            </td>
+                            </td> */}
                           </tr>
                         )}
                       </React.Fragment>
@@ -5488,6 +5790,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                     totalBundleCount > 0 &&
                     renderPrintAllSlipsButton(cluster, 'mobile-sheet')}
 
+                  {isGroupPaid &&
+                    totalBundleCount > 0 &&
+                    renderPrintAllSignedSlipsButton(cluster, isGroupPaid, 'mobile-sheet')}
+
                   {(cluster.allApproved || cluster.isCompleted) && !isGroupPaid && canBulkPay && (
                     <Can permission={['finance.bulk_payment_processs', 'finance.bulk_payment_process']}>
                       <button
@@ -5552,7 +5858,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
               {/* Scrollable Popup Content */}
               <div className="flex-1 overflow-y-auto p-3.5 space-y-3 scrollbar-thin">
-                {showStepper && groupStatus !== 'Draft' && (
+                {!isPipelineDisabled && showStepper && groupStatus !== 'Draft' && (
                   <div className="p-2.5 rounded bg-surface-container-low border border-outline-variant/60">
                     {renderGroupApprovalStepper(cluster)}
                   </div>
@@ -5654,54 +5960,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                           </div>
 
                           <div className="flex items-center flex-wrap gap-2" onClick={(e) => e.stopPropagation()}>
-                            {bundleItem.status === 'Paid' || isGroupPaid ? (
-                              <>
-                                <span className="h-9 px-3 rounded text-xs font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1.5">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Settled</span>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={(e) => handleSettledBundlePreview(cluster, bundleItem, e)}
-                                  className="h-9 px-3 rounded bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 border border-sky-500/30 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-                                  title={
-                                    bundleReceiptUrl
-                                      ? 'Preview uploaded settlement receipt'
-                                      : 'View settlement details & payment slip'
-                                  }
-                                >
-                                  <Eye className="w-3.5 h-3.5" />
-                                  <span>Preview</span>
-                                </button>
-                              </>
-                            ) : (cluster.allApproved || cluster.isCompleted) ? (
-                              canSinglePay ? (
-                                <Can permission="finance.single_payment_process">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setShowPaymentModal(
-                                        buildBundleTargetForModal(cluster, bundleItem) as any
-                                      );
-                                    }}
-                                    className="flex-1 h-10 px-3 rounded bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
-                                  >
-                                    <Banknote className="w-4 h-4" />
-                                    <span>Cash Settlement</span>
-                                  </button>
-                                </Can>
-                              ) : (
-                                <span className="h-9 px-3 rounded text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5">
-                                  <Clock className="w-3.5 h-3.5" />
-                                  <span>Waiting in CO</span>
-                                </span>
-                              )
-                            ) : (
-                              <span className="h-9 px-3 rounded text-xs font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1.5">
-                                <Clock className="w-3.5 h-3.5" />
-                                <span>Waiting Approval</span>
-                              </span>
+                            {renderBundleCashActions(
+                              cluster,
+                              bundleItem,
+                              isGroupPaid,
+                              groupStatus,
+                              isGroupInReview,
+                              true
                             )}
 
                             {canShowRemove && (

@@ -18,6 +18,15 @@ export interface ManagedStoreDetails {
   latitude: string | null;
 }
 
+export interface StoreBriefDetails {
+  store_id: string;
+  store_name: string;
+  raw_store_name?: string;
+  short_code?: string | null;
+  type?: string | null;
+  address?: string | null;
+}
+
 export interface UserDetails {
   user_id: number;
   username: string;
@@ -29,6 +38,19 @@ export interface UserDetails {
   role: string | null;
   active: boolean;
   profile_image: string | null;
+  signature?: string | null;
+  has_signature?: boolean;
+  signature_verified?: boolean;
+  signature_verified_by?: number | null;
+  signature_verified_by_name?: string | null;
+  signature_verified_at?: string | null;
+  signature_status?: 'verified' | 'pending_verification' | 'missing';
+  preferred_collection_store?: string | null;
+  preferred_collection_store_detail?: StoreBriefDetails | null;
+  secondary_collection_store?: string | null;
+  secondary_collection_store_detail?: StoreBriefDetails | null;
+  effective_collection_store_detail?: StoreBriefDetails | null;
+  collectable_cash_offices?: StoreBriefDetails[];
   sub_departments: string[];
   natures?: string[];
   tickets_created_count?: number;

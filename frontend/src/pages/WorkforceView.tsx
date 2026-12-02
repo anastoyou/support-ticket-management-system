@@ -3,15 +3,16 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Plus, Search, Edit2, Trash2, X, Loader2, AlertCircle,
+  Plus, Search, Edit2, Trash2, X, Loader2, AlertCircle, Clock,
   User, DollarSign, Award, Calendar, Building2, Wrench,
   UserCheck, UserX, CheckCircle2, UserLock, ChevronLeft, ChevronRight,
   Link as LinkIcon, Copy, Check, RefreshCw, FileText, Filter, Users,
-  LayoutList, LayoutGrid, Menu, Printer, CircleOff
+  LayoutList, LayoutGrid, Menu, Printer, CircleOff, MapPin
 } from 'lucide-react';
 import { TimeSheetModal } from '../components/timesheet/TimeSheetModal';
 import { TimesheetPrintModal } from '../components/timesheet/TimesheetPrintModal';
 import { EmployeeLeaveAdminView } from './workforce/EmployeeLeaveAdminView';
+import { SignaturePadField } from '../components/SignaturePadField';
 import type { RootState } from '../store';
 import { usePermission } from '../hooks/usePermission';
 import Can from '@/hooks/Can';
@@ -19,6 +20,7 @@ import Can from '@/hooks/Can';
 import { AgGridReact } from 'ag-grid-react';
 import { AllCommunityModule, ModuleRegistry, themeQuartz } from 'ag-grid-community';
 import type { ColDef } from 'ag-grid-community';
+import { SearchableSelect } from '@/components/SearchableSelect';
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -65,20 +67,32 @@ const SkeletonGrid: React.FC = () => (
 );
 
 // ─── Empty state ─────────────────────────────────────────────────────────────
-const EmptyState: React.FC<{ onClear: () => void }> = ({ onClear }) => (
-  <div className="flex flex-col items-center justify-center py-16 gap-3 border border-outline-variant rounded bg-surface-container">
-    <div className="w-12 h-12 rounded-full bg-surface-container-high flex items-center justify-center">
-      <FileText className="w-6 h-6 text-on-surface-variant" />
+const EmptyState: React.FC<{
+  onClear?: () => void;
+  title?: string;
+  description?: string;
+  showClear?: boolean;
+}> = ({
+  onClear,
+  title = 'No Workforce Records Found',
+  description = 'Try adjusting your search criteria or clear filters to start over.',
+  showClear = true,
+}) => (
+    <div className="flex flex-col items-center justify-center py-16 gap-3 border border-outline-variant rounded bg-surface-container">
+      <div className="w-12 h-12 rounded-full bg-surface-container-high flex items-center justify-center">
+        <FileText className="w-6 h-6 text-on-surface-variant" />
+      </div>
+      <div className="text-sm font-semibold text-on-surface">{title}</div>
+      <p className="text-xs text-on-surface-variant max-w-xs text-center">
+        {description}
+      </p>
+      {showClear && onClear && (
+        <button onClick={onClear} className="mt-1 text-xs font-semibold text-primary hover:underline cursor-pointer">
+          Clear all filters
+        </button>
+      )}
     </div>
-    <div className="text-sm font-semibold text-on-surface">No Workforce Records Found</div>
-    <p className="text-xs text-on-surface-variant max-w-xs text-center">
-      Try adjusting your search criteria or clear filters to start over.
-    </p>
-    <button onClick={onClear} className="mt-1 text-xs font-semibold text-primary hover:underline cursor-pointer">
-      Clear all filters
-    </button>
-  </div>
-);
+  );
 
 export const WorkforceView: React.FC = () => {
   const { subpage, section } = useParams<{ subpage: string; section?: string }>();
@@ -155,7 +169,27 @@ export const WorkforceView: React.FC = () => {
   const [actionLoading, setActionLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [employeeTab, setEmployeeTab] = useState<'approved' | 'unapproved'>('approved');
+  const [employeeTab, setEmployeeTab] = useState<'approved' | 'unapproved' | 'sig_pending'>('approved');
+  const [signatureVerifyFilter, setSignatureVerifyFilter] = useState<'unverified' | 'verified'>('unverified');
+  const [signatureWorkers, setSignatureWorkers] = useState<any[]>([]);
+  const [signatureLoading, setSignatureLoading] = useState<boolean>(false);
+  const [signatureCounts, setSignatureCounts] = useState<{
+    all: number;
+    unverified: number;
+    verified: number;
+    pending_verification: number;
+    missing: number;
+  }>({
+    all: 0,
+    unverified: 0,
+    verified: 0,
+    pending_verification: 0,
+    missing: 0,
+  });
+  const [signatureDepartments, setSignatureDepartments] = useState<
+    Array<{ department_id: number; department_name: string }>
+  >([]);
+  const [showSignatureModal, setShowSignatureModal] = useState<boolean>(false);
   const [viewMode, setViewMode] = useState<'table' | 'card'>('table');
   const [gridApi, setGridApi] = useState<any>(null);
 
@@ -182,6 +216,7 @@ export const WorkforceView: React.FC = () => {
   const [departments, setDepartments] = useState<any[]>([]);
   const [subDepartments, setSubDepartments] = useState<any[]>([]);
   const [skills, setSkills] = useState<any[]>([]);
+  const [cashOfficers, setCashOfficers] = useState<any[]>([]);
 
   const canCreateAllDepts = hasPermission('create_ticket_all_departments');
 
@@ -437,10 +472,44 @@ export const WorkforceView: React.FC = () => {
           valueFormatter: params => params.value ? `${params.value} KWD/hr` : '-'
         },
         {
+          headerName: 'Signature',
+          field: 'signature_status',
+          width: 135,
+          minWidth: 120,
+          valueGetter: params => {
+            const d = params.data;
+            if (!d?.has_signature) return 'Missing';
+            return d?.signature_verified ? 'Verified' : 'Pending Verify';
+          },
+          cellRenderer: (params: any) => {
+            const d = params.data;
+            if (!d) return null;
+            if (d.has_signature && d.signature_verified) {
+              return (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25">
+                  Verified
+                </span>
+              );
+            }
+            if (d.has_signature) {
+              return (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/25">
+                  Pending Verify
+                </span>
+              );
+            }
+            return (
+              <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-surface-container-high text-on-surface-variant border border-outline-variant">
+                Not Uploaded
+              </span>
+            );
+          }
+        },
+        {
           headerName: 'Actions',
           field: 'actions',
-          width: 145,
-          minWidth: 115,
+          width: employeeTab === 'sig_pending' ? 210 : 145,
+          minWidth: employeeTab === 'sig_pending' ? 180 : 115,
           pinned: 'right',
           sortable: false,
           filter: false,
@@ -450,6 +519,20 @@ export const WorkforceView: React.FC = () => {
             if (!item) return null;
             return (
               <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                {employeeTab === 'sig_pending' && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenSignatureReview(item)}
+                    className={`px-2.5 py-1 text-xs font-bold rounded border flex items-center gap-1 cursor-pointer transition shadow-2xs ${item.has_signature && !item.signature_verified
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      : 'border-primary/35 bg-primary/10 text-primary hover:bg-primary/20'
+                      }`}
+                    title="Review & verify worker signature"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>{item.has_signature && !item.signature_verified ? 'Verify' : 'Signature'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleOpenTimesheet(item)}
@@ -571,7 +654,7 @@ export const WorkforceView: React.FC = () => {
         }
       ];
     }
-  }, [subpage, hasPermission]);
+  }, [subpage, employeeTab, hasPermission]);
 
   const defaultColDef = useMemo<ColDef>(() => ({
     resizable: true,
@@ -618,8 +701,102 @@ export const WorkforceView: React.FC = () => {
     effective_from: '',
     effective_to: '',
     rates: [] as any[],
-    active: true
+    active: true,
+    preferred_collection_store: '',
+    secondary_collection_store: '',
+    signature_file: null as File | null,
+    has_signature: false,
+    signature_verified: false,
+    signature_verified_by_name: null as string | null,
+    signature_verified_at: null as string | null,
+    existing_signature_url: null as string | null,
   });
+  const [defaultCollectionStoreId, setDefaultCollectionStoreId] = useState<string>('');
+
+  const secondaryCashOfficeOptions = useMemo(() => {
+    const mainStoreIds = new Set<string>();
+    if (defaultCollectionStoreId) mainStoreIds.add(String(defaultCollectionStoreId));
+    if (employeeForm.preferred_collection_store) {
+      mainStoreIds.add(String(employeeForm.preferred_collection_store));
+    }
+
+    const excludedAdminRoles = new Set([
+      'administrator',
+      'admin',
+      'main administrator',
+      'main_admin',
+      'management',
+      'management team',
+    ]);
+
+    const sourceOfficers =
+      cashOfficers.length > 0
+        ? cashOfficers.filter((off) => !excludedAdminRoles.has(String(off.role || '').toLowerCase().trim()))
+        : data.filter((u) => {
+            if (u.active === false) return false;
+            const rName = ((u.role as any)?.role_name || (typeof u.role === 'string' ? u.role : '') || '')
+              .toLowerCase()
+              .trim();
+            return rName === 'cash officer' || rName === 'cash office' || rName === 'cashier';
+          });
+
+    const storeOfficersMap = new Map<string, { storeName: string; officers: string[] }>();
+    for (const off of sourceOfficers) {
+      const offName = (off.full_name || off.username || '').trim();
+      for (const st of off.accessible_stores || []) {
+        const sid =
+          st && typeof st === 'object'
+            ? (st.store_id !== undefined && st.store_id !== null ? String(st.store_id) : '')
+            : st !== undefined && st !== null
+              ? String(st)
+              : '';
+        if (!sid || mainStoreIds.has(sid)) continue;
+        const matchedStore = stores.find((s) => String(s.store_id) === sid);
+        const storeName =
+          (st && typeof st === 'object' ? st.store_name : null) ||
+          matchedStore?.store_name ||
+          sid;
+        const entry = storeOfficersMap.get(sid) || { storeName, officers: [] };
+        if (offName && !entry.officers.includes(offName)) {
+          entry.officers.push(offName);
+        }
+        storeOfficersMap.set(sid, entry);
+      }
+    }
+
+    const options = [
+      { value: '', label: 'None (Use Main Cash Office)' },
+      ...Array.from(storeOfficersMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+        .map(([sid, info]) => ({
+          value: sid,
+          label: `${sid} — ${info.storeName}${info.officers.length > 0 ? ` (${info.officers.join(', ')})` : ''}`,
+        })),
+    ];
+
+    const currentSec = employeeForm.secondary_collection_store
+      ? String(employeeForm.secondary_collection_store)
+      : '';
+    if (currentSec && !storeOfficersMap.has(currentSec)) {
+      const curStore = stores.find((s) => String(s.store_id) === currentSec);
+      const curLabel = curStore ? `${curStore.store_id} — ${curStore.store_name}` : currentSec;
+      const reason = mainStoreIds.has(currentSec) ? 'Main Cash Office' : 'No Cash Officer';
+      options.push({
+        value: currentSec,
+        label: `${curLabel} (Current — ${reason})`,
+      });
+    }
+
+    return options;
+  }, [
+    cashOfficers,
+    data,
+    stores,
+    defaultCollectionStoreId,
+    employeeForm.preferred_collection_store,
+    employeeForm.secondary_collection_store,
+  ]);
+  const [savingEmpSignature, setSavingEmpSignature] = useState<boolean>(false);
   const [profileImage, setProfileImage] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
 
@@ -685,7 +862,7 @@ export const WorkforceView: React.FC = () => {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, subpage, employeeTab]);
+  }, [search, subpage, employeeTab, signatureVerifyFilter]);
 
   useEffect(() => {
     if (!profileImage) {
@@ -698,6 +875,50 @@ export const WorkforceView: React.FC = () => {
     return () => URL.revokeObjectURL(objectUrl);
   }, [profileImage]);
 
+  const applySignatureVerificationPayload = (payload: any) => {
+    const list = Array.isArray(payload) ? payload : (payload?.results || []);
+    setSignatureWorkers(list);
+    if (payload && !Array.isArray(payload) && payload.counts) {
+      setSignatureCounts({
+        all: Number(payload.counts.all || 0),
+        unverified: Number(payload.counts.unverified || 0),
+        verified: Number(payload.counts.verified || 0),
+        pending_verification: Number(payload.counts.pending_verification || 0),
+        missing: Number(payload.counts.missing || 0),
+      });
+    }
+    if (payload && Array.isArray(payload.departments)) {
+      setSignatureDepartments(payload.departments);
+    }
+  };
+
+  const fetchSignatureWorkers = useCallback(
+    async (statusOverride?: 'unverified' | 'verified') => {
+      if (!token) return;
+      const targetStatus = statusOverride || signatureVerifyFilter;
+      setSignatureLoading(true);
+      try {
+        const res = await fetch(
+          `${API_URL}/accounts/customuser/signature-verification/?status=${targetStatus}`,
+          { headers: { Authorization: `Token ${token}` } }
+        );
+        if (res.ok) {
+          applySignatureVerificationPayload(await res.json());
+        }
+      } catch {
+        // retain current list on network hiccup
+      } finally {
+        setSignatureLoading(false);
+      }
+    },
+    [token, signatureVerifyFilter]
+  );
+
+  const handleSignatureFilterChange = (nextStatus: 'unverified' | 'verified') => {
+    setSignatureVerifyFilter(nextStatus);
+    fetchSignatureWorkers(nextStatus);
+  };
+
   const fetchData = async () => {
     setLoading(true);
     setErrorMsg('');
@@ -705,14 +926,17 @@ export const WorkforceView: React.FC = () => {
       const headers = { Authorization: `Token ${token}` };
 
       if (subpage === 'employees' || !subpage) {
-        const [resUsers, resRoles, resStores, resSubDepts, resSkills, resAreas, resDepts] = await Promise.all([
+        const [resUsers, resRoles, resStores, resSubDepts, resSkills, resAreas, resDepts, resPaySettings, resSigWorkers, resCashOfficers] = await Promise.all([
           fetch(`${API_URL}/accounts/customuser/`, { headers }),
           fetch(`${API_URL}/accounts/role/`, { headers }),
           fetch(`${API_URL}/stores/store/?all=true`, { headers }),
           fetch(`${API_URL}/stores/subdepartment/`, { headers }),
           fetch(`${API_URL}/maintenance/worknature/`, { headers }),
           fetch(`${API_URL}/stores/area/`, { headers }),
-          fetch(`${API_URL}/stores/department/`, { headers })
+          fetch(`${API_URL}/stores/department/`, { headers }),
+          fetch(`${API_URL}/finance/payment-settings/`, { headers }),
+          fetch(`${API_URL}/accounts/customuser/signature-verification/?status=${signatureVerifyFilter}`, { headers }),
+          fetch(`${API_URL}/finance/claim/cash-officers/`, { headers })
         ]);
         if (resUsers.ok) setData(await resUsers.json());
         if (resRoles.ok) setRoles(await resRoles.json());
@@ -721,6 +945,17 @@ export const WorkforceView: React.FC = () => {
         if (resSkills.ok) setSkills(await resSkills.json());
         if (resAreas && resAreas.ok) setAreas(await resAreas.json());
         if (resDepts && resDepts.ok) setDepartments(await resDepts.json());
+        if (resPaySettings && resPaySettings.ok) {
+          const ps = await resPaySettings.json();
+          setDefaultCollectionStoreId(ps?.default_collection_store ? String(ps.default_collection_store) : '');
+        }
+        if (resSigWorkers && resSigWorkers.ok) {
+          applySignatureVerificationPayload(await resSigWorkers.json());
+        }
+        if (resCashOfficers && resCashOfficers.ok) {
+          const coList = await resCashOfficers.json();
+          setCashOfficers(Array.isArray(coList) ? coList : []);
+        }
       } else if (subpage === 'rates') {
         const [resRates, resWorkers] = await Promise.all([
           fetch(`${API_URL}/finance/employeerate/`, { headers }),
@@ -850,13 +1085,21 @@ export const WorkforceView: React.FC = () => {
       effective_from: new Date().toISOString().split('T')[0],
       effective_to: '',
       rates: [],
-      active: true
+      active: true,
+      preferred_collection_store: defaultCollectionStoreId || '',
+      secondary_collection_store: '',
+      signature_file: null,
+      has_signature: false,
+      signature_verified: false,
+      signature_verified_by_name: null,
+      signature_verified_at: null,
+      existing_signature_url: null,
     });
     setProfileImage(null);
     setShowEmployeeModal(true);
   };
 
-  const handleOpenEditEmployee = (item: any) => {
+  const syncEmployeeFormFromItem = (item: any) => {
     setErrorMsg('');
     setEditEmployeeItem(item);
     setActiveFormTab('basic');
@@ -880,10 +1123,29 @@ export const WorkforceView: React.FC = () => {
       effective_from: new Date().toISOString().split('T')[0],
       effective_to: '',
       rates: item.rates || [],
-      active: item.active === false ? false : (item.active ?? true)
+      active: item.active === false ? false : (item.active ?? true),
+      preferred_collection_store: item.preferred_collection_store ? String(item.preferred_collection_store) : (defaultCollectionStoreId || ''),
+      secondary_collection_store: item.secondary_collection_store ? String(item.secondary_collection_store) : '',
+      signature_file: null,
+      has_signature: Boolean(item.has_signature),
+      signature_verified: Boolean(item.signature_verified),
+      signature_verified_by_name: item.signature_verified_by_name || null,
+      signature_verified_at: item.signature_verified_at || null,
+      existing_signature_url: item.signature || null,
     });
     setProfileImage(null);
+  };
+
+  const handleOpenEditEmployee = (item: any) => {
+    syncEmployeeFormFromItem(item);
+    setShowSignatureModal(false);
     setShowEmployeeModal(true);
+  };
+
+  const handleOpenSignatureReview = (item: any) => {
+    syncEmployeeFormFromItem(item);
+    setShowEmployeeModal(false);
+    setShowSignatureModal(true);
   };
 
   const handleEmployeeSubmit = async (e: React.FormEvent) => {
@@ -970,6 +1232,13 @@ export const WorkforceView: React.FC = () => {
     formData.append('hourly_rate', employeeForm.hourly_rate);
     formData.append('effective_from', employeeForm.effective_from || '');
     formData.append('effective_to', employeeForm.effective_to || '');
+    if (canEditCollectionStores) {
+      formData.append('preferred_collection_store', employeeForm.preferred_collection_store || '');
+      formData.append('secondary_collection_store', employeeForm.secondary_collection_store || '');
+    }
+    if (employeeForm.signature_file) {
+      formData.append('signature', employeeForm.signature_file);
+    }
 
     try {
       const response = await fetch(endpoint, {
@@ -1012,7 +1281,124 @@ export const WorkforceView: React.FC = () => {
   };
 
   const roleName = ((user?.role as any)?.role_name || (user?.role as string) || '').toLowerCase();
-  const isOfficeStaffOrAdmin = roleName.includes('admin') || roleName.includes('office') || hasPermission('accounts.change_customuser');
+  const canEditCollectionStores = Boolean(
+    user?.is_superuser ||
+    roleName.includes('administrator') ||
+    roleName.includes('admin') ||
+    roleName.includes('office admin') ||
+    hasPermission('accounts.change_collection_store')
+  );
+
+  const canVerifyEmployeeSignature = Boolean(
+    user?.is_superuser ||
+    roleName === 'administrator' ||
+    roleName === 'admin' ||
+    roleName === 'office admin' ||
+    roleName === 'office administrator' ||
+    hasPermission('accounts.verify_user_signature')
+  );
+
+  const isOfficeStaffOrAdmin =
+    roleName.includes('admin') ||
+    roleName.includes('office') ||
+    hasPermission('accounts.change_customuser') ||
+    canVerifyEmployeeSignature;
+
+  const handleSaveEmployeeSignature = async ({
+    signatureFile,
+  }: {
+    signatureFile: File;
+  }) => {
+    if (!editEmployeeItem || !token) return;
+    setSavingEmpSignature(true);
+    setErrorMsg('');
+    try {
+      const fd = new FormData();
+      fd.append('signature', signatureFile);
+      const res = await fetch(`${API_URL}/accounts/customuser/${editEmployeeItem.user_id}/signature/`, {
+        method: 'POST',
+        headers: { Authorization: `Token ${token}` },
+        body: fd,
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData?.detail || 'Failed to upload employee signature image.');
+      setEmployeeForm((prev) => ({
+        ...prev,
+        has_signature: Boolean(resData.has_signature),
+        signature_verified: Boolean(resData.signature_verified),
+        signature_verified_by_name: resData.signature_verified_by_name || null,
+        signature_verified_at: resData.signature_verified_at || null,
+        existing_signature_url: resData.signature || null,
+        signature_file: null,
+      }));
+      fetchData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error saving employee signature image.');
+    } finally {
+      setSavingEmpSignature(false);
+    }
+  };
+
+  const handleVerifyEmployeeSignature = async (verified: boolean, clearSignature = false) => {
+    if (!editEmployeeItem || !token) return;
+    setSavingEmpSignature(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch(`${API_URL}/accounts/customuser/${editEmployeeItem.user_id}/verify-signature/`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Token ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ verified, clear_signature: clearSignature }),
+      });
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(resData?.detail || 'Failed to update verification status.');
+      setEmployeeForm((prev) => ({
+        ...prev,
+        has_signature: Boolean(resData.has_signature),
+        signature_verified: Boolean(resData.signature_verified),
+        signature_verified_by_name: resData.signature_verified_by_name || null,
+        signature_verified_at: resData.signature_verified_at || null,
+        existing_signature_url: resData.signature || null,
+      }));
+      fetchData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error updating signature verification.');
+    } finally {
+      setSavingEmpSignature(false);
+    }
+  };
+
+  const handleDeleteEmployeeSignature = async () => {
+    if (!editEmployeeItem || !token) return;
+    setSavingEmpSignature(true);
+    setErrorMsg('');
+    try {
+      const res = await fetch(`${API_URL}/accounts/customuser/${editEmployeeItem.user_id}/signature/`, {
+        method: 'DELETE',
+        headers: { Authorization: `Token ${token}` },
+      });
+      if (!res.ok) {
+        const resData = await res.json().catch(() => ({}));
+        throw new Error(resData?.detail || 'Failed to delete signature.');
+      }
+      setEmployeeForm((prev) => ({
+        ...prev,
+        has_signature: false,
+        signature_verified: false,
+        signature_verified_by_name: null,
+        signature_verified_at: null,
+        existing_signature_url: null,
+        signature_file: null,
+      }));
+      fetchData();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Error deleting employee signature.');
+    } finally {
+      setSavingEmpSignature(false);
+    }
+  };
 
   const unapprovedCount = data.filter(
     item => (subpage === 'employees' || !subpage) && item.active === false
@@ -1022,24 +1408,120 @@ export const WorkforceView: React.FC = () => {
     item => (subpage === 'employees' || !subpage) && item.active !== false
   ).length;
 
-  const filteredData = data.filter(item => {
-    const text = (item.full_name || item.username || item.employee_no || item.worker?.full_name || item.nature?.nature_name || '').toLowerCase();
+  const pendingSignatureCount = signatureCounts.unverified;
+
+  const isSignatureTabActive =
+    (subpage === 'employees' || !subpage) &&
+    isOfficeStaffOrAdmin &&
+    employeeTab === 'sig_pending';
+
+  const sourceList = isSignatureTabActive ? signatureWorkers : data;
+
+  const filteredData = sourceList.filter(item => {
+    const text = (item.full_name || item.username || item.employee_no || item.phone || item.email || item.worker?.full_name || item.nature?.nature_name || '').toLowerCase();
     const matchesSearch = text.includes(search.toLowerCase());
 
     if (subpage === 'employees' || !subpage) {
       if (isOfficeStaffOrAdmin && employeeTab === 'unapproved') {
         return matchesSearch && item.active === false;
       }
+      if (isSignatureTabActive) {
+        return matchesSearch;
+      }
       return matchesSearch && item.active !== false;
     }
     return matchesSearch;
   });
 
+  const renderEmployeeSignatureSection = () => (
+    <div className="p-3.5 rounded border border-outline-variant bg-surface-container-low space-y-3">
+      <SignaturePadField
+        label="Stored Cash Receipt Signature Image"
+        existingSignatureUrl={employeeForm.existing_signature_url}
+        hasSignature={employeeForm.has_signature}
+        signatureVerified={employeeForm.signature_verified}
+        signatureVerifiedByName={employeeForm.signature_verified_by_name}
+        disabled={!canEditCollectionStores}
+        saving={savingEmpSignature}
+        compact
+        saveButtonLabel="Upload Signature Image"
+        onSave={editEmployeeItem && canEditCollectionStores ? handleSaveEmployeeSignature : undefined}
+        onDelete={editEmployeeItem && canEditCollectionStores && employeeForm.has_signature ? handleDeleteEmployeeSignature : undefined}
+        onFileSelect={!editEmployeeItem ? (file) => setEmployeeForm((prev) => ({ ...prev, signature_file: file })) : undefined}
+      />
+
+      {editEmployeeItem && employeeForm.has_signature && (
+        <div
+          className={`rounded border p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${employeeForm.signature_verified
+            ? 'border-emerald-500/30 bg-emerald-500/5'
+            : 'border-amber-500/35 bg-amber-500/10'
+            }`}
+        >
+          <div className="min-w-0">
+            <div className="font-bold text-on-surface flex items-center gap-1.5">
+              {employeeForm.signature_verified ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Signature Verified</span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  <span>Awaiting Administrator Verification</span>
+                </>
+              )}
+            </div>
+            <p className="text-[11px] text-on-surface-variant">
+              {employeeForm.signature_verified
+                ? `Verified${employeeForm.signature_verified_by_name ? ` by ${employeeForm.signature_verified_by_name}` : ''}. Signature popup is cleared for this user.`
+                : 'Employee signature popup stays active until an Administrator verifies this image.'}
+            </p>
+          </div>
+
+          {canVerifyEmployeeSignature && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!employeeForm.signature_verified ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingEmpSignature}
+                    onClick={() => handleVerifyEmployeeSignature(true, false)}
+                    className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Verify Signature</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingEmpSignature}
+                    onClick={() => handleVerifyEmployeeSignature(false, true)}
+                    className="px-2.5 py-1.5 rounded border border-error/35 bg-error/10 text-error hover:bg-error/15 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    Reject &amp; Clear
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={savingEmpSignature}
+                  onClick={() => handleVerifyEmployeeSignature(false, false)}
+                  className="px-2.5 py-1 rounded border border-outline-variant bg-surface text-on-surface-variant hover:text-on-surface text-[11px] font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Revoke Verification
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="flex flex-col gap-4">
       {/* Toast Alert Notice */}
       <AnimatePresence>
-        {errorMsg && !showModal && !showEmployeeModal && (
+        {errorMsg && !showModal && !showEmployeeModal && !showSignatureModal && (
           <motion.div
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
@@ -1164,7 +1646,7 @@ export const WorkforceView: React.FC = () => {
 
           {/* Row 2: Sub-tabs for Office Staff/Admin (Approved vs Unapproved vs Leave Approvals) */}
           {(subpage === 'employees' || !subpage || isLeaveSection) && isOfficeStaffOrAdmin && (
-            <div className="flex flex-wrap items-center gap-2 py-2 border-t border-outline-variant/60">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 py-2 border-t border-outline-variant/60 [&>*]:w-full sm:[&>*]:w-auto">
               <button
                 type="button"
                 onClick={() => {
@@ -1211,6 +1693,32 @@ export const WorkforceView: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => {
+                  if (isLeaveSection) navigate('/workforce/employees');
+                  setEmployeeTab('sig_pending');
+                  fetchSignatureWorkers();
+                }}
+                className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded transition-all cursor-pointer ${!isLeaveSection && employeeTab === 'sig_pending'
+                  ? 'bg-primary text-on-primary font-semibold shadow-xs'
+                  : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+                  }`}
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Signature Verify</span>
+                {pendingSignatureCount > 0 ? (
+                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-amber-500 text-white animate-pulse">
+                    {pendingSignatureCount}
+                  </span>
+                ) : (
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${!isLeaveSection && employeeTab === 'sig_pending' ? 'bg-on-primary/20 text-on-primary' : 'bg-surface-container-high text-on-surface-variant'
+                    }`}>
+                    0
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={() => navigate('/workforce/employees/leave')}
                 className={`flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded transition-all cursor-pointer ${isLeaveSection
                   ? 'bg-amber-500 text-white font-semibold shadow-xs'
@@ -1232,6 +1740,65 @@ export const WorkforceView: React.FC = () => {
               </button>
             </div>
           )}
+
+          {/* Row 3: Signature Verify Filter Options (Unverified vs Verified, scoped to current user's department technicians) */}
+          {!isLeaveSection && isSignatureTabActive && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 pb-0.5 border-t border-outline-variant/60">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSignatureFilterChange('unverified')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-all cursor-pointer ${signatureVerifyFilter === 'unverified'
+                    ? 'bg-amber-500/15 border-amber-500/40 text-amber-800 dark:text-amber-300 font-semibold shadow-2xs'
+                    : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+                    }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Unverified</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${signatureVerifyFilter === 'unverified'
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-surface-container-high text-on-surface-variant'
+                    }`}>
+                    {signatureCounts.unverified}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSignatureFilterChange('verified')}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border transition-all cursor-pointer ${signatureVerifyFilter === 'verified'
+                    ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-800 dark:text-emerald-300 font-semibold shadow-2xs'
+                    : 'bg-surface-container border-outline-variant text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+                    }`}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Verified</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${signatureVerifyFilter === 'verified'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-surface-container-high text-on-surface-variant'
+                    }`}>
+                    {signatureCounts.verified}
+                  </span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-on-surface-variant">
+                {signatureVerifyFilter === 'unverified' && (
+                  <span>
+                    Pending Verify: <strong className="text-on-surface">{signatureCounts.pending_verification}</strong>
+                    {' · '}
+                    Not Uploaded: <strong className="text-on-surface">{signatureCounts.missing}</strong>
+                  </span>
+                )}
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-surface-container border border-outline-variant font-medium text-on-surface">
+                  <Building2 className="w-3 h-3 text-primary" />
+                  {signatureDepartments.length > 0
+                    ? signatureDepartments.map(d => d.department_name).join(', ')
+                    : 'All Departments'}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Table / Skeleton / Empty state / Leave Admin Module */}
@@ -1239,10 +1806,22 @@ export const WorkforceView: React.FC = () => {
           <div className="p-3 sm:p-4 bg-surface-container">
             <EmployeeLeaveAdminView />
           </div>
-        ) : loading ? (
+        ) : loading || (isSignatureTabActive && signatureLoading) ? (
           <SkeletonGrid />
         ) : filteredData.length === 0 ? (
-          <EmptyState onClear={() => setSearch('')} />
+          isSignatureTabActive && !search.trim() ? (
+            <EmptyState
+              title={signatureVerifyFilter === 'unverified' ? 'No Unverified Technicians' : 'No Verified Technicians Yet'}
+              description={
+                signatureVerifyFilter === 'unverified'
+                  ? 'All active technicians in your department have verified signatures.'
+                  : 'No active technicians in your department have verified signatures yet.'
+              }
+              showClear={false}
+            />
+          ) : (
+            <EmptyState onClear={() => setSearch('')} />
+          )
         ) : (subpage === 'employees' || !subpage) ? (
           <>
             {/* Mobile View: Stacked Card Rows */}
@@ -1255,14 +1834,15 @@ export const WorkforceView: React.FC = () => {
 
                 return paginatedData.map(item => {
                   const canChangeUser = hasPermission('accounts.change_customuser');
+                  const canOpenItem = isSignatureTabActive ? (canChangeUser || canVerifyEmployeeSignature) : canChangeUser;
                   return (
                     <div
                       key={item.user_id}
                       className="w-full flex flex-col p-3.5 rounded-xl border transition-all shadow-xs bg-surface border-outline-variant"
                     >
                       <div
-                        onClick={canChangeUser ? () => handleOpenEditEmployee(item) : undefined}
-                        className={`w-full text-left flex items-center gap-3 ${canChangeUser ? 'cursor-pointer active:scale-[0.98]' : ''}`}
+                        onClick={canOpenItem ? () => (isSignatureTabActive ? handleOpenSignatureReview(item) : handleOpenEditEmployee(item)) : undefined}
+                        className={`w-full text-left flex items-center gap-3 ${canOpenItem ? 'cursor-pointer active:scale-[0.98]' : ''}`}
                       >
                         {/* Avatar */}
                         {item.profile_image ? (
@@ -1288,6 +1868,20 @@ export const WorkforceView: React.FC = () => {
                             {item.phone && <span className="">📞 {item.phone}</span>}
                             {item.employee_no && <span>· ID: {item.employee_no}</span>}
                             {item.hourly_rate && <span className="font-semibold text-emerald-600 dark:text-emerald-400">· {item.hourly_rate} KWD/hr</span>}
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-semibold border ${item.has_signature && item.signature_verified
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/25'
+                                : item.has_signature
+                                  ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/25'
+                                  : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
+                                }`}
+                            >
+                              {item.has_signature && item.signature_verified
+                                ? 'Sig Verified'
+                                : item.has_signature
+                                  ? 'Sig Pending Verify'
+                                  : 'No Sig'}
+                            </span>
                           </div>
 
                           {item.sub_departments && item.sub_departments.length > 0 && (
@@ -1298,8 +1892,21 @@ export const WorkforceView: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Action Bar: Calendar & Print */}
+                      {/* Action Bar: Verify (Signature tab), Calendar & Print */}
                       <div className="flex items-center gap-2 pt-2.5 border-t border-outline-variant/60 mt-2.5">
+                        {isSignatureTabActive && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenSignatureReview(item)}
+                            className={`py-1.5 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${item.has_signature && !item.signature_verified
+                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                              : 'border-primary/35 bg-primary/10 text-primary hover:bg-primary/20'
+                              }`}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>{item.has_signature && !item.signature_verified ? 'Verify' : 'Signature'}</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenTimesheet(item)}
@@ -1344,7 +1951,11 @@ export const WorkforceView: React.FC = () => {
                   onRowClicked={(event) => {
                     const canChangeUser = hasPermission('accounts.change_customuser');
                     if (event.data) {
-                      if (canChangeUser) handleOpenEditEmployee(event.data);
+                      if (isSignatureTabActive && (canChangeUser || canVerifyEmployeeSignature)) {
+                        handleOpenSignatureReview(event.data);
+                      } else if (canChangeUser) {
+                        handleOpenEditEmployee(event.data);
+                      }
                     }
                   }}
                 />
@@ -1440,7 +2051,7 @@ export const WorkforceView: React.FC = () => {
               exit={{ opacity: 0, scale: 0.95 }}
               className="bg-surface-container border border-outline-variant w-full max-w-lg rounded-xl shadow-2xl flex flex-col overflow-hidden"
             >
-              <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant bg-surface-container-low shrink-0">
+              <div className="flex items-center justify-between px-4 py-4 border-b border-outline-variant bg-surface-container-low shrink-0">
                 <h3 className="text-sm font-semibold text-on-surface flex items-center gap-2">
                   <DollarSign className="w-4 h-4 text-primary" />
                   {editItem ? 'Edit Hourly Rate' : 'Assign Worker Hourly Rate'}
@@ -1462,7 +2073,7 @@ export const WorkforceView: React.FC = () => {
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="p-6 space-y-4 flex-1 overflow-y-auto">
+              <form onSubmit={handleSubmit} className="p-4 space-y-4 flex-1 overflow-y-auto">
                 <div>
                   <label className="block text-xs font-medium text-on-surface-variant mb-1.5">Select Technician / Worker</label>
                   {!editItem && (
@@ -1567,24 +2178,36 @@ export const WorkforceView: React.FC = () => {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-surface-container border border-outline-variant w-full max-w-2xl rounded-xl shadow-2xl flex flex-col h-[min(650px,90dvh)] max-h-[90dvh] overflow-hidden"
+              className="bg-surface-container border border-outline-variant w-full max-w-4xl rounded-xl shadow-5xl flex flex-col h-[min(750px,90dvh)] max-h-[100dvh] overflow-hidden"
             >
               {/* Header */}
-              <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant bg-surface-container-low shrink-0">
+              <div className="flex items-center justify-between px-4 py-4 border-b border-outline-variant bg-surface-container-low shrink-0">
                 <h3 className="text-sm font-semibold text-on-surface flex items-center gap-2">
                   <User className="w-4 h-4 text-primary" />
                   {editEmployeeItem ? 'Edit Employee Profile' : 'Add New Employee'}
                 </h3>
-                <button
-                  onClick={() => setShowEmployeeModal(false)}
-                  className="p-1 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+                <div className='flex justify-center items-center gap-1'>
+                  <button
+                    onClick={() => setShowEmployeeModal(false)}
+                    className="p-1 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+                  >
+                    <X className="w-6 h-6" />
+                  </button>
+                  <button
+                    type="submit"
+                    form="employee-full-form"
+                    disabled={actionLoading}
+                    className="px-3.5 py-2 bg-primary hover:bg-primary-container text-on-primary text-xs font-medium rounded flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-70 shadow-xs"
+                  >
+                    {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>Save Employee</span>
+                  </button>
+                </div>
               </div>
 
               {/* Modal Tabs */}
-              <div className="px-6 pt-2 border-b border-outline-variant bg-surface-container-low shrink-0 flex gap-2 overflow-x-auto">
+              <div className="px-6 pt-2 border-b border-outline-variant bg-surface-container-low shrink-0 flex gap-2 overflow-x-auto justify-center">
                 <button
                   type="button"
                   onClick={() => setActiveFormTab('basic')}
@@ -1655,7 +2278,7 @@ export const WorkforceView: React.FC = () => {
               )}
 
               {/* Form Body */}
-              <form onSubmit={handleEmployeeSubmit} id="employee-full-form" className="flex-1 overflow-y-auto p-6 space-y-4">
+              <form onSubmit={handleEmployeeSubmit} id="employee-full-form" className="flex-1 overflow-y-auto p-4 space-y-4">
 
                 {/* TAB 1: Personal Profile */}
                 {activeFormTab === 'basic' && (
@@ -1770,6 +2393,8 @@ export const WorkforceView: React.FC = () => {
                       </div>
                     </div>
 
+                    {renderEmployeeSignatureSection()}
+
                     <div className="p-3.5 rounded-lg border border-outline-variant bg-surface-container-low flex items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
                         <div className={`p-2 rounded-full ${employeeForm.active ? 'bg-emerald-500/10 text-emerald-600' : 'bg-tertiary-container text-on-tertiary-container'}`}>
@@ -1802,18 +2427,96 @@ export const WorkforceView: React.FC = () => {
                 {activeFormTab === 'access' && (
                   <div className="space-y-4 flex flex-col h-full min-h-0">
                     <div>
-                      <label className="block text-xs font-medium text-on-surface-variant mb-1.5">Primary Role</label>
-                      <select
+                      <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
+                        Primary Role
+                      </label>
+
+                      <SearchableSelect
                         value={employeeForm.role}
-                        onChange={e => setEmployeeForm({ ...employeeForm, role: e.target.value })}
-                        className="w-full text-xs bg-surface-container border border-outline-variant p-2.5 rounded text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-                      >
-                        <option value="">Select Role</option>
-                        {roles.map(r => (
-                          <option key={r.role_id} value={r.role_id}>{r.role_name}</option>
-                        ))}
-                      </select>
+                        onChange={(val) =>
+                          setEmployeeForm({ ...employeeForm, role: val })
+                        }
+                        className="w-full h-10 bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2.5 focus:outline-none focus:border-primary transition-colors cursor-pointer"
+                        options={[
+                          { value: "", label: "Select Role" },
+                          ...roles.map(r => ({
+                            value: r.role_id,
+                            label: r.role_name
+                          }))
+                        ]}
+                        placeholder="Select Role"
+                      />
                     </div>
+
+
+
+                    {
+                      isTechnicianForForm &&
+                      <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-1.5">
+                            <MapPin className="w-3.5 h-3.5" />
+                            Worker Cash Collection Offices
+                          </span>
+                          {!canEditCollectionStores && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-surface-container border border-outline-variant text-on-surface-variant">
+                              Admin / Office Admin Only
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+
+
+                          <div>
+                            <label className="block text-[11px] font-medium text-on-surface-variant mb-1">
+                              1st: Main Cash Office (Auto)
+                            </label>
+
+                            <SearchableSelect
+                              value={employeeForm.preferred_collection_store}
+                              onChange={(val) =>
+                                setEmployeeForm({
+                                  ...employeeForm,
+                                  preferred_collection_store: val
+                                })
+                              }
+                              className="w-full h-9 bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary transition-colors shadow-2xs"
+                              options={[
+                                {
+                                  value: "",
+                                  label: "Main Cash Office (System Default)"
+                                },
+                                ...stores.map(s => ({
+                                  value: s.store_id,
+                                  label: `${s.store_id} — ${s.store_name}`
+                                }))
+                              ]}
+                              placeholder="Main Cash Office (System Default)"
+                              disabled
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-medium text-on-surface-variant mb-1">
+                              2nd: Secondary Cash Office(Manual)
+                            </label>
+
+                            <SearchableSelect
+                              value={employeeForm.secondary_collection_store}
+                              onChange={(val) =>
+                                setEmployeeForm({
+                                  ...employeeForm,
+                                  secondary_collection_store: val
+                                })
+                              }
+                              className="w-full h-9 bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary transition-colors shadow-2xs"
+                              options={secondaryCashOfficeOptions}
+                              placeholder="None (Use Main Cash Office)"
+                              disabled={!canEditCollectionStores}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    }
 
                     <div className="flex flex-col flex-1 min-h-0 pt-3 border-t border-outline-variant/60">
                       <h4 className="text-xs font-bold text-primary uppercase tracking-wider mb-2 flex items-center justify-between gap-1.5 shrink-0">
@@ -1836,20 +2539,23 @@ export const WorkforceView: React.FC = () => {
                             placeholder="Filter stores..."
                             value={storeFilter}
                             onChange={e => setStoreFilter(e.target.value)}
-                            className="w-full text-xs bg-surface-container border border-outline-variant rounded pl-8 pr-2 py-1.5 text-on-surface focus:outline-none focus:border-primary"
+                            className="w-full h-9 text-xs bg-surface-container border border-outline-variant rounded pl-8 pr-2 py-1.5 text-on-surface focus:outline-none focus:border-primary"
                           />
                         </div>
-                        <select
+                        <SearchableSelect
                           value={areaFilter}
-                          onChange={e => setAreaFilter(e.target.value)}
-                          className="w-full text-xs bg-surface-container border border-outline-variant rounded px-2 py-1.5 text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-                        >
-                          <option value="">All Areas</option>
-                          <option value="NO_AREA">Unassigned Area</option>
-                          {areas.map(a => (
-                            <option key={a.area_id} value={a.area_id}>{a.area_name}</option>
-                          ))}
-                        </select>
+                          onChange={(val) => setAreaFilter(val)}
+                          className="w-full h-9 bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-2 py-1.5 focus:outline-none focus:border-primary transition-colors cursor-pointer"
+                          options={[
+                            { value: "", label: "All Areas" },
+                            { value: "NO_AREA", label: "Unassigned Area" },
+                            ...areas.map(a => ({
+                              value: a.area_id,
+                              label: a.area_name
+                            }))
+                          ]}
+                          placeholder="All Areas"
+                        />
                       </div>
 
                       {(() => {
@@ -1930,6 +2636,7 @@ export const WorkforceView: React.FC = () => {
                         );
                       })()}
                     </div>
+
                   </div>
                 )}
 
@@ -1940,7 +2647,7 @@ export const WorkforceView: React.FC = () => {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-outline-variant p-3 bg-surface-container shrink-0 gap-2">
                       <h4 className="text-xs font-bold text-primary uppercase tracking-wider flex items-center gap-1.5">
                         <Wrench className="w-4 h-4" />
-                        Departments & Skills Setup ({employeeForm.sub_departments.length} Depts, {employeeForm.skills.length} Skills)
+                        {employeeForm.sub_departments.length} Departments, {employeeForm.skills.length} Skills
                       </h4>
                       <div className="relative w-48 sm:w-64">
                         <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-on-surface-variant pointer-events-none" />
@@ -2151,25 +2858,7 @@ export const WorkforceView: React.FC = () => {
                 )}
               </form>
 
-              {/* Modal Footer */}
-              <div className="flex justify-end gap-2 px-6 py-4 border-t border-outline-variant bg-surface-container-low shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowEmployeeModal(false)}
-                  className="px-3.5 py-2 border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium rounded transition-colors cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  form="employee-full-form"
-                  disabled={actionLoading}
-                  className="px-3.5 py-2 bg-primary hover:bg-primary-container text-on-primary text-xs font-medium rounded flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-70 shadow-xs"
-                >
-                  {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>Save Employee</span>
-                </button>
-              </div>
+
             </motion.div>
           </div>
         )}
@@ -2181,9 +2870,9 @@ export const WorkforceView: React.FC = () => {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
-              className="bg-surface-container border border-outline-variant w-full max-w-lg rounded-xl shadow-2xl overflow-hidden"
+              className="bg-surface-container border border-outline-variant w-full max-w-lg rounded-xl shadow-2xl h-100 overflow-hidden"
             >
-              <div className="flex items-center justify-between px-6 py-4 border-b border-outline-variant bg-surface-container-low">
+              <div className="flex items-center justify-between px-4 py-4 border-b border-outline-variant bg-surface-container-low">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 rounded-lg bg-primary/10 text-primary">
                     <LinkIcon className="w-4 h-4" />
@@ -2201,24 +2890,30 @@ export const WorkforceView: React.FC = () => {
                 </button>
               </div>
 
-              <div className="p-6 space-y-4">
+              <div className="p-4 space-y-4">
                 <div>
-                  <label className="block text-xs font-medium text-on-surface-variant mb-1.5">Target Role</label>
-                  <select
+                  <label className="block text-xs font-medium text-on-surface-variant mb-1.5">
+                    Target Role
+                  </label>
+
+                  <SearchableSelect
                     value={genRole}
-                    onChange={e => {
-                      setGenRole(e.target.value);
+                    onChange={(val) => {
+                      setGenRole(val);
                       setGenStore('');
                       setGenSubDepartment('');
                       setGenNaturesList([]);
                     }}
-                    className="w-full text-xs bg-surface-container border border-outline-variant p-2.5 rounded text-on-surface focus:outline-none focus:border-primary cursor-pointer"
-                  >
-                    <option value="">Select Role (Optional)</option>
-                    {roles.map(r => (
-                      <option key={r.role_id} value={r.role_id}>{r.role_name}</option>
-                    ))}
-                  </select>
+                    className="w-full h-10 bg-surface-container border  border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2.5 focus:outline-none focus:border-primary transition-colors cursor-pointer"
+                    options={[
+                      { value: "", label: "Select Role (Optional)" },
+                      ...roles.map(r => ({
+                        value: r.role_id,
+                        label: r.role_name
+                      }))
+                    ]}
+                    placeholder="Select Role (Optional)"
+                  />
                 </div>
 
                 {isGenOfficeAdmin && (
@@ -2258,22 +2953,25 @@ export const WorkforceView: React.FC = () => {
                   <div className="space-y-4">
                     <div>
                       <label className="block text-xs font-medium text-on-surface-variant mb-1.5">Target Sub-department</label>
-                      <select
+                      <SearchableSelect
                         value={genSubDepartment}
                         disabled={!canCreateAllDepts && availableSubDepartments.length <= 1}
-                        onChange={e => {
-                          setGenSubDepartment(e.target.value);
-                          setGenNaturesList([]); // Reset selected natures when sub-department changes
+                        onChange={(val) => {
+                          setGenSubDepartment(val);
+                          setGenNaturesList([]);
                         }}
-                        className="w-full text-xs bg-surface-container border border-outline-variant p-2.5 rounded text-on-surface focus:outline-none focus:border-primary disabled:opacity-60 cursor-pointer"
-                      >
-                        <Can permission="maintenance.create_ticket_all_departments">
-                          <option value="">Select Sub-department (Optional)</option>
-                        </Can>
-                        {availableSubDepartments.map(sd => (
-                          <option key={sd.sub_department_id} value={sd.sub_department_id}>{sd.sub_department_name}</option>
-                        ))}
-                      </select>
+                        className="w-full h-10 bg-surface-container border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2.5 focus:outline-none focus:border-primary transition-colors cursor-pointer disabled:opacity-60"
+                        options={[
+                          ...(canCreateAllDepts
+                            ? [{ value: "", label: "Select Sub-department (Optional)" }]
+                            : []),
+                          ...availableSubDepartments.map(sd => ({
+                            value: sd.sub_department_id,
+                            label: sd.sub_department_name
+                          }))
+                        ]}
+                        placeholder="Select Sub-department (Optional)"
+                      />
                     </div>
 
                     {genSubDepartment && (
@@ -2335,11 +3033,78 @@ export const WorkforceView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex justify-end px-6 py-4 border-t border-outline-variant bg-surface-container-low">
+
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ─── Worker Signature Verification Review Modal ─── */}
+      <AnimatePresence>
+        {showSignatureModal && editEmployeeItem && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+            onClick={() => !savingEmpSignature && setShowSignatureModal(false)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-surface-container border border-outline-variant w-full max-w-lg rounded-xl shadow-2xl flex flex-col overflow-hidden"
+            >
+              <div className="flex items-center justify-between px-5 py-3.5 border-b border-outline-variant bg-surface-container-low">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-on-surface flex items-center gap-2 truncate">
+                    <FileText className="w-4 h-4 text-primary shrink-0" />
+                    <span className="truncate">{editEmployeeItem.full_name || editEmployeeItem.username}</span>
+                  </h3>
+                  <p className="text-[11px] text-on-surface-variant truncate mt-0.5">
+                    {editEmployeeItem.employee_no ? `ID: ${editEmployeeItem.employee_no} · ` : ''}
+                    {editEmployeeItem.sub_departments?.map((sd: any) => sd.sub_department_name).join(', ') || 'Technician'}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setShowLinkModal(false)}
-                  className="px-3.5 py-2 border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium rounded transition-colors cursor-pointer"
+                  disabled={savingEmpSignature}
+                  onClick={() => setShowSignatureModal(false)}
+                  className="p-1 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3 overflow-y-auto max-h-[75vh]">
+                {errorMsg && (
+                  <div className="p-3 bg-error-container text-on-error-container rounded flex items-center gap-2 text-xs font-medium">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
+                {renderEmployeeSignatureSection()}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-t border-outline-variant bg-surface-container-low">
+                {hasPermission('accounts.change_customuser') ? (
+                  <button
+                    type="button"
+                    disabled={savingEmpSignature}
+                    onClick={() => {
+                      setShowSignatureModal(false);
+                      setShowEmployeeModal(true);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium text-primary hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Edit Full Employee Profile
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <button
+                  type="button"
+                  disabled={savingEmpSignature}
+                  onClick={() => setShowSignatureModal(false)}
+                  className="px-3.5 py-1.5 border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium rounded transition-colors cursor-pointer disabled:opacity-50"
                 >
                   Close
                 </button>

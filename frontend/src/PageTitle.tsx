@@ -20,6 +20,8 @@ const PageTitle = () => {
             page = "Maintenance";
         } else if (location.pathname.startsWith("/workforce")) {
             page = "Workforce";
+        } else if (location.pathname.startsWith("/worker/payment")) {
+            page = "Payment";
         } else if (location.pathname === "/login") {
             page = "Login";
         }

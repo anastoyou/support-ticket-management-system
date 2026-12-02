@@ -9,7 +9,8 @@ from apps.stores.models import Department, Store, SubDepartment
 from apps.maintenance.models import Ticket, Priority, Status, WorkNature
 from apps.finance.models import (
     ExpenseType, Expense, WorkerClaim, LedgerGroup, Ledger,
-    ApprovalWorkflow, ApprovalStep, ApprovalInstance, AuditEvent, Payment
+    ApprovalWorkflow, ApprovalStep, ApprovalInstance, AuditEvent, Payment,
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP
 )
 from apps.finance.services import BundleService, LedgerService, ApprovalService, PaymentService
 
@@ -160,7 +161,14 @@ class FinancialSystemTestCase(TestCase):
         self.assertEqual(ledger.total_amount, Decimal("400.00"))
         self.assertEqual(ledger.status, "Draft")
 
-        # 7. Process Payment for Bundle
+        # 7. Process Payment for Bundle (disable OTP/strict assignment for legacy end-to-end flow)
+        from apps.finance.models import PaymentSettings
+        pay_cfg = PaymentSettings.get_settings()
+        pay_cfg.require_otp_for_single_payment = False
+        pay_cfg.auto_generate_receipt = False
+        pay_cfg.strict_cash_officer_assignment = False
+        pay_cfg.save()
+
         payment = PaymentService.process_payment(
             actor=self.cashier_user,
             payment_method="Bank Transfer",
@@ -744,6 +752,13 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         from django.core.files.uploadedfile import SimpleUploadedFile
         from django.test import override_settings
         from rest_framework.test import APIClient
+        from apps.finance.models import PaymentSettings
+
+        pay_cfg = PaymentSettings.get_settings()
+        pay_cfg.require_otp_for_single_payment = False
+        pay_cfg.enable_manual_receipt_upload = True
+        pay_cfg.auto_generate_receipt = False
+        pay_cfg.save()
 
         temp_media = tempfile.mkdtemp()
         try:
@@ -874,6 +889,12 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
     def test_revert_bundle_payment_returns_to_approved_waiting_in_co(self):
         from django.contrib.auth.models import Permission
         from rest_framework.test import APIClient
+        from apps.finance.models import PaymentSettings
+
+        pay_cfg = PaymentSettings.get_settings()
+        pay_cfg.require_otp_for_single_payment = False
+        pay_cfg.auto_generate_receipt = False
+        pay_cfg.save()
 
         b1 = self._make_approved_bundle(self.ticket1, "27.150")
         b2 = self._make_approved_bundle(self.ticket1, "22.750")
@@ -1002,5 +1023,945 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
 
         with self.assertRaises(ValidationError):
             PaymentService.revert_bundle_payment(b1.claim_id, actor=self.admin_user)
+
+
+class PaymentTransferOtpSignatureTestCase(TestCase):
+    @staticmethod
+    def _make_signature_image_file(filename="sig.png", color=(15, 23, 42)):
+        import io
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGB", (260, 90), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.line([(20, 60), (80, 25), (140, 65), (220, 30)], fill=color, width=5)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return SimpleUploadedFile(filename, buf.getvalue(), content_type="image/png")
+
+    @staticmethod
+    def _make_signature_data_uri(color=(15, 23, 42)):
+        import base64
+        import io
+        from PIL import Image, ImageDraw
+
+        img = Image.new("RGB", (260, 90), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.line([(20, 60), (80, 25), (140, 65), (220, 30)], fill=color, width=5)
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        return f"data:image/png;base64,{b64}"
+
+    def setUp(self):
+        from django.contrib.auth.models import Permission
+        from apps.finance.models import PaymentSettings
+
+        self.store_803, _ = Store.objects.get_or_create(
+            store_id="803", defaults={"store_name": "HAWALLY", "type": "HYPER_MARKET", "active": True}
+        )
+        self.store_sec, _ = Store.objects.get_or_create(
+            store_id="805", defaults={"store_name": "SALMIYA", "type": "HYPER_MARKET", "active": True}
+        )
+        self.store_third, _ = Store.objects.get_or_create(
+            store_id="807", defaults={"store_name": "FARWANIYA", "type": "SUPER_MARKET", "active": True}
+        )
+
+        self.dept = Department.objects.create(department_name="MEP Ops")
+        self.subdept = SubDepartment.objects.create(department=self.dept, sub_department_name="Electrical")
+        self.priority = Priority.objects.create(department=self.dept, priority_name="Normal", level=2)
+        self.status_open = Status.objects.create(status_name="Open")
+        self.nature = WorkNature.objects.create(
+            nature_name="Wiring", sub_department=self.subdept, default_priority=self.priority
+        )
+        self.exp_type = ExpenseType.objects.create(
+            department=self.dept, expense_name="Cable", required=False, approve_required=False
+        )
+
+        self.role_admin, _ = Role.objects.get_or_create(role_name="Administrator")
+        self.role_office, _ = Role.objects.get_or_create(role_name="Office Administrator")
+        self.role_tech, _ = Role.objects.get_or_create(role_name="Technician")
+        self.role_cashier, _ = Role.objects.get_or_create(role_name="Cash Officer")
+
+        self.admin_user = User.objects.create_superuser(
+            username="super_admin_pay", email="admin@test.local", password="pw", role=self.role_admin
+        )
+        self.office_admin = User.objects.create_user(
+            username="office_admin_pay", password="pw", role=self.role_office, full_name="Office Admin"
+        )
+        self.office_admin.sub_departments.add(self.subdept)
+        self.worker1 = User.objects.create_user(
+            username="worker_803", password="pw", role=self.role_tech, full_name="Worker Default 803"
+        )
+        self.worker1.sub_departments.add(self.subdept)
+        self.worker2 = User.objects.create_user(
+            username="worker_sec",
+            password="pw",
+            role=self.role_tech,
+            full_name="Worker Secondary",
+            preferred_collection_store=self.store_803,
+            secondary_collection_store=self.store_sec,
+        )
+
+        # Cash Officer 1 at 803 (Main Cash Office)
+        self.co1 = User.objects.create_user(
+            username="co_hawally", password="pw", role=self.role_cashier, full_name="CO Hawally"
+        )
+        self.co1.accessible_stores.add(self.store_803)
+        # Cash Officer 2 at 805 (Secondary Cash Office)
+        self.co2 = User.objects.create_user(
+            username="co_salmiya", password="pw", role=self.role_cashier, full_name="CO Salmiya"
+        )
+        self.co2.accessible_stores.add(self.store_sec)
+        # Cash Officer 3 at 807 (Secondary Cash Office)
+        self.co3 = User.objects.create_user(
+            username="co_farwaniya", password="pw", role=self.role_cashier, full_name="CO Farwaniya"
+        )
+        self.co3.accessible_stores.add(self.store_third)
+
+        perm_pay = Permission.objects.get(
+            codename="single_payment_process", content_type__app_label="finance"
+        )
+        perm_worker_pay = Permission.objects.get(
+            codename="can_view_worker_payments", content_type__app_label="finance"
+        )
+        self.co1.user_permissions.add(perm_pay)
+        self.co2.user_permissions.add(perm_pay)
+        self.co3.user_permissions.add(perm_pay)
+        self.worker1.user_permissions.add(perm_worker_pay)
+        self.worker2.user_permissions.add(perm_worker_pay)
+
+        self.pay_settings = PaymentSettings.get_settings()
+        self.pay_settings.default_collection_store = self.store_803
+        self.pay_settings.otp_expiry_minutes = 5
+        self.pay_settings.otp_length = 6
+        self.pay_settings.max_otp_attempts = 2
+        self.pay_settings.worker_poll_interval_seconds = 5
+        self.pay_settings.require_otp_for_single_payment = True
+        self.pay_settings.auto_generate_receipt = True
+        self.pay_settings.require_signatures_for_auto_receipt = True
+        self.pay_settings.cash_officer_visibility_mode = "SHOW_DISABLED"
+        self.pay_settings.strict_cash_officer_assignment = True
+        self.pay_settings.allow_self_signature_setup = True
+        self.pay_settings.save()
+
+        self.ticket = Ticket.objects.create(
+            work_order_no="WO-PAY-1",
+            title="Switch Fix",
+            department=self.dept,
+            store=self.store_803,
+            nature=self.nature,
+            priority=self.priority,
+            status=self.status_open,
+            created_by=self.office_admin,
+        )
+
+    def _create_bundle(self, worker, amount="33.500", approve=True):
+        exp = Expense.objects.create(
+            ticket=self.ticket,
+            worker=worker,
+            added_by=worker,
+            expense_type=self.exp_type,
+            amount=Decimal(amount),
+            expense_date=timezone.now().date(),
+            approved=True,
+        )
+        bundle = BundleService.create_bundle(
+            worker=worker,
+            expense_ids=[exp.expense_id],
+            created_by=worker,
+            remarks="Test claim",
+        )
+        if approve:
+            BundleService.submit_bundle(bundle.claim_id, actor=worker)
+            bundle.refresh_from_db()
+        return bundle
+
+    def test_payment_settings_api_and_collection_store_routing(self):
+        from rest_framework.test import APIClient
+
+        tech_client = APIClient()
+        tech_client.force_authenticate(user=self.worker1)
+        get_resp = tech_client.get("/api/finance/payment-settings/")
+        self.assertEqual(get_resp.status_code, 200)
+        self.assertEqual(get_resp.data["otp_expiry_minutes"], 5)
+        self.assertEqual(get_resp.data["worker_poll_interval_seconds"], 5)
+        self.assertEqual(get_resp.data["default_collection_store"], "803")
+        self.assertFalse(get_resp.data["enable_print_all_unsigned_slips"])
+        self.assertFalse(get_resp.data["enable_download_all_signed_slips"])
+
+        # Worker cannot modify payment settings
+        forbid_patch = tech_client.patch(
+            "/api/finance/payment-settings/", {"otp_expiry_minutes": 15}, format="json"
+        )
+        self.assertEqual(forbid_patch.status_code, 403)
+
+        # Admin can modify payment settings
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin_user)
+        ok_patch = admin_client.patch(
+            "/api/finance/payment-settings/",
+            {
+                "otp_expiry_minutes": 8,
+                "worker_poll_interval_seconds": 6,
+                "enable_print_all_unsigned_slips": True,
+                "enable_download_all_signed_slips": True,
+            },
+            format="json",
+        )
+        self.assertEqual(ok_patch.status_code, 200, ok_patch.data)
+        self.assertEqual(ok_patch.data["otp_expiry_minutes"], 8)
+        self.assertEqual(ok_patch.data["worker_poll_interval_seconds"], 6)
+        self.assertTrue(ok_patch.data["enable_print_all_unsigned_slips"])
+        self.assertTrue(ok_patch.data["enable_download_all_signed_slips"])
+
+        # Auto-approved bundle routes to worker default (803) and secondary (805) respectively
+        b_draft = self._create_bundle(self.worker1, approve=False)
+        self.assertIsNone(b_draft.assigned_cash_office)
+
+        b1 = self._create_bundle(self.worker1, approve=True)
+        b2 = self._create_bundle(self.worker2, approve=True)
+        self.assertEqual(b1.status, "Approved")
+        self.assertEqual(b1.assigned_cash_office_id, "803")
+        self.assertEqual(b2.assigned_cash_office_id, "805")
+
+        # Worker cannot alter their own preferred_collection_store
+        from apps.finance.models import EmployeeRate
+        from apps.maintenance.models import NatureWorker
+        self.worker1.active = True
+        self.worker1.save(update_fields=["active"])
+        self.worker1.accessible_stores.add(self.store_803)
+        NatureWorker.objects.get_or_create(worker=self.worker1, nature=self.nature)
+        EmployeeRate.objects.get_or_create(
+            worker=self.worker1,
+            defaults={"hourly_rate": Decimal("3.00"), "effective_from": timezone.now().date()},
+        )
+        tech_client.patch(
+            f"/api/accounts/customuser/{self.worker1.pk}/",
+            {"secondary_collection_store": "807"},
+            format="json",
+        )
+        self.worker1.refresh_from_db()
+        self.assertIsNone(self.worker1.secondary_collection_store_id)
+
+        # Office Admin CAN assign secondary_collection_store
+        oa_client = APIClient()
+        oa_client.force_authenticate(user=self.office_admin)
+        oa_resp = oa_client.patch(
+            f"/api/accounts/customuser/{self.worker1.pk}/",
+            {"secondary_collection_store": "807"},
+            format="json",
+        )
+        self.assertEqual(oa_resp.status_code, 200, oa_resp.data)
+        self.worker1.refresh_from_db()
+        self.assertEqual(self.worker1.secondary_collection_store_id, "807")
+
+    def test_cash_officer_visibility_modes_and_multihop_transfer(self):
+        from rest_framework.test import APIClient
+        from apps.finance.models import BundleTransferLog
+
+        b_803 = self._create_bundle(self.worker1, amount="12.000", approve=True)
+        b_805 = self._create_bundle(self.worker2, amount="18.000", approve=True)
+
+        co1_client = APIClient()
+        co1_client.force_authenticate(user=self.co1)
+        co2_client = APIClient()
+        co2_client.force_authenticate(user=self.co2)
+        co3_client = APIClient()
+        co3_client.force_authenticate(user=self.co3)
+
+        # Create a shared Approved Ledger containing both b_803 (KD 12) and b_805 (KD 18)
+        from apps.finance.models import Ledger, LedgerGroup
+        shared_group = LedgerGroup.objects.create(group_name="Shared Cash Office Batch", created_by=self.office_admin, is_completed=True)
+        shared_ledger = Ledger.objects.create(ledger_group=shared_group, total_amount=Decimal("30.000"), status="Approved", created_by=self.office_admin)
+        shared_ledger.bundles.add(b_803, b_805)
+
+        # In SHOW_DISABLED mode:
+        # - Main Cash Office (CO1 at 803) sees ALL bundles & shared ledger totals (KD 30.000)
+        # - Non-Main Cash Officers (CO2 at 805, CO3 at 807) see ONLY bundles/ledgers allocated to their current Cash Office
+        list_resp = co1_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(list_resp.status_code, 200)
+        by_id = {row["claim_id"]: row for row in list_resp.data}
+        self.assertTrue(by_id[b_803.claim_id]["can_current_user_pay"])
+        self.assertTrue(by_id[b_803.claim_id]["can_current_user_transfer"])
+        self.assertTrue(by_id[b_805.claim_id]["can_current_user_pay"])
+        self.assertTrue(by_id[b_805.claim_id]["can_current_user_transfer"])
+
+        co1_ledgers = co1_client.get("/api/finance/ledgers/?no_page=true")
+        self.assertEqual(co1_ledgers.status_code, 200)
+        co1_ledger_row = next(l for l in co1_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
+        self.assertEqual(len(co1_ledger_row["bundles"]), 2)
+        self.assertEqual(Decimal(co1_ledger_row["total_amount"]), Decimal("30.000"))
+
+        # CO3 (807) has NO bundles allocated yet -> sees empty claims & empty ledgers even in SHOW_DISABLED mode
+        co3_list = co3_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(co3_list.status_code, 200)
+        self.assertEqual(len(co3_list.data), 0)
+        co3_ledgers = co3_client.get("/api/finance/ledgers/?no_page=true")
+        self.assertEqual(co3_ledgers.status_code, 200)
+        self.assertFalse(any(l["ledger_id"] == shared_ledger.ledger_id for l in co3_ledgers.data))
+
+        # CO2 (secondary store 805) sees ONLY b_805 (NOT b_803) and shared ledger scoped to KD 18.000
+        co2_list = co2_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(co2_list.status_code, 200)
+        co2_ids = {row["claim_id"] for row in co2_list.data}
+        self.assertEqual(co2_ids, {b_805.claim_id})
+        self.assertTrue(co2_list.data[0]["can_current_user_pay"])
+
+        co2_ledgers = co2_client.get("/api/finance/ledgers/?no_page=true")
+        self.assertEqual(co2_ledgers.status_code, 200)
+        co2_ledger_row = next(l for l in co2_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
+        self.assertEqual([b["claim_id"] for b in co2_ledger_row["bundles"]], [b_805.claim_id])
+        self.assertEqual(Decimal(co2_ledger_row["total_amount"]), Decimal("18.000"))
+
+        # Switch to ONLY_ASSIGNED mode:
+        # - CO1 (Main Cash Office 803) still sees all Approved bundles when allow_main_cash_office_override=True
+        # - CO2 (secondary store 805) sees ONLY b_805
+        # - CO3 (unrelated store 807) sees NEITHER
+        self.pay_settings.cash_officer_visibility_mode = "ONLY_ASSIGNED"
+        self.pay_settings.save(update_fields=["cash_officer_visibility_mode"])
+        scoped_resp = co1_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(scoped_resp.status_code, 200)
+        scoped_ids = {row["claim_id"] for row in scoped_resp.data}
+        self.assertIn(b_803.claim_id, scoped_ids)
+        self.assertIn(b_805.claim_id, scoped_ids)
+
+        co2_scoped = co2_client.get("/api/finance/claim/?no_page=true")
+        co2_scoped_ids = {row["claim_id"] for row in co2_scoped.data}
+        self.assertEqual(co2_scoped_ids, {b_805.claim_id})
+
+        co3_scoped = co3_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(len(co3_scoped.data), 0)
+
+        # Default Cash Office (CO1 at 803) can also generate OTP for worker2 (secondary store 805)
+        otp_b805_from_default = co1_client.post(f"/api/finance/claim/{b_805.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(otp_b805_from_default.status_code, 201, otp_b805_from_default.data)
+        self.assertEqual(otp_b805_from_default.data["otp_status"]["cash_office"]["store_id"], "803")
+
+        # Switch back to SHOW_DISABLED and generate an OTP at CO1 before transfer
+        self.pay_settings.cash_officer_visibility_mode = "SHOW_DISABLED"
+        self.pay_settings.save(update_fields=["cash_officer_visibility_mode"])
+        otp_resp = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(otp_resp.status_code, 201, otp_resp.data)
+        self.assertNotIn("otp_code", otp_resp.data["otp_status"])
+        old_otp = BundlePaymentOTP.objects.get(pk=otp_resp.data["otp_status"]["otp_id"])
+
+        # CO1 transfers b_803 -> CO2 (805) -> cancels old OTP
+        tr1 = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co2.pk, "to_cash_office_id": "805", "reason": "Worker moved to Salmiya"},
+            format="json",
+        )
+        self.assertEqual(tr1.status_code, 200, tr1.data)
+        b_803.refresh_from_db()
+        old_otp.refresh_from_db()
+        self.assertTrue(old_otp.is_cancelled)
+        self.assertEqual(b_803.assigned_cash_officer_id, self.co2.pk)
+        self.assertEqual(b_803.assigned_cash_office_id, "805")
+
+        # CO2 (non-Main Cash Office) gets 403 trying to transfer onward
+        forbid_tr = co2_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co3.pk, "to_cash_office_id": "807"},
+            format="json",
+        )
+        self.assertEqual(forbid_tr.status_code, 403)
+
+        # Main Cash Office (CO1 at 803) transfers onward to CO3 (807) (multiple hops allowed)
+        tr2 = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co3.pk, "to_cash_office_id": "807", "reason": "Second hop"},
+            format="json",
+        )
+        self.assertEqual(tr2.status_code, 200, tr2.data)
+        b_803.refresh_from_db()
+        self.assertEqual(b_803.assigned_cash_officer_id, self.co3.pk)
+        self.assertEqual(b_803.assigned_cash_office_id, "807")
+        self.assertEqual(BundleTransferLog.objects.filter(claim=b_803).count(), 2)
+
+        # CO2 can no longer generate OTP after transfer to CO3
+        forbid_otp = co2_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(forbid_otp.status_code, 400)
+
+        # CO3 generates OTP cleanly
+        ok_otp_co3 = co3_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(ok_otp_co3.status_code, 201, ok_otp_co3.data)
+
+        # Main Cash Office (803, CO1) CAN override transferred b_803 and generate OTP from 803
+        ok_otp_main_override = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(ok_otp_main_override.status_code, 201, ok_otp_main_override.data)
+        self.assertEqual(ok_otp_main_override.data["otp_status"]["cash_office"]["store_id"], "803")
+
+        # Main Cash Office (CO1) can also override by re-transferring back to 803
+        tr_override = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co1.pk, "to_cash_office_id": "803", "reason": "Main office override"},
+            format="json",
+        )
+        self.assertEqual(tr_override.status_code, 200, tr_override.data)
+        b_803.refresh_from_db()
+        self.assertEqual(b_803.assigned_cash_office_id, "803")
+        self.assertEqual(b_803.assigned_cash_officer_id, self.co1.pk)
+
+        # If allow_main_cash_office_override is turned OFF, Main Cash Office can no longer override a transfer to CO3
+        self.pay_settings.allow_main_cash_office_override = False
+        self.pay_settings.save(update_fields=["allow_main_cash_office_override"])
+        tr_to_co3 = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co3.pk, "to_cash_office_id": "807", "reason": "Back to CO3"},
+            format="json",
+        )
+        self.assertEqual(tr_to_co3.status_code, 200, tr_to_co3.data)
+        blocked_override = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(blocked_override.status_code, 400)
+        self.pay_settings.allow_main_cash_office_override = True
+        self.pay_settings.save(update_fields=["allow_main_cash_office_override"])
+
+    def test_worker_polling_banner_signatures_otp_and_auto_receipt(self):
+        import shutil
+        import tempfile
+        from datetime import timedelta
+        from django.test import override_settings
+        from PIL import Image
+        from rest_framework.test import APIClient
+
+        temp_media = tempfile.mkdtemp()
+        try:
+            with override_settings(MEDIA_ROOT=temp_media):
+                worker_client = APIClient()
+                worker_client.force_authenticate(user=self.worker1)
+                co1_client = APIClient()
+                co1_client.force_authenticate(user=self.co1)
+
+                # Draft bundle MUST NOT appear in waiting_bundles banner list
+                b_draft = self._create_bundle(self.worker1, amount="10.000", approve=False)
+                wp_initial = worker_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(wp_initial.status_code, 200, wp_initial.data)
+                self.assertEqual(len(wp_initial.data["waiting_bundles"]), 0)
+
+                # Approved bundle (Waiting in CO) DOES appear
+                BundleService.submit_bundle(b_draft.claim_id, actor=self.worker1)
+                b_draft.refresh_from_db()
+                wp_approved = worker_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(len(wp_approved.data["waiting_bundles"]), 1)
+                self.assertEqual(wp_approved.data["waiting_bundles"][0]["status_label"], "Waiting in CO")
+                self.assertEqual(wp_approved.data["waiting_bundles"][0]["collecting_point"]["store_id"], "803")
+                self.assertIsNone(wp_approved.data["waiting_bundles"][0]["active_otp"])
+
+                # CO1 clicks Create OTP -> worker polling immediately sees OTP code!
+                create_otp_resp = co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                self.assertEqual(create_otp_resp.status_code, 201, create_otp_resp.data)
+                self.assertNotIn("otp_code", create_otp_resp.data["otp_status"])
+
+                wp_with_otp = worker_client.get("/api/finance/claim/worker-payments/")
+                active_otp_payload = wp_with_otp.data["waiting_bundles"][0]["active_otp"]
+                self.assertIsNotNone(active_otp_payload)
+                code = active_otp_payload["otp_code"]
+                self.assertEqual(len(code), 6)
+
+                # Wrong OTP twice locks OTP (max_otp_attempts=2) and persists failed_attempts
+                bad1 = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": "000000" if code != "000000" else "999999"},
+                    format="json",
+                )
+                self.assertEqual(bad1.status_code, 400)
+                bad2 = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": "000000" if code != "000000" else "999999"},
+                    format="json",
+                )
+                self.assertEqual(bad2.status_code, 400)
+                otp_db = BundlePaymentOTP.objects.get(pk=active_otp_payload["otp_id"])
+                self.assertTrue(otp_db.is_cancelled)
+                self.assertEqual(otp_db.failed_attempts, 2)
+
+                # Expired OTP test
+                co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                exp_otp = BundlePaymentOTP.objects.filter(claim=b_draft, is_cancelled=False).first()
+                exp_otp.expires_at = timezone.now() - timedelta(minutes=1)
+                exp_otp.save(update_fields=["expires_at"])
+                exp_try = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": exp_otp.otp_code},
+                    format="json",
+                )
+                self.assertEqual(exp_try.status_code, 400)
+
+                # Generate fresh OTP, verify signature gate blocks before both signatures exist
+                co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                fresh_code = worker_client.get("/api/finance/claim/worker-payments/").data["waiting_bundles"][0]["active_otp"]["otp_code"]
+
+                no_sig_try = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": fresh_code},
+                    format="json",
+                )
+                self.assertEqual(no_sig_try.status_code, 400)
+                self.assertIn("signature", str(no_sig_try.data).lower())
+
+                # Base64 digital canvas drawing must be rejected; image file upload is required
+                draw_try = worker_client.post(
+                    "/api/accounts/profile/signature/",
+                    {"signature_data": self._make_signature_data_uri((15, 23, 42))},
+                    format="json",
+                )
+                self.assertEqual(draw_try.status_code, 400)
+
+                # Worker & CO1 upload signature image files -> saved as pending_verification
+                w_sig = worker_client.post(
+                    "/api/accounts/profile/signature/",
+                    {"signature": self._make_signature_image_file("worker_sig.png", (15, 23, 42))},
+                    format="multipart",
+                )
+                self.assertEqual(w_sig.status_code, 200, w_sig.data)
+                self.assertTrue(w_sig.data["has_signature"])
+                self.assertFalse(w_sig.data["signature_verified"])
+                self.assertEqual(w_sig.data["signature_status"], "pending_verification")
+
+                c_sig = co1_client.post(
+                    "/api/accounts/profile/signature/",
+                    {"signature": self._make_signature_image_file("co_sig.png", (180, 31, 36))},
+                    format="multipart",
+                )
+                self.assertEqual(c_sig.status_code, 200, c_sig.data)
+                self.assertTrue(c_sig.data["has_signature"])
+                self.assertFalse(c_sig.data["signature_verified"])
+
+                # Settlement blocked until Administrator verifies both signatures
+                unverified_try = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": fresh_code},
+                    format="json",
+                )
+                self.assertEqual(unverified_try.status_code, 400)
+                self.assertIn("verification", str(unverified_try.data).lower())
+
+                # Non-admin cannot verify signature
+                forbid_ver = co1_client.post(
+                    f"/api/accounts/customuser/{self.worker1.pk}/verify-signature/",
+                    {"verified": True},
+                    format="json",
+                )
+                self.assertEqual(forbid_ver.status_code, 403)
+
+                # Administrator verifies both signatures
+                admin_client = APIClient()
+                admin_client.force_authenticate(user=self.admin_user)
+                v_w = admin_client.post(
+                    f"/api/accounts/customuser/{self.worker1.pk}/verify-signature/",
+                    {"verified": True},
+                    format="json",
+                )
+                self.assertEqual(v_w.status_code, 200, v_w.data)
+                self.assertTrue(v_w.data["signature_verified"])
+                self.assertEqual(v_w.data["signature_status"], "verified")
+
+                v_c = admin_client.post(
+                    f"/api/accounts/customuser/{self.co1.pk}/verify-signature/",
+                    {"verified": True},
+                    format="json",
+                )
+                self.assertEqual(v_c.status_code, 200, v_c.data)
+                self.assertTrue(v_c.data["signature_verified"])
+
+                self.co1.refresh_from_db()
+                co1_client.force_authenticate(user=self.co1)
+                self.worker1.refresh_from_db()
+                worker_client.force_authenticate(user=self.worker1)
+
+                # Complete settlement with valid OTP -> auto-generates PNG receipt with both signatures
+                pay_resp = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {
+                        "bundle_id": b_draft.claim_id,
+                        "amount_paid": "10.000",
+                        "otp_code": fresh_code,
+                        "remarks": "Verified in person",
+                    },
+                    format="json",
+                )
+                self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
+                payment = Payment.objects.get(pk=pay_resp.data["payment_id"])
+                self.assertTrue(bool(payment.receipt_image))
+                self.assertEqual(payment.cash_office_id, "803")
+                self.assertIsNotNone(payment.verified_otp_id)
+                self.assertTrue(payment.verified_otp.is_used)
+                with Image.open(payment.receipt_image.path) as receipt_img:
+                    self.assertEqual(receipt_img.format, "PNG")
+                    self.assertGreater(receipt_img.width, 1000)
+
+                # Worker dashboard & payment page now move bundle from waiting_bundles to paid_history
+                wp_after = worker_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(len(wp_after.data["waiting_bundles"]), 0)
+                self.assertEqual(len(wp_after.data["paid_history"]), 1)
+                self.assertTrue(wp_after.data["paid_history"][0]["otp_verified"])
+                self.assertTrue(bool(wp_after.data["paid_history"][0]["receipt_image"]))
+        finally:
+            shutil.rmtree(temp_media, ignore_errors=True)
+
+    def test_main_cash_office_migration_ledger_secondary_routing_and_assignment_mode(self):
+        from rest_framework.test import APIClient
+        from apps.stores.models import Store
+        from apps.finance.models import Ledger, LedgerGroup, PaymentSettings
+        from apps.finance.services import ApprovalService
+
+        User = get_user_model()
+        store_main_new = Store.objects.create(store_id="809", store_name="New Main Cash Office 809", active=True)
+        co_new_main = User.objects.create_user(
+            username="co_main_809", password="pw", role=self.role_cashier, full_name="CO Main 809"
+        )
+        co_new_main.accessible_stores.add(store_main_new)
+        from django.contrib.auth.models import Permission
+        perm_pay = Permission.objects.get(
+            codename="single_payment_process", content_type__app_label="finance"
+        )
+        co_new_main.user_permissions.add(perm_pay)
+
+        # Give worker1 a different first store (805) initially to prove full migration when Main Cash Office changes
+        self.worker1.preferred_collection_store = self.store_sec
+        self.worker1.save(update_fields=["preferred_collection_store"])
+
+        # Create a bundle before changing Main Cash Office (untransferred -> Auto Selected)
+        b_worker1_default = self._create_bundle(self.worker1, amount="14.000", approve=True)
+        # Create a manually transferred bundle that must preserve its transfer across Main Cash Office migration
+        b_manual = self._create_bundle(self.worker1, amount="16.000", approve=True)
+        co1_client = APIClient()
+        co1_client.force_authenticate(user=self.co1)
+        tr_resp = co1_client.post(
+            f"/api/finance/claim/{b_manual.claim_id}/transfer-payment/",
+            {"to_cash_office_id": "807", "to_cash_officer_id": self.co3.pk, "reason": "Manual route to Farwaniya"},
+            format="json",
+        )
+        self.assertEqual(tr_resp.status_code, 200, tr_resp.data)
+
+        # Admin updates Main Cash Office to 809 -> ALL users migrate their 1st store to 809,
+        # preserving manually added secondary stores (worker2 stays secondary 805).
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin_user)
+        cfg_resp = admin_client.patch(
+            "/api/finance/payment-settings/",
+            {"default_collection_store": "809", "sync_default_store_workers": True},
+            format="json",
+        )
+        self.assertEqual(cfg_resp.status_code, 200, cfg_resp.data)
+        self.worker1.refresh_from_db()
+        self.worker2.refresh_from_db()
+        b_worker1_default.refresh_from_db()
+        b_manual.refresh_from_db()
+
+        self.assertEqual(self.worker1.preferred_collection_store_id, "809")
+        self.assertIsNone(self.worker1.secondary_collection_store_id)
+        self.assertEqual(self.worker2.preferred_collection_store_id, "809")
+        self.assertEqual(self.worker2.secondary_collection_store_id, "805")
+        # Untransferred worker1 bundle follows Main Cash Office when worker1 has no secondary store;
+        # manually transferred bundle preserves 807 + CO3.
+        self.assertEqual(b_worker1_default.assigned_cash_office_id, "809")
+        self.assertEqual(b_manual.assigned_cash_office_id, "807")
+        self.assertEqual(b_manual.assigned_cash_officer_id, self.co3.pk)
+
+        # Manually assign secondary store 807 for worker1 in Workforce -> first store remains 809
+        oa_client = APIClient()
+        oa_client.force_authenticate(user=self.office_admin)
+        wf_resp = oa_client.patch(
+            f"/api/accounts/customuser/{self.worker1.pk}/",
+            {"secondary_collection_store": "807"},
+            format="json",
+        )
+        self.assertEqual(wf_resp.status_code, 200, wf_resp.data)
+        self.worker1.refresh_from_db()
+        self.assertEqual(self.worker1.preferred_collection_store_id, "809")
+        self.assertEqual(self.worker1.secondary_collection_store_id, "807")
+
+        # Create an Approved bundle lacking assigned_cash_office (simulating pre-ledger bundle) inside a Ledger,
+        # and approve the Ledger -> ready-for-payment Ledger forces untransferred bundle to secondary store (807)
+        b_for_ledger = self._create_bundle(self.worker1, amount="22.000", approve=True)
+        b_for_ledger.assigned_cash_office = None
+        b_for_ledger.save(update_fields=["assigned_cash_office"])
+
+        grp = LedgerGroup.objects.create(group_name="Secondary Auto Select Group", created_by=self.office_admin)
+        ledger = Ledger.objects.create(
+            ledger_group=grp,
+            total_amount=Decimal("22.000"),
+            status="Draft",
+            created_by=self.office_admin,
+        )
+        ledger.bundles.add(b_for_ledger)
+        ApprovalService.start_workflow(ledger, actor=self.office_admin)
+        ledger.refresh_from_db()
+        b_for_ledger.refresh_from_db()
+        self.assertEqual(ledger.status, "Approved")
+        self.assertEqual(b_for_ledger.assigned_cash_office_id, "807")
+
+        # API serialization exposes Auto Selected vs Manual Transfer AND Main Cash Office can still pay 807
+        main_client = APIClient()
+        main_client.force_authenticate(user=co_new_main)
+        claims_resp = main_client.get("/api/finance/claim/?no_page=true")
+        self.assertEqual(claims_resp.status_code, 200)
+        by_id = {row["claim_id"]: row for row in claims_resp.data}
+
+        self.assertEqual(by_id[b_for_ledger.claim_id]["assigned_cash_office"], "807")
+        self.assertEqual(by_id[b_for_ledger.claim_id]["cash_office_assignment_mode"], "auto_selected")
+        self.assertEqual(by_id[b_for_ledger.claim_id]["cash_office_assignment_label"], "Auto Selected")
+        self.assertTrue(by_id[b_for_ledger.claim_id]["can_current_user_pay"])
+
+        self.assertEqual(by_id[b_manual.claim_id]["assigned_cash_office"], "807")
+        self.assertEqual(by_id[b_manual.claim_id]["cash_office_assignment_mode"], "manual_transfer")
+        self.assertEqual(by_id[b_manual.claim_id]["cash_office_assignment_label"], "Manual Transfer")
+        self.assertTrue(by_id[b_manual.claim_id]["can_current_user_pay"])
+
+        # Main Cash Office (809) can generate OTP and settle an Auto Selected secondary (807) bundle directly
+        cfg = PaymentSettings.get_settings()
+        cfg.require_signatures_for_auto_receipt = False
+        cfg.save(update_fields=["require_signatures_for_auto_receipt"])
+
+        otp_resp = main_client.post(
+            f"/api/finance/claim/{b_for_ledger.claim_id}/create-otp/",
+            {},
+            format="json",
+        )
+        self.assertEqual(otp_resp.status_code, 201, otp_resp.data)
+
+        from apps.finance.models import BundlePaymentOTP, Payment
+        worker_client = APIClient()
+        worker_client.force_authenticate(user=self.worker1)
+        wp_resp = worker_client.get("/api/finance/claim/worker-payments/")
+        self.assertEqual(wp_resp.status_code, 200)
+        otp_row = next(w for w in wp_resp.data["waiting_bundles"] if w["claim_id"] == b_for_ledger.claim_id)
+        otp_code = otp_row["active_otp"]["otp_code"]
+
+        settle_resp = main_client.post(
+            "/api/finance/payments/process-payment/",
+            {
+                "bundle_id": b_for_ledger.claim_id,
+                "amount_paid": "22.000",
+                "otp_code": otp_code,
+            },
+            format="json",
+        )
+        self.assertEqual(settle_resp.status_code, 201, settle_resp.data)
+        b_for_ledger.refresh_from_db()
+        self.assertEqual(b_for_ledger.status, "Paid")
+        # Paid payment recorded under the Main Cash Office (809)
+        payment = Payment.objects.get(pk=settle_resp.data["payment_id"])
+        self.assertEqual(payment.cash_office_id, "809")
+
+    def test_cash_officer_cannot_transfer_to_self_or_own_store(self):
+        from django.contrib.auth.models import Permission
+        from rest_framework.test import APIClient
+
+        perm_pay = Permission.objects.get(
+            codename="single_payment_process", content_type__app_label="finance"
+        )
+        co_hawally_peer = User.objects.create_user(
+            username="co_hawally_peer",
+            password="pw",
+            role=self.role_cashier,
+            full_name="CO Hawally Peer",
+        )
+        co_hawally_peer.accessible_stores.add(self.store_803, self.store_sec)
+        co_hawally_peer.user_permissions.add(perm_pay)
+
+        bundle = self._create_bundle(self.worker1, amount="15.000", approve=True)
+        co1_client = APIClient()
+        co1_client.force_authenticate(user=self.co1)
+
+        # Cannot transfer to current cash officer (self)
+        self_resp = co1_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.co1.pk, "to_cash_office_id": "803"},
+            format="json",
+        )
+        self.assertEqual(self_resp.status_code, 400)
+
+        # Cannot transfer to another officer at current cash officer's store (803)
+        same_store_resp = co1_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": co_hawally_peer.pk, "to_cash_office_id": "803"},
+            format="json",
+        )
+        self.assertEqual(same_store_resp.status_code, 400)
+
+        # CAN transfer to peer officer at a different store (805)
+        ok_resp = co1_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": co_hawally_peer.pk, "to_cash_office_id": "805"},
+            format="json",
+        )
+        self.assertEqual(ok_resp.status_code, 200, ok_resp.data)
+
+        # Admin cannot transfer to the exact same officer & store already assigned
+        admin_client = APIClient()
+        admin_client.force_authenticate(user=self.admin_user)
+        dup_resp = admin_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": co_hawally_peer.pk, "to_cash_office_id": "805"},
+            format="json",
+        )
+        self.assertEqual(dup_resp.status_code, 400)
+
+    def test_same_department_technician_can_collect_with_otp_and_signature(self):
+        import shutil
+        import tempfile
+        from django.contrib.auth.models import Permission
+        from django.test import override_settings
+        from rest_framework.test import APIClient
+        from apps.finance.models import Payment
+
+        other_dept = Department.objects.create(department_name="HVAC Ops")
+        other_subdept = SubDepartment.objects.create(department=other_dept, sub_department_name="Chillers")
+        perm_worker_pay = Permission.objects.get(
+            codename="can_view_worker_payments", content_type__app_label="finance"
+        )
+
+        temp_media = tempfile.mkdtemp()
+        try:
+            with override_settings(MEDIA_ROOT=temp_media):
+                tech_same = User.objects.create_user(
+                    username="tech_same_dept",
+                    password="pw",
+                    role=self.role_tech,
+                    full_name="Tech Same Dept",
+                    employee_no="EMP-901",
+                )
+                tech_same.sub_departments.add(self.subdept)
+                tech_same.user_permissions.add(perm_worker_pay)
+
+                tech_other = User.objects.create_user(
+                    username="tech_other_dept",
+                    password="pw",
+                    role=self.role_tech,
+                    full_name="Tech Other Dept",
+                )
+                tech_other.sub_departments.add(other_subdept)
+                tech_other.user_permissions.add(perm_worker_pay)
+
+                # Non-technician in same department must NOT be eligible
+                self.office_admin.sub_departments.add(self.subdept)
+
+                bundle = self._create_bundle(self.worker1, amount="25.000", approve=True)
+
+                co1_client = APIClient()
+                co1_client.force_authenticate(user=self.co1)
+
+                # Eligible collectors endpoint returns only active same-dept technicians (not worker1, not other dept, not office_admin)
+                elig_resp = co1_client.get(f"/api/finance/claim/{bundle.claim_id}/eligible-collectors/")
+                self.assertEqual(elig_resp.status_code, 200, elig_resp.data)
+                elig_ids = [r["user_id"] for r in elig_resp.data]
+                self.assertEqual(elig_ids, [tech_same.pk])
+
+                # Reject other-dept technician
+                bad_otp = co1_client.post(
+                    f"/api/finance/claim/{bundle.claim_id}/create-otp/",
+                    {"collector_id": tech_other.pk},
+                    format="json",
+                )
+                self.assertEqual(bad_otp.status_code, 400)
+
+                # Reject non-technician
+                bad_role_otp = co1_client.post(
+                    f"/api/finance/claim/{bundle.claim_id}/create-otp/",
+                    {"collector_id": self.office_admin.pk},
+                    format="json",
+                )
+                self.assertEqual(bad_role_otp.status_code, 400)
+
+                # Generate OTP for same-department technician
+                ok_otp = co1_client.post(
+                    f"/api/finance/claim/{bundle.claim_id}/create-otp/",
+                    {"collector_id": tech_same.pk},
+                    format="json",
+                )
+                self.assertEqual(ok_otp.status_code, 201, ok_otp.data)
+                self.assertTrue(ok_otp.data["otp_status"]["is_alternate_collector"])
+                self.assertEqual(ok_otp.data["otp_status"]["collector_id"], tech_same.pk)
+
+                # Original worker does NOT see the OTP generated for tech_same
+                orig_client = APIClient()
+                orig_client.force_authenticate(user=self.worker1)
+                orig_wp = orig_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(orig_wp.status_code, 200)
+                orig_wb = next(w for w in orig_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+                self.assertIsNone(orig_wb["active_otp"])
+
+                # Receiving technician DOES see the OTP + original worker name
+                col_client = APIClient()
+                col_client.force_authenticate(user=tech_same)
+                col_wp = col_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(col_wp.status_code, 200)
+                col_wb = next(w for w in col_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+                self.assertTrue(col_wb["is_alternate_collector"])
+                self.assertEqual(col_wb["original_worker_name"], "Worker Default 803")
+                otp_code = col_wb["active_otp"]["otp_code"]
+
+                # Cannot settle without verified signature on receiving technician
+                no_sig_pay = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {
+                        "bundle_id": bundle.claim_id,
+                        "amount_paid": "25.000",
+                        "otp_code": otp_code,
+                        "collector_id": tech_same.pk,
+                    },
+                    format="json",
+                )
+                self.assertEqual(no_sig_pay.status_code, 400)
+
+                # Upload & verify signatures for receiving technician and CO1
+                tech_same.signature = self._make_signature_image_file("col_sig.png")
+                tech_same.has_signature = True
+                tech_same.signature_verified = True
+                tech_same.save()
+                self.co1.signature = self._make_signature_image_file("co_sig.png")
+                self.co1.has_signature = True
+                self.co1.signature_verified = True
+                self.co1.save()
+                self.co1 = User.objects.get(pk=self.co1.pk)
+                co1_client.force_authenticate(user=self.co1)
+
+                # Cannot settle for original worker using OTP generated for tech_same
+                mismatch_pay = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {
+                        "bundle_id": bundle.claim_id,
+                        "amount_paid": "25.000",
+                        "otp_code": otp_code,
+                    },
+                    format="json",
+                )
+                self.assertEqual(mismatch_pay.status_code, 400)
+
+                # Settle cleanly with tech_same
+                pay_resp = co1_client.post(
+                    "/api/finance/payments/process-payment/",
+                    {
+                        "bundle_id": bundle.claim_id,
+                        "amount_paid": "25.000",
+                        "otp_code": otp_code,
+                        "collector_id": tech_same.pk,
+                    },
+                    format="json",
+                )
+                self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
+                payment = Payment.objects.get(pk=pay_resp.data["payment_id"])
+                self.assertEqual(payment.collected_by_id, tech_same.pk)
+                self.assertTrue(bool(payment.receipt_image))
+
+                # Receiving technician sees payment history with original worker name
+                col_after = col_client.get("/api/finance/claim/worker-payments/")
+                col_paid = next(p for p in col_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
+                self.assertTrue(col_paid["is_collected_for_other"])
+                self.assertEqual(col_paid["original_worker_name"], "Worker Default 803")
+
+                # Original worker sees payment history with received technician name
+                orig_after = orig_client.get("/api/finance/claim/worker-payments/")
+                orig_paid = next(p for p in orig_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
+                self.assertTrue(orig_paid["is_collected_by_other"])
+                self.assertEqual(orig_paid["collected_by_name"], "Tech Same Dept")
+        finally:
+            shutil.rmtree(temp_media, ignore_errors=True)
+
+
+
 
 

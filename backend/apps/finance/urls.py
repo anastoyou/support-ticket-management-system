@@ -4,7 +4,8 @@ from .views import (
     ExpenseTypeViewSet, EmployeeRateViewSet, ExpenseViewSet,
     WorkerClaimViewSet, ReconciliationViewSet, LedgerGroupViewSet,
     LedgerViewSet, LedgerBatchViewSet, ApprovalWorkflowViewSet, ApprovalStepViewSet,
-    ApprovalInstanceViewSet, AuditEventViewSet, PaymentViewSet
+    ApprovalInstanceViewSet, AuditEventViewSet, PaymentViewSet,
+    PaymentSettingsView
 )
 
 router = DefaultRouter()
@@ -23,5 +24,6 @@ router.register(r'payments', PaymentViewSet)
 router.register(r'reconciliation', ReconciliationViewSet)
 
 urlpatterns = [
+    path('payment-settings/', PaymentSettingsView.as_view(), name='payment-settings'),
     path('', include(router.urls)),
 ]

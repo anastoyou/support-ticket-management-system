@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useSelector } from 'react-redux';
 import {
   Home, Ticket, Store, Wrench, Users, FileBarChart2,
-  ChevronDown, X, User, Shield, Building2, Receipt, AlertTriangle, Sparkles
+  ChevronDown, X, User, Shield, Building2, Receipt, AlertTriangle, Sparkles, Wallet
 } from 'lucide-react';
 import type { RootState } from '../store';
 import { usePermission } from '../hooks/usePermission';
@@ -23,13 +23,36 @@ export interface MenuItem {
   path?: string;
   subItems?: SubItem[];
   permission?: PermissionKey | (string & {});
+  workerOnly?: boolean;
 }
 
 export interface FlatMenuItem {
   title: string;
   path: string;
   permission?: PermissionKey | (string & {});
+  workerOnly?: boolean;
 }
+
+export const isWorkerUserAccount = (user: any, permissions: string[] = []): boolean => {
+  if (!user || user.is_superuser) return false;
+  const rawRole = (
+    typeof user.role === 'string'
+      ? user.role
+      : (user.role?.role_name || '')
+  ).toLowerCase().trim();
+  const excludedRoles = [
+    'administrator', 'admin', 'office admin', 'office administrator',
+    'cash officer', 'cash office', 'cashier',
+    'management', 'store manager', 'area manager', 'account', 'audit'
+  ];
+  if (excludedRoles.some((r) => rawRole.includes(r))) {
+    return false;
+  }
+  if (rawRole.includes('technician') || rawRole.includes('worker')) {
+    return true;
+  }
+  return permissions.some((p) => p.toLowerCase().endsWith('can_view_worker_payments'));
+};
 
 // Define sidebar menu structure
 export const menuItems: MenuItem[] = [
@@ -96,6 +119,13 @@ export const menuItems: MenuItem[] = [
       { title: 'Complaints', path: '/complaints/manager', permission: 'maintenance.can_view_manager_complaint' },
       { title: 'Complaints', path: '/complaints/worker', permission: 'maintenance.can_view_worker_complaint' },
     ],
+  },
+  {
+    title: 'Payment',
+    icon: <Wallet className="w-4 h-4" />,
+    path: '/worker/payment',
+    permission: 'finance.can_view_worker_payments',
+    workerOnly: true,
   }
 ];
 
@@ -108,6 +138,7 @@ export const getFlatMenuItems = (items: MenuItem[] = menuItems): FlatMenuItem[] 
           title: sub.title,
           path: sub.path,
           permission: sub.permission,
+          workerOnly: item.workerOnly,
         });
       }
     } else if (item.path) {
@@ -115,6 +146,7 @@ export const getFlatMenuItems = (items: MenuItem[] = menuItems): FlatMenuItem[] 
         title: item.title,
         path: item.path,
         permission: item.permission,
+        workerOnly: item.workerOnly,
       });
     }
   }
@@ -225,8 +257,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const [profileExpanded, setProfileExpanded] = useState(false);
   const [aiExpanded, setAiExpanded] = useState(false);
 
-  const { user, accessibleStores } = useSelector((state: RootState) => state.auth);
+  const { user, accessibleStores, permissions } = useSelector((state: RootState) => state.auth);
   const { hasPermission } = usePermission();
+  const isWorkerUser = isWorkerUserAccount(user, permissions);
 
   const toggleExpand = (title: string) => {
     setExpandedMenus((prev) => ({
@@ -319,10 +352,14 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
         {menuItems
           .map(item => {
+            if (item.workerOnly && !isWorkerUser) {
+              return { ...item, subItems: [] as SubItem[], _hiddenWorkerOnly: true };
+            }
             const filteredSubItems = item.subItems?.filter(sub => hasPermission(sub.permission));
-            return { ...item, subItems: filteredSubItems };
+            return { ...item, subItems: filteredSubItems, _hiddenWorkerOnly: false };
           })
-          .filter(item => {
+          .filter((item: any) => {
+            if (item._hiddenWorkerOnly) return false;
             if (item.subItems) {
               return item.subItems.length > 0;
             }

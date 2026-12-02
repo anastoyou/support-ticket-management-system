@@ -5,7 +5,8 @@ from guardian.admin import GuardedModelAdmin
 from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
-    ApprovalInstance, AuditEvent, Payment
+    ApprovalInstance, AuditEvent, Payment,
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP
 )
 
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
@@ -226,8 +227,50 @@ class AuditEventAdmin(SearchableModelAdmin):
 @admin.register(Payment)
 class PaymentAdmin(SearchableModelAdmin):
     list_display = ('payment_id', 'amount_paid', 'payment_method',
-                    'transaction_reference', 'claim', 'ledger', 'expense', 'paid_by', 'paid_at')
-    list_filter = (('payment_method', ChoicesDropdownFilter), 'paid_at')
+                    'cash_office', 'transaction_reference', 'claim', 'ledger', 'expense', 'paid_by', 'paid_at')
+    list_filter = (('payment_method', ChoicesDropdownFilter), ('cash_office', AutocompleteSelectFilter), 'paid_at')
     search_fields = ('transaction_reference', 'claim__claim_id',
                      'ledger__ledger_id', 'paid_by__username')
-    autocomplete_fields = ('claim', 'ledger', 'expense', 'paid_by')
+    autocomplete_fields = ('claim', 'ledger', 'expense', 'cash_office', 'verified_otp', 'paid_by')
+
+
+@admin.register(PaymentSettings)
+class PaymentSettingsAdmin(SearchableModelAdmin):
+    list_display = (
+        'settings_id', 'default_collection_store', 'otp_expiry_minutes',
+        'otp_length', 'worker_poll_interval_seconds', 'cash_officer_visibility_mode',
+        'auto_generate_receipt', 'updated_at',
+    )
+    autocomplete_fields = ('default_collection_store', 'updated_by')
+
+    def save_model(self, request, obj, form, change):
+        super().save_model(request, obj, form, change)
+        if obj.default_collection_store_id:
+            from .services import sync_workers_main_cash_office
+            sync_workers_main_cash_office(
+                obj.default_collection_store_id,
+                pay_settings=obj,
+                sync_untransferred_bundles=True,
+            )
+
+
+@admin.register(BundleTransferLog)
+class BundleTransferLogAdmin(SearchableModelAdmin):
+    list_display = (
+        'transfer_id', 'claim', 'from_cash_office', 'from_cash_officer',
+        'to_cash_office', 'to_cash_officer', 'transferred_by', 'transferred_at',
+    )
+    list_filter = (('to_cash_office', AutocompleteSelectFilter), 'transferred_at')
+    search_fields = ('claim__claim_id', 'to_cash_officer__username', 'transferred_by__username')
+    autocomplete_fields = ('claim', 'from_cash_office', 'from_cash_officer', 'to_cash_office', 'to_cash_officer', 'transferred_by')
+
+
+@admin.register(BundlePaymentOTP)
+class BundlePaymentOTPAdmin(SearchableModelAdmin):
+    list_display = (
+        'otp_id', 'claim', 'worker', 'cash_office', 'cash_officer',
+        'is_used', 'is_cancelled', 'failed_attempts', 'expires_at', 'created_at',
+    )
+    list_filter = ('is_used', 'is_cancelled', ('cash_office', AutocompleteSelectFilter), 'created_at')
+    search_fields = ('claim__claim_id', 'worker__username', 'cash_officer__username')
+    autocomplete_fields = ('claim', 'worker', 'cash_officer', 'cash_office')

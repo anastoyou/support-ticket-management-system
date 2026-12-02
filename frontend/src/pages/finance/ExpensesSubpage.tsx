@@ -3,6 +3,7 @@ import {
   Receipt, PlusCircle, Trash2, X, AlertCircle, Loader2, FileText, Eye, CheckCircle2, Building2, Calendar, DollarSign, User, Paperclip, Upload, RotateCcw, RotateCw, Image as ImageIcon, ShieldCheck, Headphones, Video, Check, ChevronDown, ChevronRight, MessageSquare, Ticket, ExternalLink, Pencil, SlidersHorizontal, Rows3, ChevronsUp, RefreshCw, Plus, ArrowUpDown, ArrowUp, ArrowDown, Send
 } from 'lucide-react';
 import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './types';
+import { isCashOfficeRoleUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { MediaPreviewModal, MediaGrid, getMediaUrl, AvatarCircle, isImage, isAudio, isVideo, type Media } from '../ticket/TicketsTypesAndComponents';
@@ -147,6 +148,11 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     const isAdmRole = roleName === 'administrator';
     return isSuper || isAdmRole;
   }, [currentUser]);
+
+  const isPipelineDisabled = useMemo(
+    () => !isAdmin && isCashOfficeRoleUser(currentUser),
+    [isAdmin, currentUser]
+  );
 
   // Pagination State
   const [localPage, setLocalPage] = useState(1);
@@ -1842,19 +1848,21 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Multi-line Stepper View Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsMultiLineView(prev => !prev)}
-              className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${isMultiLineView
-                ? 'bg-primary/15 border-primary text-primary dark:bg-primary/25 font-semibold shadow-2xs'
-                : 'border-outline-variant text-on-surface hover:bg-surface-container'
-                }`}
-              title="Toggle multi-line view: shows approval steps & quick approve/rework buttons on every row"
-            >
-              <Rows3 className="w-3.5 h-3.5" />
-              <span>{isMultiLineView ? 'Multi-line' : 'Multi-line'}</span>
-            </button>
+            {/* Multi-line Stepper View Toggle — hidden when Approval Pipeline is disabled for Cash Office */}
+            {!isPipelineDisabled && (
+              <button
+                type="button"
+                onClick={() => setIsMultiLineView(prev => !prev)}
+                className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${isMultiLineView
+                  ? 'bg-primary/15 border-primary text-primary dark:bg-primary/25 font-semibold shadow-2xs'
+                  : 'border-outline-variant text-on-surface hover:bg-surface-container'
+                  }`}
+                title="Toggle multi-line view: shows approval steps & quick approve/rework buttons on every row"
+              >
+                <Rows3 className="w-3.5 h-3.5" />
+                <span>{isMultiLineView ? 'Multi-line' : 'Multi-line'}</span>
+              </button>
+            )}
 
             {/* Close All Button */}
             <button
@@ -2101,7 +2109,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                           <div className="w-4 h-4 mx-auto rounded bg-slate-300/40 dark:bg-slate-700/40 animate-pulse" />
                         </td>
                       </tr>
-                      {isMultiLineView && (
+                      {!isPipelineDisabled && isMultiLineView && (
                         <tr className="border-b-2 border-outline-variant/80 bg-primary/5 dark:bg-primary/10">
                           <td colSpan={14} className="px-4 py-2.5">
                             <div className="flex items-center gap-2 p-2.5 rounded border border-outline-variant/60 bg-surface-container-low animate-pulse">
@@ -2509,7 +2517,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                           </tr>
 
                           {/* MULTI-LINE VIEW SECOND ROW (Pipeline 1-----2-----3-----4 + Quick Approve/Rework) */}
-                          {isMultiLineView && !isExpanded && (
+                          {!isPipelineDisabled && isMultiLineView && !isExpanded && (
                             <tr
                               onClick={() => setLastActiveExpenseId(exp.expense_id)}
                               className={`border-b-2 border-outline-variant/80 transition-colors ${isLastActive
@@ -2687,7 +2695,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                             >
                               <td colSpan={15} className="px-6 py-4 border-b border-outline-variant space-y-4">
                                 {/* Visual Stepper Pipeline */}
-                                {approvalData?.group ? (
+                                {!isPipelineDisabled && (approvalData?.group ? (
                                   <div>
                                     <div className="flex items-center justify-between mb-2">
                                       <span className="text-xs font-semibold text-on-surface flex items-center gap-1.5">
@@ -2705,7 +2713,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                   <div className="p-3 bg-surface-container-low rounded border border-outline-variant text-xs text-on-surface-variant italic">
                                     No approval workflow required or assigned for this expense item.
                                   </div>
-                                )}
+                                ))}
 
                                 {/* Rejected or Rework Banner & Edit Button */}
                                 {isRejectedOrRework && (
@@ -3435,7 +3443,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
             </div>
 
             {/* Visual Approval Stepper Pipeline in Preview Modal */}
-            {(() => {
+            {!isPipelineDisabled && (() => {
               const modalApprovalData = getExpenseApprovalGroup(previewExpenseItem);
               if (!modalApprovalData?.group) return null;
               return (

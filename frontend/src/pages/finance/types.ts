@@ -163,6 +163,183 @@ export interface LedgerBatchItem {
   created_at?: string;
 }
 
+export interface StoreBriefItem {
+  store_id: string;
+  store_name: string;
+  type?: string | null;
+  store_type?: string | null;
+  area_name?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  whatsapp_number?: string | null;
+}
+
+export interface PaymentSettingsItem {
+  settings_id: number;
+  default_collection_store: string | null;
+  default_collection_store_detail?: StoreBriefItem | null;
+  otp_expiry_minutes: number;
+  otp_length: number;
+  max_otp_attempts: number;
+  worker_poll_interval_seconds: number;
+  require_otp_for_single_payment: boolean;
+  auto_generate_receipt: boolean;
+  require_signatures_for_auto_receipt: boolean;
+  enable_manual_receipt_upload: boolean;
+  cash_officer_visibility_mode: 'SHOW_DISABLED' | 'ONLY_ASSIGNED';
+  strict_cash_officer_assignment: boolean;
+  allow_main_cash_office_override?: boolean;
+  allow_self_signature_setup: boolean;
+  enable_print_all_unsigned_slips?: boolean;
+  enable_download_all_signed_slips?: boolean;
+  updated_at?: string;
+}
+
+export interface BundleTransferLogItem {
+  transfer_id: number;
+  claim: number;
+  from_cash_office?: string | null;
+  from_cash_office_detail?: StoreBriefItem | null;
+  from_cash_officer?: number | null;
+  from_cash_officer_detail?: { id: number; username: string; full_name?: string } | null;
+  to_cash_office?: string | null;
+  to_cash_office_detail?: StoreBriefItem | null;
+  to_cash_officer?: number | null;
+  to_cash_officer_detail?: { id: number; username: string; full_name?: string } | null;
+  transferred_by?: number | null;
+  transferred_by_detail?: { id: number; username: string; full_name?: string } | null;
+  reason?: string | null;
+  transferred_at?: string | null;
+}
+
+export interface ActiveOtpStatus {
+  has_active_otp: boolean;
+  otp_id?: number;
+  otp_code?: string;
+  expires_at?: string;
+  remaining_seconds?: number;
+  cash_office?: StoreBriefItem | null;
+  cash_officer_id?: number | null;
+  cash_officer_name?: string | null;
+  collector_id?: number | null;
+  collector_name?: string | null;
+  is_alternate_collector?: boolean;
+  failed_attempts?: number;
+  created_at?: string | null;
+}
+
+export interface EligibleCollectorOption {
+  user_id: number;
+  id: number;
+  username: string;
+  full_name: string;
+  employee_no?: string;
+  role?: string;
+  department_names?: string[];
+  has_signature?: boolean;
+  signature_verified?: boolean;
+  signature_status?: 'verified' | 'pending_verification' | 'missing';
+}
+
+export interface CashOfficerOption {
+  user_id: number;
+  id: number;
+  username: string;
+  full_name: string;
+  employee_no?: string;
+  role?: string;
+  has_signature?: boolean;
+  signature_verified?: boolean;
+  signature_status?: 'verified' | 'pending_verification' | 'missing';
+  accessible_stores: StoreBriefItem[];
+}
+
+export interface WorkerWaitingBundle {
+  claim_id: number;
+  status: string;
+  status_label: string;
+  total_claimed_amount: string;
+  claim_date?: string | null;
+  period_from?: string | null;
+  period_to?: string | null;
+  remarks?: string | null;
+  ticket_work_order_no?: string | null;
+  ticket_store_name?: string | null;
+  collecting_point?: StoreBriefItem | null;
+  assigned_cash_officer?: {
+    id: number;
+    username: string;
+    full_name?: string;
+    role?: string;
+    phone?: string | null;
+    whatsapp_number?: string | null;
+  } | null;
+  cash_officer_name?: string | null;
+  cash_officer_phone?: string | null;
+  cash_officer_whatsapp?: string | null;
+  expenses_count?: number;
+  is_alternate_collector?: boolean;
+  original_worker_name?: string | null;
+  original_worker_employee_no?: string | null;
+  active_otp?: {
+    otp_id: number;
+    otp_code: string;
+    expires_at: string;
+    remaining_seconds: number;
+    created_at?: string | null;
+    cash_office?: StoreBriefItem | null;
+    cash_officer_name?: string | null;
+    is_alternate_collector?: boolean;
+    original_worker_name?: string | null;
+  } | null;
+  transfer_history?: BundleTransferLogItem[];
+}
+
+export interface WorkerPaidHistoryItem {
+  claim_id: number;
+  payment_id?: number | null;
+  status: string;
+  total_claimed_amount: string;
+  amount_paid: string;
+  paid_at?: string | null;
+  paid_by_name?: string | null;
+  original_worker_name?: string | null;
+  original_worker_employee_no?: string | null;
+  collected_by_name?: string | null;
+  collected_by_employee_no?: string | null;
+  is_collected_by_other?: boolean;
+  is_collected_for_other?: boolean;
+  cash_office?: StoreBriefItem | null;
+  payment_method?: string;
+  receipt_image?: string | null;
+  otp_verified?: boolean;
+  remarks?: string | null;
+  ticket_work_order_no?: string | null;
+  claim_date?: string | null;
+  expenses_count?: number;
+}
+
+export interface WorkerPaymentsPayload {
+  server_time: string;
+  settings: Partial<PaymentSettingsItem>;
+  worker: {
+    user_id: number;
+    full_name: string;
+    employee_no?: string;
+    has_signature: boolean;
+    signature?: string | null;
+    signature_verified?: boolean;
+    signature_status?: 'verified' | 'pending_verification' | 'missing';
+    signature_verified_at?: string | null;
+    preferred_collection_store_detail?: StoreBriefItem | null;
+    secondary_collection_store_detail?: StoreBriefItem | null;
+    effective_collection_store_detail?: StoreBriefItem | null;
+    collectable_cash_offices?: StoreBriefItem[];
+  };
+  waiting_bundles: WorkerWaitingBundle[];
+  paid_history: WorkerPaidHistoryItem[];
+}
+
 export interface WorkerClaimItem {
   claim_id: number;
   ledger_id?: number;
@@ -173,6 +350,15 @@ export interface WorkerClaimItem {
     full_name?: string;
     employee_no?: string;
     profile_image?: string | null;
+    signature?: string | null;
+    has_signature?: boolean;
+    signature_verified?: boolean;
+    signature_status?: 'verified' | 'pending_verification' | 'missing';
+    preferred_collection_store?: string | null;
+    preferred_collection_store_detail?: StoreBriefItem | null;
+    secondary_collection_store?: string | null;
+    secondary_collection_store_detail?: StoreBriefItem | null;
+    effective_collection_store_detail?: StoreBriefItem | null;
     sub_departments?: SubDepartmentDetailItem[];
   };
   ticket_details?: {
@@ -199,6 +385,26 @@ export interface WorkerClaimItem {
   approval_instances?: ApprovalInstanceItem[];
   ledger_batches?: Array<{ batchId?: number; batchName: string; count: number; amount: number }>;
   payment_receipt_image?: string | null;
+  assigned_cash_office?: string | null;
+  assigned_cash_office_detail?: StoreBriefItem | null;
+  assigned_cash_officer?: number | null;
+  assigned_cash_officer_detail?: { id: number; username: string; full_name?: string; has_signature?: boolean } | null;
+  cash_office_assignment_mode?: 'auto_selected' | 'manual_transfer';
+  cash_office_assignment_label?: string;
+  last_transferred_at?: string | null;
+  last_transferred_by_detail?: { id: number; username: string; full_name?: string } | null;
+  transfer_history?: BundleTransferLogItem[];
+  active_otp_status?: ActiveOtpStatus;
+  collected_by_detail?: {
+    id: number;
+    username: string;
+    full_name?: string;
+    employee_no?: string;
+  } | null;
+  can_current_user_pay?: boolean;
+  payment_access_reason?: string | null;
+  can_current_user_transfer?: boolean;
+  transfer_access_reason?: string | null;
   ledger_details?: {
     ledger_id: number;
     ledger_group_id?: number;
@@ -275,7 +481,11 @@ export interface PaymentItem {
   transaction_reference?: string;
   claim?: number;
   ledger?: number;
+  cash_office?: string | null;
+  cash_office_detail?: StoreBriefItem | null;
+  verified_otp?: number | null;
   paid_by_username?: string;
+  paid_by_detail?: { id: number; username: string; full_name?: string } | null;
   paid_at: string;
   recipient_name?: string;
   receipt_image?: string | null;
@@ -327,4 +537,17 @@ export const formatDateDMY = (dateStr?: string | null): string => {
 
   return str;
 };
+
+export const isCashOfficeRoleUser = (user: any): boolean => {
+  if (!user || user.is_superuser || user.is_staff) return false;
+  const roleName = (
+    (typeof user.role === 'string' ? user.role : user.role?.role_name) ||
+    user.role_name ||
+    ''
+  )
+    .toLowerCase()
+    .trim();
+  return roleName === 'cash office' || roleName === 'cash officer' || roleName === 'cashier';
+};
+
 

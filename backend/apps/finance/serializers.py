@@ -3,10 +3,12 @@ from rest_framework import serializers
 from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
-    ApprovalInstance, AuditEvent, Payment
+    ApprovalInstance, AuditEvent, Payment,
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP
 )
 from apps.common.serializers import MediaSerializer
 from apps.accounts.models import CustomUser
+from apps.stores.models import Store
 from apps.stores.serializers import SubDepartmentSerializer
 
 
@@ -15,6 +17,28 @@ import time
 _USER_SUMMARY_CACHE = {}
 _STEP_SUMMARY_CACHE = {}
 _WORKFLOW_STEPS_CACHE = {}
+
+
+def clear_user_summary_cache(user_id=None):
+    if user_id is None:
+        _USER_SUMMARY_CACHE.clear()
+    else:
+        _USER_SUMMARY_CACHE.pop(user_id, None)
+
+
+def serialize_store_summary(store):
+    if not store:
+        return None
+    return {
+        'store_id': store.store_id,
+        'store_name': store.store_name,
+        'type': getattr(store, 'type', None),
+        'store_type': getattr(store, 'type', None),
+        'area_name': store.area.area_name if getattr(store, 'area', None) else None,
+        'address': getattr(store, 'address', None),
+        'phone': getattr(store, 'phone', None) or '',
+        'whatsapp_number': getattr(store, 'whatsapp_number', None) or '',
+    }
 
 
 def get_cached_workflow_steps(workflow_id):
@@ -108,6 +132,17 @@ def serialize_user_summary(user):
         except Exception:
             pass
 
+    sig_url = None
+    if getattr(user, 'signature', None):
+        try:
+            sig_url = user.signature.url
+        except Exception:
+            sig_url = None
+
+    pref_store = getattr(user, 'preferred_collection_store', None)
+    sec_store = getattr(user, 'secondary_collection_store', None)
+    effective_store = sec_store or pref_store
+
     res = {
         'id': user.pk,
         'user_id': user.pk,
@@ -117,9 +152,23 @@ def serialize_user_summary(user):
         'full_name': getattr(user, 'full_name', '') or getattr(user, 'username', '') or '',
         'employee_no': getattr(user, 'employee_no', '') or '',
         'profile_image': profile_image_url,
+        'signature': sig_url,
+        'has_signature': bool(getattr(user, 'has_signature', False) and sig_url),
+        'signature_verified': bool(getattr(user, 'has_signature', False) and sig_url and getattr(user, 'signature_verified', False)),
+        'signature_status': (
+            'verified'
+            if (getattr(user, 'has_signature', False) and sig_url and getattr(user, 'signature_verified', False))
+            else ('pending_verification' if (getattr(user, 'has_signature', False) and sig_url) else 'missing')
+        ),
+        'preferred_collection_store': getattr(user, 'preferred_collection_store_id', None),
+        'preferred_collection_store_detail': serialize_store_summary(pref_store),
+        'secondary_collection_store': getattr(user, 'secondary_collection_store_id', None),
+        'secondary_collection_store_detail': serialize_store_summary(sec_store),
+        'effective_collection_store_detail': serialize_store_summary(effective_store),
         'role': role_name,
         'sub_departments': sub_departments_data,
         'phone': getattr(user, 'phone', '') or '',
+        'whatsapp_number': getattr(user, 'whatsapp_number', '') or '',
         'email': getattr(user, 'email', '') or '',
     }
     if uid:
@@ -342,7 +391,6 @@ class ExpenseSerializer(serializers.ModelSerializer):
                    getattr(x, 'instance_id', 0) or 0), reverse=True)
         obj._cached_sorted_approval_instances = insts
         return insts
-
 
     def _get_serialized_approval_instances(self, obj):
         user = self._get_request_user()
@@ -569,7 +617,8 @@ def serialize_claim_expense_summary(exp):
 
 def _get_latest_payment_receipt_url(obj):
     payments = list(obj.payments.all()) if hasattr(obj, 'payments') else []
-    payments.sort(key=lambda p: (p.paid_at or timezone.now(), p.payment_id), reverse=True)
+    payments.sort(key=lambda p: (
+        p.paid_at or timezone.now(), p.payment_id), reverse=True)
     for p in payments:
         if getattr(p, 'receipt_image', None):
             try:
@@ -588,10 +637,150 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
     approval_instances = serializers.SerializerMethodField()
     ledger_details = serializers.SerializerMethodField()
     payment_receipt_image = serializers.SerializerMethodField()
+    assigned_cash_office_detail = serializers.SerializerMethodField()
+    assigned_cash_officer_detail = serializers.SerializerMethodField()
+    cash_office_assignment_mode = serializers.SerializerMethodField()
+    cash_office_assignment_label = serializers.SerializerMethodField()
+    last_transferred_by_detail = serializers.SerializerMethodField()
+    transfer_history = serializers.SerializerMethodField()
+    active_otp_status = serializers.SerializerMethodField()
+    collected_by_detail = serializers.SerializerMethodField()
+    can_current_user_pay = serializers.SerializerMethodField()
+    payment_access_reason = serializers.SerializerMethodField()
+    can_current_user_transfer = serializers.SerializerMethodField()
+    transfer_access_reason = serializers.SerializerMethodField()
 
     class Meta:
         model = WorkerClaim
         fields = '__all__'
+
+    def _get_pay_settings(self):
+        if 'pay_settings' in self.context:
+            return self.context['pay_settings']
+        if not hasattr(self, '_cached_pay_settings'):
+            self._cached_pay_settings = PaymentSettings.get_settings()
+        return self._cached_pay_settings
+
+    def _get_payment_access(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None) if request else None
+        from .services import can_user_handle_bundle_payment
+        return can_user_handle_bundle_payment(user, obj, pay_settings=self._get_pay_settings())
+
+    def _get_transfer_access(self, obj):
+        request = self.context.get('request')
+        user = getattr(request, 'user', None) if request else None
+        from .services import can_user_transfer_bundle
+        return can_user_transfer_bundle(user, obj, pay_settings=self._get_pay_settings())
+
+    def get_assigned_cash_office_detail(self, obj):
+        store = obj.assigned_cash_office
+        if store is None and obj.worker:
+            from .services import resolve_worker_collection_store
+            store = resolve_worker_collection_store(
+                obj.worker, pay_settings=self._get_pay_settings())
+        return serialize_store_summary(store)
+
+    def get_assigned_cash_officer_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'assigned_cash_officer', None))
+
+    def get_cash_office_assignment_mode(self, obj):
+        from .services import is_bundle_manually_transferred
+        return 'manual_transfer' if is_bundle_manually_transferred(obj) else 'auto_selected'
+
+    def get_cash_office_assignment_label(self, obj):
+        return (
+            'Manual'
+            if self.get_cash_office_assignment_mode(obj) == 'manual_transfer'
+            else 'Auto'
+        )
+
+    def get_last_transferred_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'last_transferred_by', None))
+
+    def get_transfer_history(self, obj):
+        logs = list(obj.transfer_logs.all()) if hasattr(
+            obj, 'transfer_logs') else []
+        logs.sort(key=lambda l: (l.transferred_at or timezone.now(),
+                  l.transfer_id), reverse=True)
+        return [
+            {
+                'transfer_id': l.transfer_id,
+                'claim': l.claim_id,
+                'from_cash_office': l.from_cash_office_id,
+                'from_cash_office_detail': serialize_store_summary(l.from_cash_office),
+                'from_cash_officer': l.from_cash_officer_id,
+                'from_cash_officer_detail': serialize_user_summary(l.from_cash_officer),
+                'to_cash_office': l.to_cash_office_id,
+                'to_cash_office_detail': serialize_store_summary(l.to_cash_office),
+                'to_cash_officer': l.to_cash_officer_id,
+                'to_cash_officer_detail': serialize_user_summary(l.to_cash_officer),
+                'transferred_by': l.transferred_by_id,
+                'transferred_by_detail': serialize_user_summary(l.transferred_by),
+                'reason': l.reason,
+                'transferred_at': l.transferred_at.isoformat() if l.transferred_at else None,
+            }
+            for l in logs
+        ]
+
+    def get_active_otp_status(self, obj):
+        now = timezone.now()
+        otps = list(obj.payment_otps.all()) if hasattr(
+            obj, 'payment_otps') else []
+        active = None
+        for otp in sorted(otps, key=lambda o: (o.created_at or now, o.otp_id), reverse=True):
+            if not otp.is_used and not otp.is_cancelled and otp.expires_at and otp.expires_at > now:
+                active = otp
+                break
+        if not active:
+            return {'has_active_otp': False}
+        collector_user = getattr(active, 'collector', None) or getattr(obj, 'worker', None)
+        return {
+            'has_active_otp': True,
+            'otp_id': active.otp_id,
+            'expires_at': active.expires_at.isoformat(),
+            'remaining_seconds': max(0, int((active.expires_at - now).total_seconds())),
+            'cash_office': serialize_store_summary(active.cash_office),
+            'cash_officer_id': active.cash_officer_id,
+            'cash_officer_name': (
+                (active.cash_officer.full_name or active.cash_officer.username)
+                if active.cash_officer else None
+            ),
+            'collector_id': collector_user.pk if collector_user else None,
+            'collector_name': (
+                (collector_user.full_name or collector_user.username)
+                if collector_user else None
+            ),
+            'is_alternate_collector': bool(
+                collector_user and getattr(obj, 'worker_id', None) and collector_user.pk != obj.worker_id
+            ),
+            'failed_attempts': active.failed_attempts,
+            'created_at': active.created_at.isoformat() if active.created_at else None,
+        }
+
+    def get_collected_by_detail(self, obj):
+        payments = list(obj.payments.all()) if hasattr(obj, 'payments') else []
+        if not payments:
+            return None
+        payments.sort(key=lambda p: (p.paid_at or timezone.now(), p.payment_id), reverse=True)
+        latest = payments[0]
+        return serialize_user_summary(getattr(latest, 'collected_by', None))
+
+    def get_can_current_user_pay(self, obj):
+        allowed, _ = self._get_payment_access(obj)
+        return bool(allowed)
+
+    def get_payment_access_reason(self, obj):
+        _, reason = self._get_payment_access(obj)
+        return reason or None
+
+    def get_can_current_user_transfer(self, obj):
+        allowed, _ = self._get_transfer_access(obj)
+        return bool(allowed)
+
+    def get_transfer_access_reason(self, obj):
+        _, reason = self._get_transfer_access(obj)
+        return reason or None
 
     def get_payment_receipt_image(self, obj):
         return _get_latest_payment_receipt_url(obj)
@@ -764,6 +953,19 @@ class LedgerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Ledger
         fields = '__all__'
+
+    def to_representation(self, instance):
+        rep = super().to_representation(instance)
+        scoped_claim_ids = self.context.get('scoped_claim_ids')
+        if scoped_claim_ids is not None:
+            from decimal import Decimal
+            scoped_total = sum(
+                (Decimal(str(b.get('total_claimed_amount') or '0'))
+                 for b in (rep.get('bundles') or [])),
+                Decimal('0.000'),
+            )
+            rep['total_amount'] = f"{scoped_total:.3f}"
+        return rep
 
     def get_payment_receipt_image(self, obj):
         return _get_latest_payment_receipt_url(obj)
@@ -1143,10 +1345,110 @@ class AuditEventSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+class PaymentSettingsSerializer(serializers.ModelSerializer):
+    default_collection_store_detail = serializers.SerializerMethodField()
+    updated_by_detail = serializers.SerializerMethodField()
+
+    class Meta:
+        model = PaymentSettings
+        fields = [
+            'settings_id',
+            'default_collection_store',
+            'default_collection_store_detail',
+            'otp_expiry_minutes',
+            'otp_length',
+            'max_otp_attempts',
+            'worker_poll_interval_seconds',
+            'require_otp_for_single_payment',
+            'auto_generate_receipt',
+            'require_signatures_for_auto_receipt',
+            'enable_manual_receipt_upload',
+            'cash_officer_visibility_mode',
+            'strict_cash_officer_assignment',
+            'allow_main_cash_office_override',
+            'allow_self_signature_setup',
+            'enable_print_all_unsigned_slips',
+            'enable_download_all_signed_slips',
+            'updated_at',
+            'updated_by',
+            'updated_by_detail',
+        ]
+        read_only_fields = ['settings_id', 'updated_at', 'updated_by']
+
+    def get_default_collection_store_detail(self, obj):
+        return serialize_store_summary(getattr(obj, 'default_collection_store', None))
+
+    def get_updated_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'updated_by', None))
+
+    def validate_otp_expiry_minutes(self, value):
+        if value < 1 or value > 120:
+            raise serializers.ValidationError(
+                "OTP expiry must be between 1 and 120 minutes.")
+        return value
+
+    def validate_otp_length(self, value):
+        if value < 4 or value > 12:
+            raise serializers.ValidationError(
+                "OTP length must be between 4 and 12 digits.")
+        return value
+
+    def validate_max_otp_attempts(self, value):
+        if value < 1 or value > 20:
+            raise serializers.ValidationError(
+                "Max OTP attempts must be between 1 and 20.")
+        return value
+
+    def validate_worker_poll_interval_seconds(self, value):
+        if value < 2 or value > 120:
+            raise serializers.ValidationError(
+                "Worker polling interval must be between 2 and 120 seconds.")
+        return value
+
+
+class BundleTransferLogSerializer(serializers.ModelSerializer):
+    from_cash_office_detail = serializers.SerializerMethodField()
+    from_cash_officer_detail = serializers.SerializerMethodField()
+    to_cash_office_detail = serializers.SerializerMethodField()
+    to_cash_officer_detail = serializers.SerializerMethodField()
+    transferred_by_detail = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BundleTransferLog
+        fields = '__all__'
+
+    def get_from_cash_office_detail(self, obj):
+        return serialize_store_summary(getattr(obj, 'from_cash_office', None))
+
+    def get_from_cash_officer_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'from_cash_officer', None))
+
+    def get_to_cash_office_detail(self, obj):
+        return serialize_store_summary(getattr(obj, 'to_cash_office', None))
+
+    def get_to_cash_officer_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'to_cash_officer', None))
+
+    def get_transferred_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'transferred_by', None))
+
+
 class PaymentSerializer(serializers.ModelSerializer):
     paid_by_username = serializers.CharField(
         source='paid_by.username', read_only=True)
+    paid_by_detail = serializers.SerializerMethodField()
+    collected_by_detail = serializers.SerializerMethodField()
+    cash_office_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
         fields = '__all__'
+
+    def get_paid_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'paid_by', None))
+
+    def get_collected_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'collected_by', None))
+
+    def get_cash_office_detail(self, obj):
+        return serialize_store_summary(getattr(obj, 'cash_office', None))

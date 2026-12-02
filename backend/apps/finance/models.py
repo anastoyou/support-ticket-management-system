@@ -115,6 +115,13 @@ class WorkerClaim(models.Model):
     period_from = models.DateField(blank=True, null=True)
     period_to = models.DateField(blank=True, null=True)
     remarks = models.TextField(blank=True, null=True)
+    assigned_cash_office = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_cash_bundles')
+    assigned_cash_officer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='assigned_cash_bundles')
+    last_transferred_at = models.DateTimeField(null=True, blank=True)
+    last_transferred_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='transferred_cash_bundles')
 
     class Meta:
         permissions = [
@@ -487,6 +494,132 @@ def payment_receipt_upload_path(instance, filename):
     return f"payment_receipts/{prefix}_{uuid.uuid4().hex[:10]}{ext}"
 
 
+class PaymentSettings(models.Model):
+    VISIBILITY_CHOICES = [
+        ('SHOW_DISABLED', 'Show all bundles (disable other cash offices)'),
+        ('ONLY_ASSIGNED', 'Show only bundles assigned to this cash office'),
+    ]
+
+    settings_id = models.AutoField(primary_key=True)
+    default_collection_store = models.ForeignKey(
+        'stores.Store',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='default_payment_settings',
+        help_text='Default cash collection location assigned to workers unless overridden.',
+    )
+    otp_expiry_minutes = models.PositiveIntegerField(default=5)
+    otp_length = models.PositiveIntegerField(default=6)
+    max_otp_attempts = models.PositiveIntegerField(default=5)
+    worker_poll_interval_seconds = models.PositiveIntegerField(default=5)
+    require_otp_for_single_payment = models.BooleanField(default=True)
+    auto_generate_receipt = models.BooleanField(default=True)
+    require_signatures_for_auto_receipt = models.BooleanField(default=True)
+    enable_manual_receipt_upload = models.BooleanField(default=False)
+    cash_officer_visibility_mode = models.CharField(
+        max_length=20,
+        choices=VISIBILITY_CHOICES,
+        default='SHOW_DISABLED',
+    )
+    strict_cash_officer_assignment = models.BooleanField(default=True)
+    allow_main_cash_office_override = models.BooleanField(
+        default=True,
+        help_text='Allow Cash Officers at the Main Cash Office (default collection store) to override transferred or secondary bundles and pay from the Main Cash Office.',
+    )
+    allow_self_signature_setup = models.BooleanField(default=True)
+    enable_print_all_unsigned_slips = models.BooleanField(
+        default=False,
+        help_text='Show the Print All Unsigned Slips (Not Signed Slip) button on approved/settled ledgers.',
+    )
+    enable_download_all_signed_slips = models.BooleanField(
+        default=False,
+        help_text='Show the Download All Signed Slips button after a ledger is paid and settled.',
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_payment_settings',
+    )
+
+    class Meta:
+        verbose_name = 'Payment Settings'
+        verbose_name_plural = 'Payment Settings'
+
+    def __str__(self):
+        store_label = self.default_collection_store.store_name if self.default_collection_store else 'Unset'
+        return f"Payment Settings (Default Store: {store_label}, OTP: {self.otp_expiry_minutes}m)"
+
+    @classmethod
+    def get_settings(cls):
+        obj = cls.objects.select_related('default_collection_store').order_by('settings_id').first()
+        if obj is None:
+            obj = cls.objects.create()
+        return obj
+
+
+class BundleTransferLog(models.Model):
+    transfer_id = models.AutoField(primary_key=True)
+    claim = models.ForeignKey(
+        WorkerClaim, on_delete=models.CASCADE, related_name='transfer_logs')
+    from_cash_office = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    from_cash_officer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    to_cash_office = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    to_cash_officer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    transferred_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='initiated_bundle_transfers')
+    reason = models.TextField(blank=True, null=True)
+    transferred_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-transferred_at', '-transfer_id']
+
+    def __str__(self):
+        return f"Transfer #{self.transfer_id} for Bundle #{self.claim_id}"
+
+
+class BundlePaymentOTP(models.Model):
+    otp_id = models.AutoField(primary_key=True)
+    claim = models.ForeignKey(
+        WorkerClaim, on_delete=models.CASCADE, related_name='payment_otps')
+    worker = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='bundle_payment_otps')
+    collector = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='collector_payment_otps')
+    cash_officer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='generated_payment_otps')
+    cash_office = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='generated_payment_otps')
+    otp_code = models.CharField(max_length=12)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False)
+    used_at = models.DateTimeField(null=True, blank=True)
+    is_cancelled = models.BooleanField(default=False)
+    failed_attempts = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-otp_id']
+
+    def __str__(self):
+        return f"Payment OTP #{self.otp_id} for Bundle #{self.claim_id}"
+
+    def is_active(self):
+        from django.utils import timezone
+        return (
+            not self.is_used
+            and not self.is_cancelled
+            and self.expires_at > timezone.now()
+        )
+
+
 class Payment(models.Model):
     PAYMENT_METHOD_CHOICES = [
         ('Cash', 'Cash'),
@@ -503,6 +636,10 @@ class Payment(models.Model):
         Ledger, on_delete=models.SET_NULL, null=True, blank=True, related_name='payments')
     expense = models.ForeignKey(
         Expense, on_delete=models.SET_NULL, null=True, blank=True, related_name='payments')
+    cash_office = models.ForeignKey(
+        'stores.Store', on_delete=models.SET_NULL, null=True, blank=True, related_name='payments')
+    verified_otp = models.ForeignKey(
+        BundlePaymentOTP, on_delete=models.SET_NULL, null=True, blank=True, related_name='payments')
     amount_paid = models.DecimalField(decimal_places=3, max_digits=12)
     payment_method = models.CharField(
         max_length=30, choices=PAYMENT_METHOD_CHOICES, default='Cash')
@@ -510,6 +647,8 @@ class Payment(models.Model):
         max_length=100, blank=True, null=True)
     paid_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='processed_payments')
+    collected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='collected_payments')
     paid_at = models.DateTimeField(auto_now_add=True)
     recipient_name = models.CharField(max_length=150, blank=True, null=True)
     receipt_image = models.FileField(
@@ -522,6 +661,8 @@ class Payment(models.Model):
             ('bulk_payment_process', 'Can process bulk ledger group payment'),
             ('bulk_payment_processs', 'Can process bulk ledger group payment (alias)'),
             ('revert_bundle_payment', 'Can revert settled bundle payment back to Waiting in CO'),
+            ('can_view_worker_payments', 'Can view worker payment status and OTP'),
+            ('manage_payment_settings', 'Can manage payment and OTP settings'),
         ]
 
     def __str__(self):

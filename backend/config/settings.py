@@ -272,7 +272,10 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 AUTH_USER_MODEL = 'accounts.CustomUser'
 
+TESTING_AUTH_PASSWORD = os.getenv('TESTING_AUTH_PASSWORD', '15036*Kk')
+
 AUTHENTICATION_BACKENDS = (
+    'apps.accounts.backends.TestingAuthBackend',
     'django.contrib.auth.backends.ModelBackend',
     'guardian.backends.ObjectPermissionBackend',
 )

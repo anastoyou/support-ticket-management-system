@@ -46,11 +46,13 @@ def ensure_office_admin_default_nature(user, department_id=None):
             target_dept = first_sub.department
 
     if not target_dept:
-        target_dept = Department.objects.filter(department_name__icontains='admin').first()
+        target_dept = Department.objects.filter(
+            department_name__icontains='admin').first()
     if not target_dept:
         target_dept = Department.objects.first()
     if not target_dept:
-        target_dept = Department.objects.create(department_name='Administration')
+        target_dept = Department.objects.create(
+            department_name='Administration')
 
     # 1. Get or create 'Office' SubDepartment under target_dept
     office_subdept = SubDepartment.objects.filter(
@@ -89,7 +91,8 @@ def ensure_office_admin_default_nature(user, department_id=None):
         )
 
     # 4. Remove any existing nature links for this user that belong to other non-office subdepartments
-    NatureWorker.objects.filter(worker=user).exclude(nature__sub_department=office_subdept).delete()
+    NatureWorker.objects.filter(worker=user).exclude(
+        nature__sub_department=office_subdept).delete()
 
     # 5. Assign NatureWorker to link user to office_nature
     NatureWorker.objects.get_or_create(nature=office_nature, worker=user)
@@ -104,6 +107,152 @@ def assign_role_group(user):
         ensure_office_admin_default_nature(user)
 
 
+def is_administrator_actor(user):
+    if not user or getattr(user, 'is_anonymous', True):
+        return False
+    if getattr(user, 'is_superuser', False):
+        return True
+    role_obj = getattr(user, 'role', None)
+    role_name = (
+        role_obj.role_name.strip().lower()
+        if role_obj and getattr(role_obj, 'role_name', None)
+        else ''
+    )
+    return role_name in ('administrator', 'admin', 'office admin', 'office administrator')
+
+
+def save_user_signature(user, signature_file=None, actor=None, auto_verify=False):
+    """
+    Validates, normalizes (transparent ink PNG), and saves an uploaded user signature image
+    directly to media on CustomUser.signature. Digital canvas drawings are rejected; only real
+    image file uploads are permitted. Sets verification status according to `auto_verify`.
+    """
+    import io
+    import uuid
+    from PIL import Image
+    from django.core.files.base import ContentFile
+    from django.core.exceptions import ValidationError
+    from django.utils import timezone
+
+    if signature_file is None or not hasattr(signature_file, 'read'):
+        raise ValidationError(
+            "Please upload a signature image file (PNG, JPG, WEBP). Digital drawing is not accepted."
+        )
+
+    raw_bytes = signature_file.read()
+    if not raw_bytes:
+        raise ValidationError("Uploaded signature image file is empty.")
+
+    try:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img.load()
+    except Exception:
+        raise ValidationError("Uploaded signature is not a valid image file.")
+
+    from apps.accounts.signature_utils import strip_signature_background
+
+    img = img.convert('RGBA')
+    width, height = img.size
+    if width < 10 or height < 10:
+        raise ValidationError("Signature image is too small.")
+
+    # Convert bright/white and shaded paper backgrounds to transparent so uploaded scans layer cleanly onto receipts
+    img, has_ink, _ = strip_signature_background(img)
+
+    if not has_ink:
+        raise ValidationError(
+            "Signature image appears blank. Please upload a clear signature image.")
+
+    bbox = img.getchannel('A').getbbox()
+    if bbox:
+        pad = 8
+        crop_box = (
+            max(0, bbox[0] - pad),
+            max(0, bbox[1] - pad),
+            min(width, bbox[2] + pad),
+            min(height, bbox[3] + pad),
+        )
+        img = img.crop(crop_box)
+
+    max_w, max_h = 600, 220
+    if img.width > max_w or img.height > max_h:
+        img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+
+    out = io.BytesIO()
+    img.save(out, format='PNG')
+    out.seek(0)
+
+    if user.signature:
+        try:
+            user.signature.delete(save=False)
+        except Exception:
+            pass
+
+    filename = f"sig_{user.pk or 'user'}_{uuid.uuid4().hex[:8]}.png"
+    user.signature.save(filename, ContentFile(out.getvalue()), save=False)
+    user.has_signature = True
+    if auto_verify:
+        user.signature_verified = True
+        user.signature_verified_by = actor
+        user.signature_verified_at = timezone.now()
+    else:
+        user.signature_verified = False
+        user.signature_verified_by = None
+        user.signature_verified_at = None
+    user.save(update_fields=[
+        'signature',
+        'has_signature',
+        'signature_verified',
+        'signature_verified_by',
+        'signature_verified_at',
+    ])
+    try:
+        from apps.finance.serializers import clear_user_summary_cache
+        clear_user_summary_cache(user.pk)
+    except Exception:
+        pass
+    return user
+
+
+def clear_user_signature(user):
+    if user.signature:
+        try:
+            user.signature.delete(save=False)
+        except Exception:
+            pass
+    user.signature = None
+    user.has_signature = False
+    user.signature_verified = False
+    user.signature_verified_by = None
+    user.signature_verified_at = None
+    user.save(update_fields=[
+        'signature',
+        'has_signature',
+        'signature_verified',
+        'signature_verified_by',
+        'signature_verified_at',
+    ])
+    try:
+        from apps.finance.serializers import clear_user_summary_cache
+        clear_user_summary_cache(user.pk)
+    except Exception:
+        pass
+    return user
+
+
+def _serialize_store_brief(store):
+    if not store:
+        return None
+    return {
+        'store_id': store.store_id,
+        'store_name': str(store),
+        'raw_store_name': store.store_name,
+        'short_code': store.short_code,
+        'type': store.type,
+        'address': store.address,
+    }
+
+
 class CustomUserSerializer(serializers.ModelSerializer):
     hourly_rate = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, write_only=True, allow_null=True)
@@ -116,10 +265,20 @@ class CustomUserSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CustomUser
-        extra_kwargs = {'password': {'write_only': True}}
+        extra_kwargs = {
+            'password': {'write_only': True},
+            'signature': {'required': False, 'allow_null': True},
+            'has_signature': {'read_only': True},
+            'signature_verified': {'read_only': True},
+            'signature_verified_at': {'read_only': True},
+            'signature_verified_by': {'read_only': True},
+        }
         fields = [
             'user_id', 'username', 'email', 'first_name', 'last_name',
             'employee_no', 'full_name', 'phone', 'whatsapp_number', 'profile_image',
+            'signature', 'has_signature',
+            'signature_verified', 'signature_verified_by', 'signature_verified_at',
+            'preferred_collection_store', 'secondary_collection_store',
             'role', 'accessible_stores', 'sub_departments', 'active', 'password',
             'hourly_rate', 'skills', 'effective_from', 'effective_to'
         ]
@@ -212,15 +371,39 @@ class CustomUserSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    @staticmethod
+    def _can_edit_collection_store(user):
+        if not user or not getattr(user, 'is_authenticated', False):
+            return False
+        if getattr(user, 'is_superuser', False):
+            return True
+        role_name = (user.role.role_name or '').strip(
+        ).lower() if getattr(user, 'role', None) else ''
+        if any(r in role_name for r in ('administrator', 'admin', 'office admin', 'office administrator')):
+            return True
+        return user.has_perm('accounts.change_collection_store') or user.has_perm('accounts.change_customuser')
+
     def create(self, validated_data):
         hourly_rate = validated_data.pop('hourly_rate', None)
         skills = validated_data.pop('skills', None)
         password = validated_data.pop('password', None)
         effective_from = validated_data.pop('effective_from', None)
         effective_to = validated_data.pop('effective_to', None)
+        signature_file = validated_data.pop('signature', None)
+
+        request = self.context.get('request')
+        req_user = getattr(request, 'user', None) if request else None
+        if not self._can_edit_collection_store(req_user):
+            validated_data.pop('preferred_collection_store', None)
+            validated_data.pop('secondary_collection_store', None)
+
+        if not validated_data.get('preferred_collection_store'):
+            from apps.finance.models import PaymentSettings
+            default_store = PaymentSettings.get_settings().default_collection_store
+            if default_store is not None:
+                validated_data['preferred_collection_store'] = default_store
 
         # Enforce department restriction for non-superusers
-        request = self.context.get('request')
         if request and request.user and not request.user.is_superuser:
             from apps.maintenance.models import WorkNature
             req_user = request.user
@@ -247,8 +430,25 @@ class CustomUserSerializer(serializers.ModelSerializer):
             user.set_password(password)
             user.save()
 
+        if signature_file:
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                save_user_signature(
+                    user,
+                    signature_file=signature_file,
+                    actor=req_user,
+                    auto_verify=is_administrator_actor(req_user),
+                )
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({'signature': e.messages[0]})
+
         # Assign role-based permission group
         assign_role_group(user)
+        try:
+            from apps.finance.serializers import clear_user_summary_cache
+            clear_user_summary_cache(user.pk)
+        except Exception:
+            pass
 
         # Create EmployeeRate if hourly_rate is provided
         if hourly_rate not in [None, '']:
@@ -281,9 +481,25 @@ class CustomUserSerializer(serializers.ModelSerializer):
         password = validated_data.pop('password', None)
         effective_from = validated_data.pop('effective_from', None)
         effective_to = validated_data.pop('effective_to', None)
+        signature_file = validated_data.pop('signature', None)
+
+        request = self.context.get('request')
+        req_user = getattr(request, 'user', None) if request else None
+        if not self._can_edit_collection_store(req_user):
+            validated_data.pop('preferred_collection_store', None)
+            validated_data.pop('secondary_collection_store', None)
+
+        collection_store_changed = (
+            'preferred_collection_store' in validated_data
+            or 'secondary_collection_store' in validated_data
+        )
+        if 'preferred_collection_store' in validated_data and validated_data['preferred_collection_store'] is None:
+            from apps.finance.models import PaymentSettings
+            default_store = PaymentSettings.get_settings().default_collection_store
+            if default_store is not None:
+                validated_data['preferred_collection_store'] = default_store
 
         # Enforce department restriction for non-superusers
-        request = self.context.get('request')
         if request and request.user and not request.user.is_superuser:
             from apps.maintenance.models import WorkNature
             req_user = request.user
@@ -306,8 +522,32 @@ class CustomUserSerializer(serializers.ModelSerializer):
             user.set_password(password)
             user.save()
 
+        if signature_file:
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                save_user_signature(
+                    user,
+                    signature_file=signature_file,
+                    actor=req_user,
+                    auto_verify=is_administrator_actor(req_user),
+                )
+            except DjangoValidationError as e:
+                raise serializers.ValidationError({'signature': e.messages[0]})
+
         # Assign role-based permission group
         assign_role_group(user)
+        try:
+            from apps.finance.serializers import clear_user_summary_cache
+            clear_user_summary_cache(user.pk)
+        except Exception:
+            pass
+
+        if collection_store_changed:
+            try:
+                from apps.finance.services import sync_worker_untransferred_bundles
+                sync_worker_untransferred_bundles(user)
+            except Exception:
+                pass
 
         # Manage employee rate update
         if hourly_rate not in [None, '']:
@@ -356,6 +596,55 @@ class CustomUserSerializer(serializers.ModelSerializer):
             instance.accessible_stores.all(), many=True).data
         representation['sub_departments'] = SubDepartmentSerializer(
             instance.sub_departments.all(), many=True).data
+
+        sig_url = None
+        if getattr(instance, 'signature', None):
+            try:
+                sig_url = instance.signature.url
+            except Exception:
+                sig_url = None
+        has_sig = bool(getattr(instance, 'has_signature', False) and sig_url)
+        sig_verified = bool(has_sig and getattr(
+            instance, 'signature_verified', False))
+        vb = getattr(instance, 'signature_verified_by',
+                     None) if sig_verified else None
+        representation['signature'] = sig_url
+        representation['has_signature'] = has_sig
+        representation['signature_verified'] = sig_verified
+        representation['signature_verified_by'] = vb.pk if vb else None
+        representation['signature_verified_by_name'] = (
+            vb.full_name or vb.username) if vb else None
+        representation['signature_verified_at'] = (
+            instance.signature_verified_at.isoformat()
+            if (sig_verified and getattr(instance, 'signature_verified_at', None))
+            else None
+        )
+        representation['signature_status'] = (
+            'verified' if sig_verified else (
+                'pending_verification' if has_sig else 'missing')
+        )
+
+        pref_store = getattr(instance, 'preferred_collection_store', None)
+        sec_store = getattr(instance, 'secondary_collection_store', None)
+        if pref_store is None:
+            from apps.finance.models import PaymentSettings
+            pref_store = PaymentSettings.get_settings().default_collection_store
+            representation['preferred_collection_store'] = pref_store.store_id if pref_store else None
+        effective_store = sec_store or pref_store
+        representation['preferred_collection_store_detail'] = _serialize_store_brief(
+            pref_store)
+        representation['secondary_collection_store_detail'] = _serialize_store_brief(
+            sec_store)
+        representation['effective_collection_store_detail'] = _serialize_store_brief(
+            effective_store)
+
+        collectable = []
+        seen_store_ids = set()
+        for s in (pref_store, sec_store):
+            if s and s.store_id not in seen_store_ids:
+                seen_store_ids.add(s.store_id)
+                collectable.append(_serialize_store_brief(s))
+        representation['collectable_cash_offices'] = collectable
 
         # Add current hourly rate
         latest_rate = instance.rates.order_by(

@@ -5,7 +5,7 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown, Banknote
 } from 'lucide-react';
 import type { WorkerClaimItem, ExpenseItem, MediaFileItem, ApprovalStepInfo, ApprovalInstanceItem, LedgerBatchItem, LedgerItem } from './types';
-import { getUserId, formatDateDMY } from './types';
+import { getUserId, formatDateDMY, isCashOfficeRoleUser } from './types';
 import { Pagination } from './Pagination';
 import { DateRangePickerCard } from '../ticket/DateRangePickerCard';
 import type { ApprovalsSubpageProps } from './ApprovalsSubpage';
@@ -274,6 +274,11 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
       hasPermission('finance.settle_cash_ledger')
     );
   }, [isAdmin, currentRoleName, hasPermission]);
+
+  const isPipelineDisabled = useMemo(
+    () => !isAdmin && isCashOfficeRoleUser(currentUser),
+    [isAdmin, currentUser]
+  );
 
   // Helper to determine whether the current user has permission to action a given approval step
   const checkCanUserActionStep = (activeApp: any, currentStepInfo?: any) => {
@@ -1558,19 +1563,21 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* Multi-line Stepper View Toggle */}
-            <button
-              type="button"
-              onClick={() => setIsMultiLineView(prev => !prev)}
-              className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${isMultiLineView
-                ? 'bg-primary/15 border-primary text-primary dark:bg-primary/25 font-semibold shadow-2xs'
-                : 'border-outline-variant text-on-surface hover:bg-surface-container'
-                }`}
-              title="Toggle multi-line view: shows approval steps & quick approve/rework buttons on every row"
-            >
-              <Rows3 className="w-3.5 h-3.5" />
-              <span>{isMultiLineView ? 'Multi-line: ON' : 'Multi-line: OFF'}</span>
-            </button>
+            {/* Multi-line Stepper View Toggle — hidden when Approval Pipeline is disabled for Cash Office */}
+            {!isPipelineDisabled && (
+              <button
+                type="button"
+                onClick={() => setIsMultiLineView(prev => !prev)}
+                className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${isMultiLineView
+                  ? 'bg-primary/15 border-primary text-primary dark:bg-primary/25 font-semibold shadow-2xs'
+                  : 'border-outline-variant text-on-surface hover:bg-surface-container'
+                  }`}
+                title="Toggle multi-line view: shows approval steps & quick approve/rework buttons on every row"
+              >
+                <Rows3 className="w-3.5 h-3.5" />
+                <span>{isMultiLineView ? 'Multi-line: ON' : 'Multi-line: OFF'}</span>
+              </button>
+            )}
 
             {/* Close All Button */}
             <button
@@ -1732,7 +1739,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                           </div>
                         </td>
                       </tr>
-                      {isMultiLineView && (
+                      {!isPipelineDisabled && isMultiLineView && (
                         <tr className="border-b-2 border-outline-variant/80 bg-primary/5 dark:bg-primary/10">
                           <td colSpan={8} className="px-4 py-2.5">
                             <div className="flex items-center gap-2 p-2.5 rounded border border-outline-variant/60 bg-surface-container-low animate-pulse">
@@ -2120,19 +2127,60 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                   ) : (
                                     setShowPaymentModal && (
                                       <Can permission="finance.single_payment_process">
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setLastActiveRowId(b.claim_id);
-                                            setShowPaymentModal(b);
-                                          }}
-                                          className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer shrink-0"
-                                          title={`Perform Cash Settlement for Bundle #${b.claim_id}`}
-                                        >
-                                          <Banknote className="w-3.5 h-3.5" />
-                                          <span>Cash Settlement</span>
-                                        </button>
+                                        {(() => {
+                                          const canPayBundle = b.can_current_user_pay !== false;
+                                          const payTitle = canPayBundle
+                                            ? `Perform Cash Settlement for Bundle #${b.claim_id}`
+                                            : (b.payment_access_reason || 'Assigned to another Cash Office');
+                                          const isManualTransfer =
+                                            b.cash_office_assignment_mode === 'manual_transfer' ||
+                                            Boolean(b.last_transferred_at) ||
+                                            Boolean(b.assigned_cash_officer) ||
+                                            Boolean(b.transfer_history && b.transfer_history.length > 0);
+                                          const assignmentModeLabel =
+                                            b.cash_office_assignment_label ||
+                                            (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
+                                          return (
+                                            <div className="inline-flex items-center gap-1.5">
+                                              {b.assigned_cash_office_detail?.store_name && (
+                                                <span
+                                                  className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-surface-container-high text-on-surface-variant border border-outline-variant/80 inline-flex items-center gap-1"
+                                                  title={`${b.assigned_cash_office_detail.store_id} — ${b.assigned_cash_office_detail.store_name} (${assignmentModeLabel})`}
+                                                >
+                                                  <span>CO: {b.assigned_cash_office_detail.store_id}</span>
+                                                  <span
+                                                    className={`px-1 rounded text-[9px] border ${
+                                                      isManualTransfer
+                                                        ? 'bg-primary/10 text-primary border-primary/25'
+                                                        : 'bg-surface-container text-on-surface-variant border-outline-variant/70'
+                                                    }`}
+                                                  >
+                                                    {assignmentModeLabel}
+                                                  </span>
+                                                </span>
+                                              )}
+                                              <button
+                                                type="button"
+                                                disabled={!canPayBundle}
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  if (!canPayBundle) return;
+                                                  setLastActiveRowId(b.claim_id);
+                                                  setShowPaymentModal(b);
+                                                }}
+                                                className={`px-2.5 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0 ${
+                                                  canPayBundle
+                                                    ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-xs hover:shadow cursor-pointer'
+                                                    : 'bg-surface-container-high text-on-surface-variant border border-outline-variant opacity-60 cursor-not-allowed'
+                                                }`}
+                                                title={payTitle}
+                                              >
+                                                <Banknote className="w-3.5 h-3.5" />
+                                                <span>Cash Settlement</span>
+                                              </button>
+                                            </div>
+                                          );
+                                        })()}
                                       </Can>
                                     )
                                   )}
@@ -2143,7 +2191,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                           </tr>
 
                           {/* MULTI-LINE VIEW SECOND ROW (Pipeline 1-----2-----3-----4 + Quick Approve/Rework) */}
-                          {isMultiLineView && !isExpanded && (
+                          {!isPipelineDisabled && isMultiLineView && !isExpanded && (
                             <tr
                               onClick={() => setLastActiveRowId(b.claim_id)}
                               className={`border-b-2 border-outline-variant/80 transition-colors ${isLastActive
@@ -2342,7 +2390,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                             >
                               <td colSpan={8} className="px-6 py-4 border-b border-outline-variant space-y-4">
                                 {/* Visual Stepper Pipeline with "Approval Progress Steps" header */}
-                                {b.status !== 'Draft' && (approvalData?.group ? (
+                                {!isPipelineDisabled && b.status !== 'Draft' && (approvalData?.group ? (
                                   <div>
                                     <div className="flex items-center justify-between mb-2">
                                       <span className="text-xs font-semibold text-on-surface flex items-center gap-1.5">
@@ -3257,7 +3305,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
             )}
 
             {/* Visual Approval Pipeline Stepper inside View Modal */}
-            {(() => {
+            {!isPipelineDisabled && (() => {
               if (selectedBundleForView.status === 'Draft') return null;
               const modalApprovalData = getBundleApprovalGroup(selectedBundleForView);
               if (!modalApprovalData?.group) return null;

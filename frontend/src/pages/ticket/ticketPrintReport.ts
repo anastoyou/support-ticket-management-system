@@ -1407,12 +1407,12 @@ function composeTicketPrintHtmlDocument(
                         : exp.approved || !approveRequired
                             ? 'Approved'
                             : exp.status_display ||
-                                        (claimStatus === 'Rejected' || claimStatus === 'Rework'
-                                            ? claimStatus
-                                            : 'Pending Approval');
+                            (claimStatus === 'Rejected' || claimStatus === 'Rework'
+                                ? claimStatus
+                                : 'Pending Approval');
                     const statusText =
                         rawStatusText === 'Paid'
-                            ? 'Paid & Settled'
+                            ? 'Paid'
                             : rawStatusText === 'Rework'
                                 ? 'Rework Needed'
                                 : rawStatusText;

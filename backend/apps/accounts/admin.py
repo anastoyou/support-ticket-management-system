@@ -22,13 +22,15 @@ class RoleAdmin(SearchableModelAdmin):
 class CustomUserAdmin(SearchableDropdownMixin, UnfoldModelAdmin, UserAdmin):
     model = CustomUser
     list_display = ('user_id', 'profile_image_preview', 'username', 'email', 'employee_no', 'full_name',
-                    'phone', 'whatsapp_number', 'role', 'profile_updated_at', 'active', 'is_staff')
-    list_filter = ('active', 'is_staff', 'is_superuser', ('role', AutocompleteSelectFilter))
+                    'phone', 'whatsapp_number', 'role', 'has_signature', 'signature_verified',
+                    'preferred_collection_store', 'secondary_collection_store',
+                    'profile_updated_at', 'active', 'is_staff')
+    list_filter = ('active', 'has_signature', 'signature_verified', 'is_staff', 'is_superuser', ('role', AutocompleteSelectFilter))
     list_filter_submit = True
     search_fields = ('username', 'email', 'employee_no', 'full_name', 'phone')
-    autocomplete_fields = ('role',)
-    readonly_fields = ('profile_updated_at',
-                       'profile_image_preview', 'profile_image_detail')
+    autocomplete_fields = ('role', 'preferred_collection_store', 'secondary_collection_store', 'signature_verified_by')
+    readonly_fields = ('profile_updated_at', 'has_signature', 'signature_verified_at',
+                       'profile_image_preview', 'profile_image_detail', 'signature_detail')
 
     def profile_image_preview(self, obj):
         if obj.profile_image:
@@ -55,14 +57,39 @@ class CustomUserAdmin(SearchableDropdownMixin, UnfoldModelAdmin, UserAdmin):
         return "No image uploaded"
     profile_image_detail.short_description = 'Current Image Preview'
 
+    def signature_detail(self, obj):
+        if obj.signature:
+            return format_html(
+                '<div style="margin-top: 5px; background: #fff; padding: 6px; border: 1px solid #ccc; display: inline-block; border-radius: 6px;">'
+                '<a href="{0}" target="_blank">'
+                '<img src="{0}" style="max-width: 240px; max-height: 90px; object-fit: contain;" />'
+                '</a>'
+                '</div>',
+                obj.signature.url
+            )
+        return "No signature image uploaded"
+    signature_detail.short_description = 'Current Signature Preview'
+
     fieldsets = UserAdmin.fieldsets + (
         ('Custom Info', {
-            'fields': ('employee_no', 'full_name', 'phone', 'whatsapp_number', 'profile_image', 'profile_image_detail', 'role', 'accessible_stores', 'sub_departments', 'profile_updated_at', 'active')
+            'fields': (
+                'employee_no', 'full_name', 'phone', 'whatsapp_number',
+                'profile_image', 'profile_image_detail',
+                'signature', 'signature_detail', 'has_signature',
+                'signature_verified', 'signature_verified_by', 'signature_verified_at',
+                'preferred_collection_store', 'secondary_collection_store',
+                'role', 'accessible_stores', 'sub_departments', 'profile_updated_at', 'active'
+            )
         }),
     )
     add_fieldsets = UserAdmin.add_fieldsets + (
         ('Custom Info', {
-            'fields': ('employee_no', 'full_name', 'phone', 'whatsapp_number', 'profile_image', 'role', 'accessible_stores', 'sub_departments', 'profile_updated_at', 'active')
+            'fields': (
+                'employee_no', 'full_name', 'phone', 'whatsapp_number',
+                'profile_image', 'signature',
+                'preferred_collection_store', 'secondary_collection_store',
+                'role', 'accessible_stores', 'sub_departments', 'profile_updated_at', 'active'
+            )
         }),
     )
     filter_horizontal = ('groups', 'user_permissions',

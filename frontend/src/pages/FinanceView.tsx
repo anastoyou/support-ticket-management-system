@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   DollarSign, Plus, Search, RefreshCw, Filter, ShieldCheck,
-  CreditCard, Calendar, RotateCcw, Building2, Receipt, Layers, AlertCircle, CheckCircle2, X
+  CreditCard, Calendar, RotateCcw, Building2, Receipt, Layers, AlertCircle, CheckCircle2, X, Settings
 } from 'lucide-react';
 import type { RootState } from '../store';
 import { TicketDetailModal } from './ticket/TicketDetailModal';
@@ -13,13 +13,16 @@ import { ZoomableLightbox } from '@/components/ZoomableImage';
 
 import { API_URL, getUserId } from './finance/types';
 import type {
+  ActiveOtpStatus,
+  CashOfficerOption,
   ExpenseItem,
   WorkerClaimItem,
   LedgerItem,
   LedgerGroupItem,
   ApprovalInstanceItem,
   AuditEventItem,
-  PaymentItem
+  PaymentItem,
+  PaymentSettingsItem
 } from './finance/types';
 
 import { BundlesSubpage } from './finance/BundlesSubpage';
@@ -28,6 +31,8 @@ import { ApprovalsSubpage } from './finance/ApprovalsSubpage';
 import { PaymentsSubpage } from './finance/PaymentsSubpage';
 import { EditBundleModal } from './finance/EditBundleModal';
 import { PaymentModal } from './finance/PaymentModal';
+import { PaymentSettingsModal } from './finance/PaymentSettingsModal';
+import { TransferPaymentModal } from './finance/TransferPaymentModal';
 import { ExpensesSubpage } from './finance/ExpensesSubpage';
 import { renderFinanceStatusBadge } from './finance/expenseStatus';
 import Can from '../hooks/Can';
@@ -59,6 +64,7 @@ export const FinanceView: React.FC = () => {
   const navigate = useNavigate();
   const token = useSelector((state: RootState) => state.auth.token);
   const currentUser = useSelector((state: RootState) => state.auth.user);
+  const accessibleStores = useSelector((state: RootState) => state.auth.accessibleStores);
   const { hasPermission } = usePermission();
 
   // Data states
@@ -374,6 +380,26 @@ export const FinanceView: React.FC = () => {
   const [showCreateLedgerModal, setShowCreateLedgerModal] = useState(false);
   const [showApprovalModal, setShowApprovalModal] = useState<ApprovalInstanceItem | null>(null);
   const [showPaymentModal, setShowPaymentModal] = useState<PaymentItem | WorkerClaimItem | LedgerItem | null>(null);
+
+  const [paymentSettings, setPaymentSettings] = useState<PaymentSettingsItem | null>(null);
+  const [allStoresList, setAllStoresList] = useState<any[]>([]);
+  const [showPaymentSettingsModal, setShowPaymentSettingsModal] = useState(false);
+  const [transferModalBundle, setTransferModalBundle] = useState<WorkerClaimItem | null>(null);
+  const [cashOfficers, setCashOfficers] = useState<CashOfficerOption[]>([]);
+  const [loadingCashOfficers, setLoadingCashOfficers] = useState(false);
+  const [submittingTransfer, setSubmittingTransfer] = useState(false);
+
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_URL}/finance/payment-settings/`, {
+      headers: { Authorization: `Token ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((ps) => {
+        if (ps) setPaymentSettings(ps);
+      })
+      .catch(() => {});
+  }, [token]);
 
   // Syncing state for newly created bundle row loader
   const [isSyncingNewBundle, setIsSyncingNewBundle] = useState<boolean>(false);
@@ -2232,16 +2258,25 @@ export const FinanceView: React.FC = () => {
     }
   };
 
-  const handleProcessPayment = async (receiptFile?: File | null) => {
+  const handleProcessPayment = async (
+    receiptFile?: File | null,
+    otpCode?: string,
+    collectorId?: number | null
+  ) => {
     if (!showPaymentModal) return;
-    if (!receiptFile) {
+    const isClaim = 'claim_id' in showPaymentModal;
+    const requireOtp = isClaim && (paymentSettings ? paymentSettings.require_otp_for_single_payment : true);
+    if (!isClaim && !receiptFile) {
       setErrorMessage('Please upload the signed payment receipt image before confirming cash settlement.');
+      return;
+    }
+    if (isClaim && !receiptFile && requireOtp && !otpCode?.trim()) {
+      setErrorMessage('Please enter the live OTP from the technician Payment screen.');
       return;
     }
     setSubmitting(true);
     setErrorMessage(null);
 
-    const isClaim = 'claim_id' in showPaymentModal;
     const claimId = isClaim ? (showPaymentModal as WorkerClaimItem).claim_id : undefined;
     const ledgerId = !isClaim ? (showPaymentModal as LedgerItem).ledger_id : undefined;
 
@@ -2259,7 +2294,9 @@ export const FinanceView: React.FC = () => {
       formData.append('amount_paid', String(fullAmount));
       if (paymentRemarks.trim()) formData.append('remarks', paymentRemarks.trim());
       if (paymentRecipient.trim()) formData.append('recipient_name', paymentRecipient.trim());
-      formData.append('receipt_image', receiptFile);
+      if (otpCode?.trim()) formData.append('otp_code', otpCode.trim());
+      if (isClaim && collectorId != null) formData.append('collector_id', String(collectorId));
+      if (receiptFile) formData.append('receipt_image', receiptFile);
 
       const res = await fetch(`${API_URL}/finance/payments/process-payment/`, {
         method: 'POST',
@@ -2269,14 +2306,93 @@ export const FinanceView: React.FC = () => {
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || JSON.stringify(data));
       setSuccessMessage(`Cash Settlement recorded successfully.`);
-      setShowPaymentModal(null);
-      setPaymentRemarks('');
-      setPaymentRecipient('');
+      const settledReceiptUrl = data?.receipt_image || null;
+      setShowPaymentModal((prev) =>
+        prev
+          ? ({
+              ...prev,
+              status: 'Paid',
+              is_paid: true,
+              payment_receipt_image: settledReceiptUrl ?? (prev as any).payment_receipt_image,
+              receipt_image: settledReceiptUrl ?? (prev as any).receipt_image,
+              collected_by_detail:
+                data?.collected_by_detail ?? (prev as any).collected_by_detail ?? null,
+              active_otp_status: { has_active_otp: false },
+            } as any)
+          : null
+      );
       await fetchData(true, true);
     } catch (err: any) {
       setErrorMessage(err.message);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openPaymentSettings = async () => {
+    setShowPaymentSettingsModal(true);
+    if (token && allStoresList.length === 0) {
+      try {
+        const res = await fetch(`${API_URL}/stores/store/?all=true`, {
+          headers: { Authorization: `Token ${token}` },
+        });
+        if (res.ok) {
+          const sData = await res.json();
+          setAllStoresList(Array.isArray(sData) ? sData : (sData?.results || []));
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+  };
+
+  const openTransferPaymentModal = async (bundle: WorkerClaimItem) => {
+    setTransferModalBundle(bundle);
+    if (!token) return;
+    setLoadingCashOfficers(true);
+    try {
+      const res = await fetch(`${API_URL}/finance/claim/cash-officers/`, {
+        headers: { Authorization: `Token ${token}` },
+      });
+      if (res.ok) {
+        const list = await res.json();
+        setCashOfficers(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // Keep prior cached list
+    } finally {
+      setLoadingCashOfficers(false);
+    }
+  };
+
+  const handleConfirmTransfer = async (payload: {
+    to_cash_officer_id: number;
+    to_cash_office_id: string;
+    reason: string;
+  }) => {
+    if (!transferModalBundle || !token) return;
+    setSubmittingTransfer(true);
+    try {
+      const res = await fetch(
+        `${API_URL}/finance/claim/${transferModalBundle.claim_id}/transfer-payment/`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Token ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || 'Failed to transfer bundle payment.');
+      }
+      setSuccessMessage(data?.message || `Bundle #${transferModalBundle.claim_id} transferred.`);
+      setTransferModalBundle(null);
+      await fetchData(true, true);
+    } finally {
+      setSubmittingTransfer(false);
     }
   };
 
@@ -2592,24 +2708,38 @@ export const FinanceView: React.FC = () => {
       )}
 
       {/* Navigation Subpage Tabs */}
-      <div className="flex items-center gap-1  border-outline-variant overflow-x-auto pb-0.5">
-        {navTabs.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = subpage === tab.key;
-          return (
-            <button
-              key={tab.key}
-              onClick={() => navigate(`/finance/${tab.key}`)}
-              className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${isActive
-                ? 'border-primary text-primary font-semibold'
-                : 'border-transparent text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low'
-                }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
+      <div className="flex items-center justify-between gap-2 border-outline-variant overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1 overflow-x-auto">
+          {navTabs.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = subpage === tab.key;
+            return (
+              <button
+                key={tab.key}
+                onClick={() => navigate(`/finance/${tab.key}`)}
+                className={`flex items-center gap-2 px-4 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap cursor-pointer ${isActive
+                  ? 'border-primary text-primary font-semibold'
+                  : 'border-transparent text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low'
+                  }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <Can permission="finance.manage_payment_settings">
+          <button
+            type="button"
+            onClick={openPaymentSettings}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-outline-variant bg-surface-container hover:bg-surface-container-high text-xs font-semibold text-on-surface transition-colors cursor-pointer shrink-0"
+            title="Configure OTP Expiry, Default Collection Store & Receipt Settings"
+          >
+            <Settings className="w-3.5 h-3.5 text-primary" />
+            <span className="hidden sm:inline">Payment Settings</span>
+          </button>
+        </Can>
       </div>
 
       {/* SEARCH AND DATEWISE FILTER TOOLBAR */}
@@ -2925,6 +3055,8 @@ export const FinanceView: React.FC = () => {
           token={token || ''}
           API_URL={API_URL}
           setShowPaymentModal={setShowPaymentModal}
+          paymentSettings={paymentSettings}
+          openTransferPaymentModal={openTransferPaymentModal}
           approvalsProps={approvalsProps}
           setSelectedTicketForModal={setSelectedTicketForModal}
           onRefresh={() => fetchData(true, true)}
@@ -3015,6 +3147,47 @@ export const FinanceView: React.FC = () => {
         handleRevertPayment={handleRevertSettledPayment}
         submitting={submitting}
         errorMessage={errorMessage}
+        token={token}
+        paymentSettings={paymentSettings}
+        onOtpCreated={(claimId: number, otpStatus: ActiveOtpStatus, updatedBundle?: WorkerClaimItem | null) => {
+          if (updatedBundle) {
+            setShowPaymentModal(updatedBundle);
+          } else {
+            setShowPaymentModal((prev) =>
+              prev && 'claim_id' in prev && prev.claim_id === claimId
+                ? { ...prev, active_otp_status: otpStatus }
+                : prev
+            );
+          }
+          fetchData(true, true);
+        }}
+      />
+
+      {/* POPUP MODAL: PAYMENT SETTINGS (ADMIN CONFIGURABLE) */}
+      <PaymentSettingsModal
+        isOpen={showPaymentSettingsModal}
+        onClose={() => setShowPaymentSettingsModal(false)}
+        settings={paymentSettings}
+        stores={allStoresList}
+        token={token}
+        onSaved={(updated) => {
+          setPaymentSettings(updated);
+          setSuccessMessage('Cash Office & OTP settings saved.');
+          fetchData(true, true);
+        }}
+      />
+
+      {/* POPUP MODAL: TRANSFER SINGLE BUNDLE PAYMENT TO ANOTHER CASH OFFICER */}
+      <TransferPaymentModal
+        isOpen={Boolean(transferModalBundle)}
+        bundle={transferModalBundle}
+        cashOfficers={cashOfficers}
+        currentUser={currentUser}
+        accessibleStores={accessibleStores}
+        loadingOfficers={loadingCashOfficers}
+        submitting={submittingTransfer}
+        onClose={() => setTransferModalBundle(null)}
+        onSubmit={handleConfirmTransfer}
       />
 
       {/* POPUP MODAL: TICKET DETAIL MODAL */}

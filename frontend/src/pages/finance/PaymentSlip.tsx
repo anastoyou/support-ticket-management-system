@@ -1055,3 +1055,324 @@ export async function downloadMultipleUploadedReceiptImages(
     }
   }
 }
+
+async function loadImageAsPngDataUrl(
+  resolvedUrl: string
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const res = await fetch(resolvedUrl);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode signed slip image.'));
+      el.src = objectUrl;
+    });
+    const width = img.naturalWidth || img.width || 1200;
+    const height = img.naturalHeight || img.height || 840;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Could not initialize canvas context.');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    return {
+      dataUrl: canvas.toDataURL('image/png'),
+      width,
+      height,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function downloadSignedReceiptPdf(
+  source: string,
+  fileTag: string
+): Promise<void> {
+  const resolvedUrl = getMediaUrl(String(source));
+  if (!resolvedUrl) {
+    throw new Error('Signed receipt URL is not available.');
+  }
+  try {
+    const rendered = await loadImageAsPngDataUrl(resolvedUrl);
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+    const pageW = 210;
+    const halfH = 148.5;
+    const marginX = 6;
+    const marginY = 6;
+    const maxW = pageW - marginX * 2;
+    const maxH = halfH - marginY * 2;
+    const scale = Math.min(maxW / rendered.width, maxH / rendered.height);
+    const drawW = rendered.width * scale;
+    const drawH = rendered.height * scale;
+    const drawX = (pageW - drawW) / 2;
+    const drawY = marginY;
+    pdf.addImage(rendered.dataUrl, 'PNG', drawX, drawY, drawW, drawH);
+    pdf.save(`Signed_Receipt_${fileTag}.pdf`);
+  } catch {
+    await downloadUploadedReceiptImage(source, fileTag);
+  }
+}
+
+function escapeHtmlAttr(val: string): string {
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+export async function printSignedReceipt(
+  source: string,
+  fileTag: string
+): Promise<void> {
+  const resolvedUrl = getMediaUrl(String(source));
+  if (!resolvedUrl) {
+    throw new Error('Signed receipt URL is not available.');
+  }
+  let imgSrc = resolvedUrl;
+  try {
+    const rendered = await loadImageAsPngDataUrl(resolvedUrl);
+    imgSrc = rendered.dataUrl;
+  } catch {
+    // Fall back to direct URL if canvas conversion fails
+  }
+  const safeTitle = escapeHtmlAttr(`Signed Receipt - ${fileTag}`);
+  const safeSrc = escapeHtmlAttr(imgSrc);
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${safeTitle}</title>
+    <style>
+      @page {
+        size: A4 portrait;
+        margin: 0;
+      }
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .a4-page {
+        width: 210mm;
+        height: 296mm;
+        display: flex;
+        flex-direction: column;
+        justify-content: flex-start;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        background: #ffffff;
+      }
+      .top-half-slot {
+        width: 210mm;
+        height: 148mm;
+        padding: 6mm;
+        display: flex;
+        align-items: flex-start;
+        justify-content: center;
+        overflow: hidden;
+        background: #ffffff;
+      }
+      .top-half-slot img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="a4-page">
+      <div class="top-half-slot">
+        <img src="${safeSrc}" alt="Signed Receipt" />
+      </div>
+    </div>
+  </body>
+</html>`;
+  await printSlipsHtml(html);
+}
+
+export async function printAllSignedSlips(
+  entries: Array<{ source: string; fileTag: string }>,
+  groupTitle = 'Ledger Signed Slips'
+): Promise<void> {
+  if (!entries || entries.length === 0) return;
+
+  const imgSources: string[] = [];
+  for (const entry of entries) {
+    const resolvedUrl = getMediaUrl(String(entry.source));
+    if (!resolvedUrl) continue;
+    try {
+      const rendered = await loadImageAsPngDataUrl(resolvedUrl);
+      imgSources.push(rendered.dataUrl);
+    } catch {
+      imgSources.push(resolvedUrl);
+    }
+  }
+  if (imgSources.length === 0) return;
+
+  const pages: string[] = [];
+  for (let i = 0; i < imgSources.length; i += 2) {
+    const pair = imgSources.slice(i, i + 2);
+    const slotsHtml = pair
+      .map((src, idx) => {
+        const slotClass =
+          idx === 0 ? 'half-a4-slot half-a4-slot-top' : 'half-a4-slot';
+        return `<div class="${slotClass}"><img src="${escapeHtmlAttr(src)}" alt="Signed Slip" /></div>`;
+      })
+      .join('');
+    pages.push(`<div class="a4-pair-page">${slotsHtml}</div>`);
+  }
+
+  const safeTitle = escapeHtmlAttr(`Signed Payment Slips - ${groupTitle}`);
+  const html = `<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${safeTitle}</title>
+    <style>
+      @page {
+        size: A4 portrait;
+        margin: 0;
+      }
+      *, *::before, *::after {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .a4-pair-page {
+        width: 210mm;
+        height: 296mm;
+        display: flex;
+        flex-direction: column;
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+        page-break-after: always;
+        break-after: page;
+        background: #ffffff;
+      }
+      .a4-pair-page:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+      .half-a4-slot {
+        width: 210mm;
+        height: 148mm;
+        padding: 5mm 6mm;
+        overflow: hidden;
+        background: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .half-a4-slot-top {
+        border-bottom: 0.5pt dashed #cbd5e1;
+      }
+      .half-a4-slot img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    ${pages.join('')}
+  </body>
+</html>`;
+  await printSlipsHtml(html);
+}
+
+export async function downloadAllSignedSlipsPdf(
+  entries: Array<{ source: string; fileTag: string }>,
+  groupTitle = 'Ledger_Signed_Slips'
+): Promise<void> {
+  if (!entries || entries.length === 0) return;
+
+  const loaded: Array<{ dataUrl: string; width: number; height: number }> = [];
+  const fallbackEntries: Array<{ source: string; fileTag: string }> = [];
+
+  for (const entry of entries) {
+    const resolvedUrl = getMediaUrl(String(entry.source));
+    if (!resolvedUrl) continue;
+    try {
+      const rendered = await loadImageAsPngDataUrl(resolvedUrl);
+      loaded.push(rendered);
+    } catch {
+      fallbackEntries.push(entry);
+    }
+  }
+
+  if (loaded.length > 0) {
+    const pdf = new jsPDF({
+      orientation: 'portrait',
+      unit: 'mm',
+      format: 'a4',
+    });
+
+    const pageW = 210;
+    const halfH = 148.5;
+    const marginX = 6;
+    const marginY = 5;
+    const maxW = pageW - marginX * 2;
+    const maxH = halfH - marginY * 2;
+
+    for (let i = 0; i < loaded.length; i += 2) {
+      if (i > 0) pdf.addPage();
+      const pair = loaded.slice(i, i + 2);
+      pair.forEach((item, slotIdx) => {
+        const slotTop = slotIdx * halfH;
+        const scale = Math.min(maxW / item.width, maxH / item.height);
+        const drawW = item.width * scale;
+        const drawH = item.height * scale;
+        const drawX = (pageW - drawW) / 2;
+        const drawY = slotTop + (halfH - drawH) / 2;
+        pdf.addImage(item.dataUrl, 'PNG', drawX, drawY, drawW, drawH);
+      });
+
+      if (pair.length === 2) {
+        pdf.setDrawColor(203, 213, 225);
+        pdf.setLineWidth(0.25);
+        (pdf as any).setLineDashPattern?.([2, 2], 0);
+        pdf.line(marginX, halfH, pageW - marginX, halfH);
+        (pdf as any).setLineDashPattern?.([], 0);
+      }
+    }
+
+    const safeTitle =
+      String(groupTitle || 'Ledger')
+        .replace(/[^a-zA-Z0-9_-]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'Ledger';
+    pdf.save(`Signed_Slips_${safeTitle}.pdf`);
+  }
+
+  if (fallbackEntries.length > 0) {
+    await downloadMultipleUploadedReceiptImages(fallbackEntries);
+  }
+}

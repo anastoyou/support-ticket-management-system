@@ -26,6 +26,7 @@ import { MaintenanceView } from './pages/MaintenanceView';
 import { WorkforceView } from './pages/WorkforceView';
 import { ReportsView } from './pages/ReportsView';
 import { FinanceView } from './pages/FinanceView';
+import { WorkerPaymentView } from './pages/finance/WorkerPaymentView';
 import { ComplaintsView } from './pages/ComplaintsView';
 import Test from './Test';
 import PageTitle from './PageTitle';
@@ -37,6 +38,7 @@ import { WebSocketListener } from './components/WebSocketListener';
 import { PushNotificationPrompt } from './components/PushNotificationPrompt';
 import { ProfileCompletionModal } from './components/ProfileCompletionModal';
 import { StoreCompletionModal } from './components/StoreCompletionModal';
+import { SignatureCompletionModal } from './components/SignatureCompletionModal';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
 
@@ -129,6 +131,7 @@ const App: React.FC = () => {
         <PushNotificationPrompt />
         <ProfileCompletionModal />
         <StoreCompletionModal />
+        <SignatureCompletionModal />
         <ThemeToggleOverlay isDark={isDark} setIsDark={setIsDark} />
         <Routes>
           <Route path="/login" element={<LoginView />} />
@@ -213,6 +216,14 @@ const App: React.FC = () => {
             <ProtectedRoute>
               <DashboardLayout>
                 <FinanceView />
+              </DashboardLayout>
+            </ProtectedRoute>
+          } />
+
+          <Route path="/worker/payment" element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <WorkerPaymentView />
               </DashboardLayout>
             </ProtectedRoute>
           } />

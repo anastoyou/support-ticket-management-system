@@ -9,6 +9,7 @@ interface LiveCameraModalProps {
     onCapture: (file: File) => void;
     initialMode?: 'photo' | 'video';
     photoOnly?: boolean;
+    scannerGuide?: 'none' | 'signature';
     onNativeFallback?: () => void;
 }
 
@@ -18,6 +19,7 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
     onCapture,
     initialMode = 'photo',
     photoOnly = false,
+    scannerGuide = 'none',
     onNativeFallback,
 }) => {
     const [mode, setMode] = useState<'photo' | 'video'>(initialMode);
@@ -34,6 +36,8 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
     const [photoRotation, setPhotoRotation] = useState<number>(0);
 
     const videoRef = useRef<HTMLVideoElement>(null);
+    const viewfinderRef = useRef<HTMLDivElement>(null);
+    const scannerBoxRef = useRef<HTMLDivElement>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const mediaRecorderRef = useRef<MediaRecorder | null>(null);
     const recordedChunksRef = useRef<Blob[]>([]);
@@ -105,8 +109,8 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
             const constraints: MediaStreamConstraints = {
                 video: {
                     facingMode: { ideal: facingMode },
-                    width: { ideal: 1280 },
-                    height: { ideal: 720 }
+                    width: { ideal: scannerGuide === 'signature' ? 1920 : 1280 },
+                    height: { ideal: scannerGuide === 'signature' ? 1080 : 720 }
                 },
                 audio: needAudio
             };
@@ -141,40 +145,85 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
         setFacingMode(prev => (prev === 'environment' ? 'user' : 'environment'));
     };
 
-    // Take Photo Snapshot
+    // Take Photo Snapshot (cropped strictly to the red scanner rectangle when scannerGuide === 'signature')
     const takePhoto = () => {
         if (!videoRef.current) return;
 
         const video = videoRef.current;
         const srcW = video.videoWidth || 1280;
         const srcH = video.videoHeight || 720;
+
+        let cropX = 0;
+        let cropY = 0;
+        let cropW = srcW;
+        let cropH = srcH;
+
+        if (
+            scannerGuide === 'signature' &&
+            viewfinderRef.current &&
+            scannerBoxRef.current &&
+            srcW > 0 &&
+            srcH > 0
+        ) {
+            const containerRect = viewfinderRef.current.getBoundingClientRect();
+            const boxRect = scannerBoxRef.current.getBoundingClientRect();
+            const vw = containerRect.width;
+            const vh = containerRect.height;
+            if (vw > 0 && vh > 0 && boxRect.width > 0 && boxRect.height > 0) {
+                const coverScale = Math.max(vw / srcW, vh / srcH);
+                const renderedW = srcW * coverScale;
+                const renderedH = srcH * coverScale;
+                const offsetX = (vw - renderedW) / 2;
+                const offsetY = (vh - renderedH) / 2;
+
+                const relX = boxRect.left - containerRect.left;
+                const relY = boxRect.top - containerRect.top;
+
+                let rawSx = (relX - offsetX) / coverScale;
+                const rawSy = (relY - offsetY) / coverScale;
+                const rawSw = boxRect.width / coverScale;
+                const rawSh = boxRect.height / coverScale;
+
+                if (facingMode === 'user') {
+                    rawSx = srcW - (rawSx + rawSw);
+                }
+
+                cropX = Math.max(0, Math.min(srcW - 1, Math.round(rawSx)));
+                cropY = Math.max(0, Math.min(srcH - 1, Math.round(rawSy)));
+                cropW = Math.max(10, Math.min(srcW - cropX, Math.round(rawSw)));
+                cropH = Math.max(10, Math.min(srcH - cropY, Math.round(rawSh)));
+            }
+        }
+
         const MAX_DIM = 1600;
-        const scale = Math.min(1, MAX_DIM / Math.max(srcW, srcH));
+        const scale = Math.min(1, MAX_DIM / Math.max(cropW, cropH));
 
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(srcW * scale));
-        canvas.height = Math.max(1, Math.round(srcH * scale));
+        canvas.width = Math.max(1, Math.round(cropW * scale));
+        canvas.height = Math.max(1, Math.round(cropH * scale));
 
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        // Mirror if front camera
+        // Mirror horizontally if front camera so preview & cropped signature are naturally oriented
         if (facingMode === 'user') {
             ctx.translate(canvas.width, 0);
             ctx.scale(-1, 1);
         }
 
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
 
+        const mimeType = scannerGuide === 'signature' ? 'image/png' : 'image/jpeg';
+        const ext = scannerGuide === 'signature' ? 'png' : 'jpg';
         canvas.toBlob((blob) => {
             if (!blob) return;
             const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-            const file = new File([blob], `photo_${timestamp}.jpg`, { type: 'image/jpeg' });
+            const file = new File([blob], `photo_${timestamp}.${ext}`, { type: mimeType });
             const url = URL.createObjectURL(blob);
             setPhotoRotation(0);
             setCapturedPreview({ url, file, type: 'photo' });
             stopStream();
-        }, 'image/jpeg', 0.9);
+        }, mimeType, 0.94);
     };
 
     // Start Recording Live Video
@@ -265,7 +314,7 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
 
     return (
         <AnimatePresence>
-            <div className="fixed inset-0 z-60 flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-xs">
+            <div className="fixed inset-0 z-[80] flex items-center justify-center p-2 sm:p-4 bg-black/85 backdrop-blur-xs">
                 <motion.div
                     initial={{ opacity: 0, scale: 0.95 }}
                     animate={{ opacity: 1, scale: 1 }}
@@ -281,7 +330,11 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
                                 <Video className="w-4 h-4 text-red-400" />
                             )}
                             <span className="text-sm font-semibold text-white">
-                                {capturedPreview ? 'Review Captured Media' : mode === 'photo' ? 'Take Live Photo' : 'Record Live Video'}
+                                {capturedPreview
+                                    ? (scannerGuide === 'signature' ? 'Review Scanned Signature' : 'Review Captured Media')
+                                    : mode === 'photo'
+                                        ? (scannerGuide === 'signature' ? 'Scan Signature Inside Red Box' : 'Take Live Photo')
+                                        : 'Record Live Video'}
                             </span>
                         </div>
                         <button
@@ -294,7 +347,10 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
                     </div>
 
                     {/* Viewfinder Container */}
-                    <div className="relative bg-black flex-1 min-h-[48dvh] sm:min-h-[320px] max-h-[62dvh] sm:max-h-[480px] flex items-center justify-center overflow-hidden">
+                    <div
+                        ref={viewfinderRef}
+                        className="relative bg-black flex-1 min-h-[48dvh] sm:min-h-[320px] max-h-[62dvh] sm:max-h-[480px] flex items-center justify-center overflow-hidden"
+                    >
                         {isStreamLoading && !capturedPreview && (
                             <div className="flex flex-col items-center gap-2 text-gray-400">
                                 <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -332,6 +388,26 @@ export const LiveCameraModal: React.FC<LiveCameraModalProps> = ({
                                 muted
                                 className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''}`}
                             />
+                        )}
+
+                        {/* Red Scanner Frame Guide for Signature Capture */}
+                        {scannerGuide === 'signature' && !capturedPreview && !streamError && !isStreamLoading && (
+                            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-4">
+                                <div className="mb-2.5 px-2.5 py-0.5 rounded bg-red-600/90 text-white text-[11px] font-semibold shadow-sm tracking-wide">
+                                    Align signature inside the red box
+                                </div>
+                                <div
+                                    ref={scannerBoxRef}
+                                    style={{ boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.58)' }}
+                                    className="relative w-[88%] max-w-[400px] aspect-[2.6/1] border-2 border-red-500 rounded-sm bg-transparent"
+                                >
+                                    <span className="absolute -top-0.5 -left-0.5 w-4 h-4 border-t-4 border-l-4 border-red-400 rounded-tl-xs" />
+                                    <span className="absolute -top-0.5 -right-0.5 w-4 h-4 border-t-4 border-r-4 border-red-400 rounded-tr-xs" />
+                                    <span className="absolute -bottom-0.5 -left-0.5 w-4 h-4 border-b-4 border-l-4 border-red-400 rounded-bl-xs" />
+                                    <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 border-b-4 border-r-4 border-red-400 rounded-br-xs" />
+                                    <div className="absolute inset-x-4 bottom-4 border-b border-dashed border-red-400/60" />
+                                </div>
+                            </div>
                         )}
 
                         {/* Captured Media Preview */}

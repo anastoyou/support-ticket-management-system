@@ -7,10 +7,12 @@ from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
 from decimal import Decimal
 
+from rest_framework.views import APIView
 from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
-    ApprovalInstance, AuditEvent, Payment
+    ApprovalInstance, AuditEvent, Payment,
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP
 )
 from .serializers import (
     ExpenseTypeSerializer, EmployeeRateSerializer, ExpenseSerializer,
@@ -19,11 +21,16 @@ from .serializers import (
     LedgerBatchSerializer, LedgerBatchWriteSerializer,
     LedgerGroupSerializer, LedgerSerializer, LedgerWriteSerializer,
     ApprovalWorkflowSerializer, ApprovalStepSerializer, ApprovalInstanceSerializer,
-    AuditEventSerializer, PaymentSerializer
+    AuditEventSerializer, PaymentSerializer,
+    PaymentSettingsSerializer, BundleTransferLogSerializer,
+    serialize_store_summary, serialize_user_summary
 )
 from .services import (
     BundleService, LedgerService, ApprovalService, PaymentService,
-    create_audit_event
+    create_audit_event, resolve_worker_collection_store,
+    assign_default_cash_office_on_approval, _is_finance_admin,
+    _is_cash_officer_capable, classify_cash_officer_scope,
+    get_cash_officer_allocated_claim_q, get_cash_officer_allocated_claims_qs
 )
 
 
@@ -1945,6 +1952,11 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             return WorkerClaimWriteSerializer
         return WorkerClaimSerializer
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['pay_settings'] = PaymentSettings.get_settings()
+        return context
+
     def get_queryset(self):
         queryset = super().get_queryset()
         user = self.request.user
@@ -1971,6 +1983,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             user.has_perm('finance.submit_bundle')
         )
 
+        is_cash_officer_user = _is_cash_officer_capable(user)
+
         from apps.finance.models import ApprovalStep
         is_workflow_approver = ApprovalStep.objects.filter(
             workflow__entity_type='Bundle', workflow__is_active=True
@@ -1979,7 +1993,11 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                                       if getattr(user, 'role', None) else Q())
         ).exists()
 
-        if not user.is_superuser and not getattr(user, 'is_staff', False) and not is_management_or_admin and not has_claim_perms and not is_workflow_approver:
+        is_non_cash_oversight = (
+            user.is_superuser or getattr(user, 'is_staff', False) or is_management_or_admin
+        )
+
+        if not is_non_cash_oversight and not has_claim_perms and not is_workflow_approver and not is_cash_officer_user:
             q_filter = Q(worker=user) | Q(submitted_by=user)
             q_filter |= Q(approval_instances__step__assigned_users=user)
             if hasattr(user, 'role') and user.role:
@@ -2000,6 +2018,29 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 pass
 
             queryset = queryset.filter(q_filter).distinct()
+        elif not is_non_cash_oversight and is_cash_officer_user and (
+            role_name in ('cash office', 'cash officer', 'cashier') or (not has_claim_perms and not is_workflow_approver)
+        ):
+            pay_settings = PaymentSettings.get_settings()
+            is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
+                user, pay_settings=pay_settings
+            )
+            if is_scoped_co and not is_main_co:
+                # Non-main Cash Officers see only Approved/Paid bundles allocated to their Cash Office / Officer
+                queryset = queryset.filter(
+                    status__in=['Approved', 'Paid']
+                ).filter(
+                    get_cash_officer_allocated_claim_q(user, user_store_ids)
+                ).distinct()
+            elif (
+                is_scoped_co
+                and is_main_co
+                and pay_settings.cash_officer_visibility_mode == 'ONLY_ASSIGNED'
+                and not getattr(pay_settings, 'allow_main_cash_office_override', True)
+            ):
+                q_co = get_cash_officer_allocated_claim_q(user, user_store_ids)
+                q_co |= Q(assigned_cash_officer__isnull=True, last_transferred_at__isnull=True)
+                queryset = queryset.filter(q_co).distinct()
 
         # Parse search query and identify potential bundle ID search
         search = self.request.query_params.get(
@@ -2127,10 +2168,18 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         return queryset.select_related(
             'worker',
             'worker__role',
+            'worker__preferred_collection_store',
+            'worker__secondary_collection_store',
             'submitted_by',
             'submitted_by__role',
             'approved_by',
             'approved_by__role',
+            'assigned_cash_office',
+            'assigned_cash_office__area',
+            'assigned_cash_officer',
+            'assigned_cash_officer__role',
+            'last_transferred_by',
+            'last_transferred_by__role',
             'ticket',
             'ticket__store',
             'ticket__nature__sub_department__department',
@@ -2142,6 +2191,17 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             'approved_by__sub_departments',
             'ledgers__ledger_group',
             'payments',
+            'payments__cash_office',
+            'payments__paid_by',
+            'payments__collected_by',
+            'transfer_logs__from_cash_office',
+            'transfer_logs__from_cash_officer',
+            'transfer_logs__to_cash_office',
+            'transfer_logs__to_cash_officer',
+            'transfer_logs__transferred_by',
+            'payment_otps__cash_office',
+            'payment_otps__cash_officer',
+            'payment_otps__collector',
             Prefetch(
                 'expenses',
                 queryset=Expense.objects.select_related(
@@ -2468,6 +2528,7 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         if action_name == 'APPROVED':
             bundle.status = 'Approved'
             bundle.save(update_fields=['status'])
+            assign_default_cash_office_on_approval(bundle)
             create_audit_event('WorkerClaim', bundle.pk, 'MANUALLY_APPROVED', actor=user, payload={
                                'comments': comments}, ip_address=request.META.get('REMOTE_ADDR'))
         elif action_name == 'REWORK':
@@ -2508,6 +2569,508 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
+    @action(detail=True, methods=['post'], url_path='transfer-payment')
+    def transfer_payment(self, request, pk=None):
+        user = request.user
+        pay_settings = PaymentSettings.get_settings()
+        is_admin = _is_finance_admin(user)
+        is_scoped_co, is_main_co, _ = classify_cash_officer_scope(
+            user, pay_settings=pay_settings
+        )
+        if not is_admin and not (is_scoped_co and is_main_co):
+            return Response(
+                {'detail': 'Permission denied. Only Main Cash Office Cash Officers can transfer bundle payments.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        to_cash_officer_id = request.data.get('to_cash_officer_id') or request.data.get('to_cash_officer')
+        to_cash_office_id = (
+            request.data.get('to_cash_office_id')
+            or request.data.get('to_cash_office')
+            or request.data.get('to_store_id')
+        )
+        reason = request.data.get('reason') or request.data.get('remarks')
+
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            bundle, transfer_log = PaymentService.transfer_bundle_payment(
+                actor=user,
+                bundle_id=pk,
+                to_cash_officer_id=to_cash_officer_id,
+                to_cash_office_id=to_cash_office_id,
+                reason=reason,
+                ip_address=request.META.get('REMOTE_ADDR'),
+            )
+            fresh_bundle = self.get_queryset().filter(pk=bundle.pk).first() or bundle
+            pay_settings = PaymentSettings.get_settings()
+            return Response(
+                {
+                    'status': 'success',
+                    'message': f"Bundle #{bundle.claim_id} transferred successfully.",
+                    'bundle': WorkerClaimSerializer(
+                        fresh_bundle,
+                        context={'request': request, 'pay_settings': pay_settings},
+                    ).data,
+                    'transfer': BundleTransferLogSerializer(transfer_log).data,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+    @action(detail=True, methods=['get'], url_path='eligible-collectors')
+    def eligible_collectors(self, request, pk=None):
+        user = request.user
+        if not _is_cash_officer_capable(user) and not _is_finance_admin(user):
+            return Response(
+                {'detail': 'Permission denied. Only Cash Officers or Administrators can view eligible collectors.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        bundle = (
+            WorkerClaim.objects.select_related('worker', 'ticket')
+            .prefetch_related('worker__sub_departments__department', 'expenses__ticket__nature__sub_department__department')
+            .filter(pk=pk)
+            .first()
+        )
+        if not bundle:
+            return Response({'detail': f'Bundle #{pk} does not exist.'}, status=status.HTTP_404_NOT_FOUND)
+
+        from .services import get_eligible_bundle_collectors
+        collectors = get_eligible_bundle_collectors(bundle, actor=user)
+        results = []
+        for col in collectors:
+            sig_url = None
+            if getattr(col, 'signature', None):
+                try:
+                    sig_url = col.signature.url
+                except Exception:
+                    sig_url = None
+            has_sig = bool(getattr(col, 'has_signature', False) and sig_url)
+            sig_verified = bool(has_sig and getattr(col, 'signature_verified', False))
+            dept_names = sorted({
+                sd.department.department_name
+                for sd in col.sub_departments.all()
+                if getattr(sd, 'department', None) and getattr(sd.department, 'department_name', None)
+            })
+            results.append({
+                'user_id': col.pk,
+                'id': col.pk,
+                'username': col.username,
+                'full_name': col.full_name or col.username,
+                'employee_no': col.employee_no or '',
+                'role': col.role.role_name if col.role else '',
+                'department_names': dept_names,
+                'has_signature': has_sig,
+                'signature_verified': sig_verified,
+                'signature_status': (
+                    'verified' if sig_verified else ('pending_verification' if has_sig else 'missing')
+                ),
+            })
+        return Response(results, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=['post'], url_path='create-otp')
+    def create_otp(self, request, pk=None):
+        user = request.user
+        if not _is_cash_officer_capable(user):
+            return Response(
+                {'detail': 'Permission denied. Only Cash Officers can generate payment OTPs.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        collector_id = request.data.get('collector_id')
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            otp_record = PaymentService.create_bundle_payment_otp(
+                actor=user,
+                bundle_id=pk,
+                collector_id=collector_id,
+                ip_address=request.META.get('REMOTE_ADDR'),
+            )
+            pay_settings = PaymentSettings.get_settings()
+            fresh_bundle = self.get_queryset().filter(pk=pk).first()
+            now = timezone.now()
+            collector_user = otp_record.collector or (fresh_bundle.worker if fresh_bundle else None)
+            is_alternate = bool(
+                collector_user
+                and fresh_bundle
+                and fresh_bundle.worker_id
+                and collector_user.pk != fresh_bundle.worker_id
+            )
+            return Response(
+                {
+                    'status': 'success',
+                    'message': (
+                        f"OTP generated and sent to "
+                        f"{(collector_user.full_name or collector_user.username) if is_alternate and collector_user else 'worker'}'s Payment screen "
+                        f"(valid for {pay_settings.otp_expiry_minutes} minute{'s' if pay_settings.otp_expiry_minutes != 1 else ''})."
+                    ),
+                    'otp_status': {
+                        'has_active_otp': True,
+                        'otp_id': otp_record.otp_id,
+                        'expires_at': otp_record.expires_at.isoformat(),
+                        'remaining_seconds': max(0, int((otp_record.expires_at - now).total_seconds())),
+                        'cash_office': serialize_store_summary(otp_record.cash_office),
+                        'cash_officer_id': otp_record.cash_officer_id,
+                        'cash_officer_name': (
+                            (otp_record.cash_officer.full_name or otp_record.cash_officer.username)
+                            if otp_record.cash_officer else None
+                        ),
+                        'collector_id': collector_user.pk if collector_user else None,
+                        'collector_name': (
+                            (collector_user.full_name or collector_user.username)
+                            if collector_user else None
+                        ),
+                        'is_alternate_collector': is_alternate,
+                    },
+                    'bundle': WorkerClaimSerializer(
+                        fresh_bundle,
+                        context={'request': request, 'pay_settings': pay_settings},
+                    ).data if fresh_bundle else None,
+                },
+                status=status.HTTP_201_CREATED,
+            )
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+    @action(detail=False, methods=['get'], url_path='cash-officers')
+    def cash_officers(self, request):
+        from apps.accounts.models import CustomUser
+        officers_qs = (
+            CustomUser.objects.filter(is_active=True)
+            .filter(
+                Q(user_permissions__codename='single_payment_process', user_permissions__content_type__app_label='finance')
+                | Q(groups__permissions__codename='single_payment_process', groups__permissions__content_type__app_label='finance')
+                | Q(role__role_name__iexact='Cash Officer')
+                | Q(role__role_name__iexact='Cash Office')
+                | Q(role__role_name__iexact='Cashier')
+            )
+            .select_related('role')
+            .prefetch_related('accessible_stores', 'accessible_stores__area')
+            .distinct()
+            .order_by('full_name', 'username')
+        )
+        results = []
+        for off in officers_qs:
+            stores = [serialize_store_summary(s) for s in off.accessible_stores.all().order_by('store_id')]
+            results.append({
+                'user_id': off.pk,
+                'id': off.pk,
+                'username': off.username,
+                'full_name': off.full_name or off.username,
+                'employee_no': off.employee_no or '',
+                'role': off.role.role_name if off.role else '',
+                'has_signature': bool(off.has_signature and off.signature),
+                'signature_verified': bool(off.has_signature and off.signature and off.signature_verified),
+                'signature_status': off.get_signature_status(),
+                'accessible_stores': stores,
+            })
+        return Response(results, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['get'], url_path='worker-payments')
+    def worker_payments(self, request):
+        user = request.user
+        if not user or user.is_anonymous:
+            return Response({'detail': 'Unauthorized'}, status=status.HTTP_401_UNAUTHORIZED)
+
+        now = timezone.now()
+        pay_settings = PaymentSettings.get_settings()
+        pref_store = getattr(user, 'preferred_collection_store', None) or pay_settings.default_collection_store
+        sec_store = getattr(user, 'secondary_collection_store', None)
+        eff_store = resolve_worker_collection_store(user, pay_settings=pay_settings)
+
+        collectable_offices = []
+        seen_store_ids = set()
+        for st in (eff_store, pref_store, sec_store):
+            if st and st.store_id not in seen_store_ids:
+                seen_store_ids.add(st.store_id)
+                collectable_offices.append(serialize_store_summary(st))
+
+        worker_claims = list(
+            WorkerClaim.objects.filter(
+                Q(worker=user, status__in=['Approved', 'Paid'])
+                | Q(
+                    status='Approved',
+                    payment_otps__collector=user,
+                    payment_otps__is_used=False,
+                    payment_otps__is_cancelled=False,
+                    payment_otps__expires_at__gt=now,
+                )
+                | Q(status='Paid', payments__collected_by=user)
+            )
+            .select_related(
+                'worker',
+                'worker__preferred_collection_store',
+                'worker__secondary_collection_store',
+                'ticket',
+                'ticket__store',
+                'assigned_cash_office',
+                'assigned_cash_office__area',
+                'assigned_cash_office__manager',
+                'assigned_cash_officer',
+                'assigned_cash_officer__role',
+            )
+            .prefetch_related(
+                'expenses',
+                'payments',
+                'payments__cash_office',
+                'payments__paid_by',
+                'payments__collected_by',
+                'payment_otps',
+                'payment_otps__cash_office',
+                'payment_otps__cash_officer',
+                'payment_otps__collector',
+                'transfer_logs__from_cash_office',
+                'transfer_logs__to_cash_office',
+                'transfer_logs__to_cash_officer',
+            )
+            .distinct()
+            .order_by('-claim_date', '-claim_id')
+        )
+
+        # Resolve fallback cash officer per store only if an Approved bundle lacks assigned_cash_officer
+        unassigned_store_ids = {
+            (claim.assigned_cash_office_id or (eff_store.store_id if eff_store else None))
+            for claim in worker_claims
+            if claim.status == 'Approved' and not claim.assigned_cash_officer_id
+        }
+        unassigned_store_ids.discard(None)
+        store_cash_officer_map = {}
+        if unassigned_store_ids:
+            from apps.accounts.models import CustomUser
+            officers = (
+                CustomUser.objects.filter(is_active=True, accessible_stores__store_id__in=unassigned_store_ids)
+                .filter(
+                    Q(user_permissions__codename='single_payment_process', user_permissions__content_type__app_label='finance')
+                    | Q(groups__permissions__codename='single_payment_process', groups__permissions__content_type__app_label='finance')
+                    | Q(role__role_name__iexact='Cash Officer')
+                    | Q(role__role_name__iexact='Cash Office')
+                    | Q(role__role_name__iexact='Cashier')
+                )
+                .select_related('role')
+                .prefetch_related('accessible_stores')
+                .distinct()
+                .order_by('user_id')
+            )
+            for off in officers:
+                has_phone = bool(getattr(off, 'phone', None) or getattr(off, 'whatsapp_number', None))
+                for st in off.accessible_stores.all():
+                    if st.store_id in unassigned_store_ids:
+                        existing = store_cash_officer_map.get(st.store_id)
+                        if existing is None or (has_phone and not (getattr(existing, 'phone', None) or getattr(existing, 'whatsapp_number', None))):
+                            store_cash_officer_map[st.store_id] = off
+
+        waiting_bundles = []
+        paid_history = []
+
+        for claim in worker_claims:
+            claim_worker = getattr(claim, 'worker', None)
+            claim_eff_store = (
+                resolve_worker_collection_store(claim_worker, pay_settings=pay_settings)
+                if claim_worker else eff_store
+            )
+            collecting_store = claim.assigned_cash_office or claim_eff_store
+            is_own_claim = (claim.worker_id == user.pk)
+            orig_worker_name = (
+                (claim_worker.full_name or claim_worker.username)
+                if claim_worker else None
+            )
+            orig_worker_emp_no = (getattr(claim_worker, 'employee_no', None) or '') if claim_worker else ''
+
+            if claim.status == 'Approved':
+                otps = sorted(
+                    list(claim.payment_otps.all()),
+                    key=lambda o: (o.created_at or now, o.otp_id),
+                    reverse=True,
+                )
+                active_otp = None
+                for otp in otps:
+                    if not otp.is_used and not otp.is_cancelled and otp.expires_at and otp.expires_at > now:
+                        active_otp = otp
+                        break
+
+                otp_target_id = (active_otp.collector_id or claim.worker_id) if active_otp else None
+                if not is_own_claim and otp_target_id != user.pk:
+                    continue
+
+                visible_otp = active_otp if (active_otp and otp_target_id == user.pk) else None
+                is_alternate_collector = bool(not is_own_claim and visible_otp is not None)
+
+                resolved_officer = (
+                    claim.assigned_cash_officer
+                    or (visible_otp.cash_officer if visible_otp and visible_otp.cash_officer_id else None)
+                    or (store_cash_officer_map.get(collecting_store.store_id) if collecting_store else None)
+                    or (getattr(collecting_store, 'manager', None) if collecting_store else None)
+                )
+                cash_officer_phone = (
+                    ((getattr(resolved_officer, 'phone', None) or getattr(resolved_officer, 'whatsapp_number', None)) if resolved_officer else None)
+                    or ((getattr(collecting_store, 'phone', None) or getattr(collecting_store, 'whatsapp_number', None)) if collecting_store else None)
+                    or None
+                )
+                cash_officer_whatsapp = (
+                    ((getattr(resolved_officer, 'whatsapp_number', None) or getattr(resolved_officer, 'phone', None)) if resolved_officer else None)
+                    or ((getattr(collecting_store, 'whatsapp_number', None) or getattr(collecting_store, 'phone', None)) if collecting_store else None)
+                    or None
+                )
+
+                transfers = sorted(
+                    list(claim.transfer_logs.all()),
+                    key=lambda t: (t.transferred_at or now, t.transfer_id),
+                    reverse=True,
+                )
+                waiting_bundles.append({
+                    'claim_id': claim.claim_id,
+                    'status': claim.status,
+                    'status_label': 'Waiting in CO',
+                    'total_claimed_amount': str(claim.total_claimed_amount),
+                    'claim_date': claim.claim_date.isoformat() if claim.claim_date else None,
+                    'period_from': str(claim.period_from) if claim.period_from else None,
+                    'period_to': str(claim.period_to) if claim.period_to else None,
+                    'remarks': claim.remarks,
+                    'ticket_work_order_no': claim.ticket.work_order_no if claim.ticket else None,
+                    'ticket_store_name': claim.ticket.store.store_name if (claim.ticket and claim.ticket.store) else None,
+                    'collecting_point': serialize_store_summary(collecting_store),
+                    'assigned_cash_officer': serialize_user_summary(claim.assigned_cash_officer),
+                    'cash_officer_name': (
+                        (resolved_officer.full_name or resolved_officer.username)
+                        if resolved_officer else None
+                    ),
+                    'cash_officer_phone': cash_officer_phone,
+                    'cash_officer_whatsapp': cash_officer_whatsapp,
+                    'expenses_count': len(list(claim.expenses.all())),
+                    'is_alternate_collector': is_alternate_collector,
+                    'original_worker_name': orig_worker_name,
+                    'original_worker_employee_no': orig_worker_emp_no,
+                    'active_otp': {
+                        'otp_id': visible_otp.otp_id,
+                        'otp_code': visible_otp.otp_code,
+                        'expires_at': visible_otp.expires_at.isoformat(),
+                        'remaining_seconds': max(0, int((visible_otp.expires_at - now).total_seconds())),
+                        'created_at': visible_otp.created_at.isoformat() if visible_otp.created_at else None,
+                        'cash_office': serialize_store_summary(visible_otp.cash_office),
+                        'cash_officer_name': (
+                            (visible_otp.cash_officer.full_name or visible_otp.cash_officer.username)
+                            if visible_otp.cash_officer else None
+                        ),
+                        'is_alternate_collector': is_alternate_collector,
+                        'original_worker_name': orig_worker_name,
+                    } if visible_otp else None,
+                    'transfer_history': [
+                        {
+                            'transfer_id': tr.transfer_id,
+                            'from_cash_office_detail': serialize_store_summary(tr.from_cash_office),
+                            'to_cash_office_detail': serialize_store_summary(tr.to_cash_office),
+                            'to_cash_officer_detail': serialize_user_summary(tr.to_cash_officer),
+                            'reason': tr.reason,
+                            'transferred_at': tr.transferred_at.isoformat() if tr.transferred_at else None,
+                        }
+                        for tr in transfers
+                    ],
+                })
+            elif claim.status == 'Paid':
+                payments = sorted(
+                    list(claim.payments.all()),
+                    key=lambda p: (p.paid_at or now, p.payment_id),
+                    reverse=True,
+                )
+                latest_payment = payments[0] if payments else None
+                collected_by_user = getattr(latest_payment, 'collected_by', None) if latest_payment else None
+                if not is_own_claim and (not collected_by_user or collected_by_user.pk != user.pk):
+                    continue
+                receipt_url = None
+                if latest_payment and getattr(latest_payment, 'receipt_image', None):
+                    try:
+                        receipt_url = latest_payment.receipt_image.url
+                    except Exception:
+                        receipt_url = str(latest_payment.receipt_image)
+                is_collected_by_other = bool(
+                    collected_by_user and claim.worker_id and collected_by_user.pk != claim.worker_id
+                )
+                is_collected_for_other = bool(
+                    not is_own_claim and collected_by_user and collected_by_user.pk == user.pk
+                )
+                paid_history.append({
+                    'claim_id': claim.claim_id,
+                    'payment_id': latest_payment.payment_id if latest_payment else None,
+                    'status': claim.status,
+                    'total_claimed_amount': str(claim.total_claimed_amount),
+                    'amount_paid': str(latest_payment.amount_paid if latest_payment else claim.total_claimed_amount),
+                    'paid_at': latest_payment.paid_at.isoformat() if (latest_payment and latest_payment.paid_at) else None,
+                    'paid_by_name': (
+                        (latest_payment.paid_by.full_name or latest_payment.paid_by.username)
+                        if (latest_payment and latest_payment.paid_by) else None
+                    ),
+                    'original_worker_name': orig_worker_name,
+                    'original_worker_employee_no': orig_worker_emp_no,
+                    'collected_by_name': (
+                        (collected_by_user.full_name or collected_by_user.username)
+                        if collected_by_user else None
+                    ),
+                    'collected_by_employee_no': (
+                        (getattr(collected_by_user, 'employee_no', None) or '')
+                        if collected_by_user else ''
+                    ),
+                    'is_collected_by_other': is_collected_by_other,
+                    'is_collected_for_other': is_collected_for_other,
+                    'cash_office': serialize_store_summary(
+                        (latest_payment.cash_office if latest_payment else None) or collecting_store
+                    ),
+                    'payment_method': latest_payment.payment_method if latest_payment else 'Cash',
+                    'receipt_image': receipt_url,
+                    'otp_verified': bool(latest_payment and latest_payment.verified_otp_id),
+                    'remarks': (latest_payment.remarks if latest_payment else None) or claim.remarks,
+                    'ticket_work_order_no': claim.ticket.work_order_no if claim.ticket else None,
+                    'claim_date': claim.claim_date.isoformat() if claim.claim_date else None,
+                    'expenses_count': len(list(claim.expenses.all())),
+                })
+
+        sig_url = None
+        if getattr(user, 'signature', None):
+            try:
+                sig_url = user.signature.url
+            except Exception:
+                sig_url = None
+
+        return Response(
+            {
+                'server_time': now.isoformat(),
+                'settings': {
+                    'worker_poll_interval_seconds': pay_settings.worker_poll_interval_seconds,
+                    'otp_expiry_minutes': pay_settings.otp_expiry_minutes,
+                    'otp_length': pay_settings.otp_length,
+                    'require_otp_for_single_payment': pay_settings.require_otp_for_single_payment,
+                    'auto_generate_receipt': pay_settings.auto_generate_receipt,
+                    'require_signatures_for_auto_receipt': pay_settings.require_signatures_for_auto_receipt,
+                    'strict_cash_officer_assignment': pay_settings.strict_cash_officer_assignment,
+                    'allow_main_cash_office_override': pay_settings.allow_main_cash_office_override,
+                    'allow_self_signature_setup': pay_settings.allow_self_signature_setup,
+                    'default_collection_store_detail': serialize_store_summary(pay_settings.default_collection_store),
+                },
+                'worker': {
+                    'user_id': user.pk,
+                    'full_name': user.full_name or user.username,
+                    'employee_no': user.employee_no or '',
+                    'has_signature': bool(getattr(user, 'has_signature', False) and sig_url),
+                    'signature': sig_url,
+                    'signature_verified': bool(getattr(user, 'has_signature', False) and sig_url and getattr(user, 'signature_verified', False)),
+                    'signature_status': user.get_signature_status(),
+                    'signature_verified_at': (
+                        user.signature_verified_at.isoformat()
+                        if (getattr(user, 'signature_verified', False) and getattr(user, 'signature_verified_at', None))
+                        else None
+                    ),
+                    'preferred_collection_store_detail': serialize_store_summary(pref_store),
+                    'secondary_collection_store_detail': serialize_store_summary(sec_store),
+                    'effective_collection_store_detail': serialize_store_summary(eff_store),
+                    'collectable_cash_offices': collectable_offices,
+                },
+                'waiting_bundles': waiting_bundles,
+                'paid_history': paid_history,
+            },
+            status=status.HTTP_200_OK,
+        )
+
 
 def get_optimized_ledger_queryset():
     return Ledger.objects.select_related(
@@ -2529,7 +3092,12 @@ def get_optimized_ledger_queryset():
         Prefetch(
             'bundles',
             queryset=WorkerClaim.objects.select_related(
-                'worker', 'worker__role', 'submitted_by', 'approved_by', 'ticket', 'ticket__store', 'ticket__status'
+                'worker', 'worker__role', 'worker__preferred_collection_store', 'worker__secondary_collection_store',
+                'submitted_by', 'approved_by',
+                'assigned_cash_office', 'assigned_cash_office__area',
+                'assigned_cash_officer', 'assigned_cash_officer__role',
+                'last_transferred_by',
+                'ticket', 'ticket__store', 'ticket__status'
             ).prefetch_related(
                 Prefetch(
                     'expenses',
@@ -2540,7 +3108,18 @@ def get_optimized_ledger_queryset():
                 ),
                 'approval_instances__step__assigned_role',
                 'approval_instances__action_by',
-                'ledgers__ledger_group'
+                'ledgers__ledger_group',
+                'payments',
+                'payments__cash_office',
+                'payments__collected_by',
+                'transfer_logs__from_cash_office',
+                'transfer_logs__from_cash_officer',
+                'transfer_logs__to_cash_office',
+                'transfer_logs__to_cash_officer',
+                'transfer_logs__transferred_by',
+                'payment_otps__cash_office',
+                'payment_otps__cash_officer',
+                'payment_otps__collector',
             )
         ),
         'approval_instances__step__assigned_role',
@@ -2605,6 +3184,18 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
             elif status_lower == 'draft':
                 queryset = queryset.filter(ledgers__status='Draft').distinct()
 
+        user = getattr(self.request, 'user', None)
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(user)
+        if is_scoped_co and not is_main_co:
+            allocated_claim_ids = list(
+                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+            )
+            queryset = queryset.filter(
+                Q(is_completed=True) | Q(is_paid=True) | Q(ledgers__status__in=['Approved', 'Paid'])
+            ).filter(
+                ledgers__bundles__claim_id__in=allocated_claim_ids
+            ).distinct()
+
         return queryset.annotate(
             annotated_ledgers_count=Count('ledgers', distinct=True)
         ).select_related(
@@ -2641,6 +3232,12 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
             group.completed_by = request.user
         group.save(update_fields=['is_completed',
                    'completed_at', 'completed_by'])
+
+        from .services import assign_cash_office_on_ledger_ready
+        from .models import PaymentSettings
+        pay_settings = PaymentSettings.get_settings()
+        for grp_ledger in group.ledgers.all():
+            assign_cash_office_on_ledger_ready(grp_ledger, pay_settings=pay_settings)
 
         serializer = self.get_serializer(group)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -2789,6 +3386,11 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
                     group.completed_by = request.user
                 group.save(update_fields=[
                            'is_completed', 'completed_at', 'completed_by'])
+            from .services import assign_cash_office_on_ledger_ready
+            from .models import PaymentSettings
+            pay_settings = PaymentSettings.get_settings()
+            for grp_ledger in group.ledgers.all():
+                assign_cash_office_on_ledger_ready(grp_ledger, pay_settings=pay_settings)
 
         updated_ledgers = list(get_optimized_ledger_queryset().filter(
             ledger_group=group)) if group else []
@@ -2853,8 +3455,46 @@ class LedgerViewSet(viewsets.ModelViewSet):
             return LedgerWriteSerializer
         return LedgerSerializer
 
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        pay_settings = PaymentSettings.get_settings()
+        context['pay_settings'] = pay_settings
+        request = context.get('request')
+        user = getattr(request, 'user', None) if request else None
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
+            user, pay_settings=pay_settings
+        )
+        if is_scoped_co and not is_main_co:
+            scoped_ids = getattr(self, '_scoped_allocated_claim_ids', None)
+            if scoped_ids is None:
+                scoped_ids = set(
+                    get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+                )
+            context['scoped_claim_ids'] = scoped_ids
+        return context
+
     def get_queryset(self):
         queryset = Ledger.objects.all()
+        pay_settings = PaymentSettings.get_settings()
+        user = getattr(self.request, 'user', None)
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
+            user, pay_settings=pay_settings
+        )
+        allocated_claim_ids = None
+        if is_scoped_co and not is_main_co:
+            allocated_claim_ids = list(
+                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+            )
+            self._scoped_allocated_claim_ids = set(allocated_claim_ids)
+            queryset = queryset.filter(
+                Q(status__in=['Approved', 'Paid'])
+                | Q(ledger_group__is_completed=True)
+                | Q(ledger_group__is_paid=True)
+            ).filter(
+                bundles__claim_id__in=allocated_claim_ids
+            ).distinct()
+        else:
+            self._scoped_allocated_claim_ids = None
 
         status_param = self.request.query_params.get("status")
         if status_param and status_param.upper() != 'ALL':
@@ -2904,16 +3544,29 @@ class LedgerViewSet(viewsets.ModelViewSet):
                     bundles__claim_id=int(search))
             queryset = queryset.filter(q_search).distinct()
 
-        return queryset.select_related(
-            'ledger_group',
-            'ledger_group__created_by',
-            'ledger_group__completed_by',
-            'ledger_batch',
-            'created_by',
-            'created_by__role',
-            'store'
+        ledger_expenses_qs = Expense.objects.select_related(
+            'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
+            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'claim'
         ).prefetch_related(
-            'created_by__sub_departments',
+            'receipts', 'worker__sub_departments', 'ledgers',
+            'approval_instances__step__assigned_role',
+            'approval_instances__step__assigned_users',
+            'approval_instances__action_by'
+        )
+        if allocated_claim_ids is not None:
+            ledger_expenses_qs = ledger_expenses_qs.filter(claim_id__in=allocated_claim_ids)
+
+        ledger_bundles_qs = WorkerClaim.objects.select_related(
+            'worker', 'worker__role', 'worker__preferred_collection_store', 'worker__secondary_collection_store',
+            'submitted_by', 'submitted_by__role', 'approved_by', 'approved_by__role',
+            'assigned_cash_office', 'assigned_cash_office__area',
+            'assigned_cash_officer', 'assigned_cash_officer__role',
+            'last_transferred_by',
+            'ticket', 'ticket__store', 'ticket__nature__sub_department__department', 'ticket__department', 'ticket__status'
+        ).prefetch_related(
+            'worker__sub_departments',
+            'submitted_by__sub_departments',
+            'approved_by__sub_departments',
             Prefetch(
                 'expenses',
                 queryset=Expense.objects.select_related(
@@ -2926,34 +3579,35 @@ class LedgerViewSet(viewsets.ModelViewSet):
                     'approval_instances__action_by'
                 )
             ),
-            Prefetch(
-                'bundles',
-                queryset=WorkerClaim.objects.select_related(
-                    'worker', 'worker__role', 'submitted_by', 'submitted_by__role', 'approved_by', 'approved_by__role',
-                    'ticket', 'ticket__store', 'ticket__nature__sub_department__department', 'ticket__department', 'ticket__status'
-                ).prefetch_related(
-                    'worker__sub_departments',
-                    'submitted_by__sub_departments',
-                    'approved_by__sub_departments',
-                    Prefetch(
-                        'expenses',
-                        queryset=Expense.objects.select_related(
-                            'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'claim'
-                        ).prefetch_related(
-                            'receipts', 'worker__sub_departments', 'ledgers',
-                            'approval_instances__step__assigned_role',
-                            'approval_instances__step__assigned_users',
-                            'approval_instances__action_by'
-                        )
-                    ),
-                    'approval_instances__step__assigned_role',
-                    'approval_instances__step__assigned_users',
-                    'approval_instances__action_by',
-                    'ledgers__ledger_group',
-                    'payments'
-                )
-            ),
+            'approval_instances__step__assigned_role',
+            'approval_instances__step__assigned_users',
+            'approval_instances__action_by',
+            'ledgers__ledger_group',
+            'payments',
+            'payments__cash_office',
+            'transfer_logs__from_cash_office',
+            'transfer_logs__from_cash_officer',
+            'transfer_logs__to_cash_office',
+            'transfer_logs__to_cash_officer',
+            'transfer_logs__transferred_by',
+            'payment_otps__cash_office',
+            'payment_otps__cash_officer',
+        )
+        if allocated_claim_ids is not None:
+            ledger_bundles_qs = ledger_bundles_qs.filter(claim_id__in=allocated_claim_ids)
+
+        return queryset.select_related(
+            'ledger_group',
+            'ledger_group__created_by',
+            'ledger_group__completed_by',
+            'ledger_batch',
+            'created_by',
+            'created_by__role',
+            'store'
+        ).prefetch_related(
+            'created_by__sub_departments',
+            Prefetch('expenses', queryset=ledger_expenses_qs),
+            Prefetch('bundles', queryset=ledger_bundles_qs),
 
             'payments',
             'approval_instances__step__assigned_role',
@@ -3456,13 +4110,25 @@ def _parse_optional_pk(value, field_name):
 
 
 class PaymentViewSet(viewsets.ModelViewSet):
-    queryset = Payment.objects.all().select_related('paid_by', 'paid_by__role',
-                                                    'claim', 'ledger', 'expense').order_by('-paid_at', '-payment_id')
+    queryset = Payment.objects.all().select_related(
+        'paid_by', 'paid_by__role', 'claim', 'ledger', 'expense', 'cash_office', 'cash_office__area', 'verified_otp'
+    ).order_by('-paid_at', '-payment_id')
     serializer_class = PaymentSerializer
     pagination_class = FinancePagination
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        user = getattr(self.request, 'user', None)
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(user)
+        if is_scoped_co and not is_main_co:
+            allocated_claim_ids = list(
+                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+            )
+            q_pay = Q(paid_by=user) | Q(claim_id__in=allocated_claim_ids)
+            if user_store_ids:
+                q_pay |= Q(cash_office_id__in=user_store_ids)
+            queryset = queryset.filter(q_pay).distinct()
+
         from_date = self.request.query_params.get(
             "from_date") or self.request.query_params.get("date_from")
         if from_date:
@@ -3588,6 +4254,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
             )
         remarks = request.data.get('remarks')
         recipient_name = request.data.get('recipient_name')
+        otp_code = request.data.get('otp_code') or request.data.get('otp')
+        collector_id = request.data.get('collector_id')
         receipt_image = _extract_and_validate_receipt_image(request)
 
         from django.core.exceptions import ValidationError as DjangoValidationError
@@ -3602,6 +4270,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                 remarks=remarks,
                 recipient_name=recipient_name,
                 receipt_image=receipt_image,
+                otp_code=otp_code,
+                collector_id=collector_id,
                 ip_address=request.META.get('REMOTE_ADDR')
             )
             return Response(PaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
@@ -3794,14 +4464,24 @@ class PaymentViewSet(viewsets.ModelViewSet):
             )
             fresh_bundle = (
                 WorkerClaim.objects.select_related(
-                    'worker', 'worker__role', 'submitted_by', 'approved_by', 'ticket', 'ticket__store'
+                    'worker', 'worker__role', 'worker__preferred_collection_store', 'worker__secondary_collection_store',
+                    'submitted_by', 'approved_by', 'assigned_cash_office', 'assigned_cash_office__area',
+                    'assigned_cash_officer', 'assigned_cash_officer__role', 'last_transferred_by',
+                    'ticket', 'ticket__store'
                 )
-                .prefetch_related('expenses__receipts', 'ledgers__ledger_group', 'payments', 'approval_instances')
+                .prefetch_related(
+                    'expenses__receipts', 'ledgers__ledger_group', 'payments', 'payments__cash_office',
+                    'approval_instances', 'transfer_logs__to_cash_office', 'transfer_logs__to_cash_officer',
+                    'payment_otps__cash_office', 'payment_otps__cash_officer',
+                )
                 .filter(pk=bundle.pk)
                 .first()
                 or bundle
             )
-            bundle_data = WorkerClaimSerializer(fresh_bundle, context={'request': request}).data
+            bundle_data = WorkerClaimSerializer(
+                fresh_bundle,
+                context={'request': request, 'pay_settings': PaymentSettings.get_settings()},
+            ).data
             return Response(
                 {
                     'status': 'success',
@@ -3895,3 +4575,85 @@ class LedgerBatchViewSet(viewsets.ModelViewSet):
         if self.action in ['create', 'update', 'partial_update']:
             return LedgerBatchWriteSerializer
         return LedgerBatchSerializer
+
+
+class PaymentSettingsView(APIView):
+    """
+    Retrieves and updates singleton configurable PaymentSettings (OTP expiry, polling
+    interval, default Cash Office store, digital receipt/signature rules, visibility mode).
+    """
+
+    def get(self, request):
+        if not request.user or request.user.is_anonymous:
+            return Response({'detail': 'Authentication required.'}, status=status.HTTP_401_UNAUTHORIZED)
+        pay_settings = PaymentSettings.get_settings()
+        return Response(PaymentSettingsSerializer(pay_settings).data, status=status.HTTP_200_OK)
+
+    def _update_settings(self, request, partial=True):
+        user = request.user
+        if not user or user.is_anonymous:
+            return Response({'detail': 'Authentication required.'}, status=status.HTTP_401_UNAUTHORIZED)
+        if not _is_administrator_user(user) and not user.has_perm('finance.manage_payment_settings'):
+            return Response(
+                {'detail': 'Permission denied. Only Administrators or users with manage_payment_settings can update payment settings.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        pay_settings = PaymentSettings.get_settings()
+        prev_default_store_id = pay_settings.default_collection_store_id
+
+        serializer = PaymentSettingsSerializer(pay_settings, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        updated = serializer.save(updated_by=user)
+
+        new_default_store_id = updated.default_collection_store_id
+        sync_workers = request.data.get('sync_default_store_workers', True)
+        if isinstance(sync_workers, str):
+            sync_workers = sync_workers.strip().lower() in ('1', 'true', 'yes', 'on')
+
+        if (
+            new_default_store_id
+            and sync_workers
+            and (
+                new_default_store_id != prev_default_store_id
+                or 'default_collection_store' in request.data
+            )
+        ):
+            from .services import sync_workers_main_cash_office
+            sync_workers_main_cash_office(
+                new_default_store_id,
+                pay_settings=updated,
+                sync_untransferred_bundles=True,
+            )
+
+        create_audit_event(
+            'PaymentSettings',
+            updated.settings_id,
+            'SETTINGS_UPDATED',
+            actor=user,
+            payload={
+                'default_collection_store': updated.default_collection_store_id,
+                'otp_expiry_minutes': updated.otp_expiry_minutes,
+                'otp_length': updated.otp_length,
+                'max_otp_attempts': updated.max_otp_attempts,
+                'worker_poll_interval_seconds': updated.worker_poll_interval_seconds,
+                'require_otp_for_single_payment': updated.require_otp_for_single_payment,
+                'auto_generate_receipt': updated.auto_generate_receipt,
+                'require_signatures_for_auto_receipt': updated.require_signatures_for_auto_receipt,
+                'enable_manual_receipt_upload': updated.enable_manual_receipt_upload,
+                'cash_officer_visibility_mode': updated.cash_officer_visibility_mode,
+                'strict_cash_officer_assignment': updated.strict_cash_officer_assignment,
+                'allow_main_cash_office_override': updated.allow_main_cash_office_override,
+                'allow_self_signature_setup': updated.allow_self_signature_setup,
+                'enable_print_all_unsigned_slips': updated.enable_print_all_unsigned_slips,
+                'enable_download_all_signed_slips': updated.enable_download_all_signed_slips,
+            },
+            ip_address=request.META.get('REMOTE_ADDR'),
+        )
+        return Response(PaymentSettingsSerializer(updated).data, status=status.HTTP_200_OK)
+
+    def patch(self, request):
+        return self._update_settings(request, partial=True)
+
+    def put(self, request):
+        return self._update_settings(request, partial=False)
