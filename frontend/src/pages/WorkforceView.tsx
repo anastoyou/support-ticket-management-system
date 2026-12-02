@@ -756,7 +756,7 @@ export const WorkforceView: React.FC = () => {
           (st && typeof st === 'object' ? st.store_name : null) ||
           matchedStore?.store_name ||
           sid;
-        const entry = storeOfficersMap.get(sid) || { storeName, officers: [] };
+        const entry: { storeName: string; officers: string[] } = storeOfficersMap.get(sid) || { storeName, officers: [] };
         if (offName && !entry.officers.includes(offName)) {
           entry.officers.push(offName);
         }
