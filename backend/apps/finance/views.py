@@ -257,7 +257,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         status_param = self.request.query_params.get("status")
         if status_param and status_param.upper() != 'ALL':
             status_lower = status_param.lower().strip()
-            paid_q = Q(is_paid=True) | Q(claim__status='Paid') | Q(ledgers__status='Paid')
+            paid_q = Q(is_paid=True) | Q(
+                claim__status='Paid') | Q(ledgers__status='Paid')
             if status_lower == 'approved':
                 queryset = queryset.filter(
                     Q(approved=True) | Q(expense_type__approve_required=False)
@@ -270,7 +271,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 ).values_list('pk', flat=True)
                 queryset = queryset.filter(
                     Q(approved=False) &
-                    (Q(expense_type__isnull=True) | Q(expense_type__approve_required=True))
+                    (Q(expense_type__isnull=True) | Q(
+                        expense_type__approve_required=True))
                 ).exclude(
                     pk__in=rework_or_rejected_without_pending
                 ).exclude(paid_q).distinct()
@@ -1072,7 +1074,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 sub_id = exp.get('subdept_id')
                 b_name = subdept_to_batch.get(sub_id, 'General Maintenance')
                 w_id = exp.get('worker_id') or 0
-                w_name = (exp.get('worker__full_name') or '').strip() or (exp.get('worker__username') or '').strip() or f'Worker {w_id}'
+                w_name = (exp.get('worker__full_name') or '').strip() or (
+                    exp.get('worker__username') or '').strip() or f'Worker {w_id}'
                 w_emp = (exp.get('worker__employee_no') or '').strip()
                 worker_info_map[w_id] = (w_name, w_emp)
 
@@ -1135,7 +1138,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                         'locations_map': {},
                     }
                 w_entry = worker_map[w_id]
-                w_entry['categories'][cat] = w_entry['categories'].get(cat, Decimal('0.000')) + amt
+                w_entry['categories'][cat] = w_entry['categories'].get(
+                    cat, Decimal('0.000')) + amt
                 w_entry['total_amount'] += amt
                 w_entry['expense_count'] += 1
                 if lid not in w_entry['locations_map']:
@@ -1234,8 +1238,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 w_id = log.worker_id or 0
                 d_str = str(log.work_date)
                 if w_id not in worker_info_map and log.worker:
-                    wl_name = (getattr(log.worker, 'full_name', '') or '').strip() or (getattr(log.worker, 'username', '') or '').strip() or f'Worker {w_id}'
-                    wl_emp = (getattr(log.worker, 'employee_no', '') or '').strip()
+                    wl_name = (getattr(log.worker, 'full_name', '') or '').strip() or (
+                        getattr(log.worker, 'username', '') or '').strip() or f'Worker {w_id}'
+                    wl_emp = (getattr(log.worker, 'employee_no', '')
+                              or '').strip()
                     worker_info_map[w_id] = (wl_name, wl_emp)
 
                 sub_id = log.ticket.nature.sub_department_id if log.ticket and log.ticket.nature else None
@@ -1315,7 +1321,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     worker_allocated_labour[w_id] += alloc_labour
                     worker_store_actual_hours[(w_id, st_id)] += act_hrs
                     worker_store_allocated_hours[(w_id, st_id)] += alloc_hrs
-                    worker_store_allocated_labour[(w_id, st_id)] += alloc_labour
+                    worker_store_allocated_labour[(
+                        w_id, st_id)] += alloc_labour
 
             # Ensure all stores with allocated hours/labour are included in loc_map and batch_map
             all_work_store_ids = set(store_allocated_hours.keys())
@@ -1496,7 +1503,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             # Ensure worker_map contains workers and stores from worklogs
             for (w_id, st_id) in worker_store_allocated_hours.keys():
                 if w_id not in worker_map:
-                    w_name, w_emp = worker_info_map.get(w_id, (f'Worker {w_id}', ''))
+                    w_name, w_emp = worker_info_map.get(
+                        w_id, (f'Worker {w_id}', ''))
                     worker_map[w_id] = {
                         'worker_id': w_id,
                         'worker_name': w_name,
@@ -1811,26 +1819,30 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 })
 
             # Summary of Workers Comparison
-            p1_workers = {w['worker_id']: w for w in p1.get('workers_summary', [])}
-            p2_workers = {w['worker_id']: w for w in p2.get('workers_summary', [])}
-            all_worker_ids = set(list(p1_workers.keys()) + list(p2_workers.keys()))
+            p1_workers = {w['worker_id']                          : w for w in p1.get('workers_summary', [])}
+            p2_workers = {w['worker_id']                          : w for w in p2.get('workers_summary', [])}
+            all_worker_ids = set(list(p1_workers.keys()) +
+                                 list(p2_workers.keys()))
             comp_workers = []
             for wid in sorted(all_worker_ids, key=lambda x: (p2_workers.get(x) or p1_workers.get(x) or {}).get('worker_name', '').lower()):
                 w1 = p1_workers.get(wid, {})
                 w2 = p2_workers.get(wid, {})
-                w_name = w1.get('worker_name') or w2.get('worker_name') or f'Worker {wid}'
+                w_name = w1.get('worker_name') or w2.get(
+                    'worker_name') or f'Worker {wid}'
                 w_emp = w1.get('employee_no') or w2.get('employee_no') or ''
                 wa1 = w1.get('total_amount', 0.0)
                 wa2 = w2.get('total_amount', 0.0)
                 wv = round(wa2 - wa1, 3)
-                wp = round(((wa2 - wa1) / wa1 * 100), 2) if wa1 > 0 else (100.0 if wa2 > 0 else 0.0)
+                wp = round(((wa2 - wa1) / wa1 * 100),
+                           2) if wa1 > 0 else (100.0 if wa2 > 0 else 0.0)
 
                 w_cat_breakdown = []
                 for c in all_cats:
                     c1 = w1.get('categories', {}).get(c, 0.0)
                     c2 = w2.get('categories', {}).get(c, 0.0)
                     c_var = round(c2 - c1, 3)
-                    c_pct = round(((c2 - c1) / c1 * 100), 2) if c1 > 0 else (100.0 if c2 > 0 else 0.0)
+                    c_pct = round(((c2 - c1) / c1 * 100),
+                                  2) if c1 > 0 else (100.0 if c2 > 0 else 0.0)
                     w_cat_breakdown.append({
                         'category_name': c,
                         'period1_amount': c1,
@@ -1933,9 +1945,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         if role_name in ('management', 'management team') or 'management' in user_groups_lower:
             raise exceptions.PermissionDenied(
                 {'detail': 'Management role is view-only.'})
-        if instance.approved:
-            raise exceptions.PermissionDenied(
-                {'detail': 'Approved expenses cannot be deleted.'})
+        # if instance.approved:
+        #     raise exceptions.PermissionDenied(
+        #         {'detail': 'Approved expenses cannot be deleted.'})
         if instance.is_claimed:
             raise exceptions.PermissionDenied(
                 {'detail': 'This expense has been claimed and cannot be deleted.'})
@@ -1994,7 +2006,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         ).exists()
 
         is_non_cash_oversight = (
-            user.is_superuser or getattr(user, 'is_staff', False) or is_management_or_admin
+            user.is_superuser or getattr(
+                user, 'is_staff', False) or is_management_or_admin
         )
 
         if not is_non_cash_oversight and not has_claim_perms and not is_workflow_approver and not is_cash_officer_user:
@@ -2019,7 +2032,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
 
             queryset = queryset.filter(q_filter).distinct()
         elif not is_non_cash_oversight and is_cash_officer_user and (
-            role_name in ('cash office', 'cash officer', 'cashier') or (not has_claim_perms and not is_workflow_approver)
+            role_name in ('cash office', 'cash officer', 'cashier') or (
+                not has_claim_perms and not is_workflow_approver)
         ):
             pay_settings = PaymentSettings.get_settings()
             is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
@@ -2039,7 +2053,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 and not getattr(pay_settings, 'allow_main_cash_office_override', True)
             ):
                 q_co = get_cash_officer_allocated_claim_q(user, user_store_ids)
-                q_co |= Q(assigned_cash_officer__isnull=True, last_transferred_at__isnull=True)
+                q_co |= Q(assigned_cash_officer__isnull=True,
+                          last_transferred_at__isnull=True)
                 queryset = queryset.filter(q_co).distinct()
 
         # Parse search query and identify potential bundle ID search
@@ -2583,7 +2598,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        to_cash_officer_id = request.data.get('to_cash_officer_id') or request.data.get('to_cash_officer')
+        to_cash_officer_id = request.data.get(
+            'to_cash_officer_id') or request.data.get('to_cash_officer')
         to_cash_office_id = (
             request.data.get('to_cash_office_id')
             or request.data.get('to_cash_office')
@@ -2609,14 +2625,16 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     'message': f"Bundle #{bundle.claim_id} transferred successfully.",
                     'bundle': WorkerClaimSerializer(
                         fresh_bundle,
-                        context={'request': request, 'pay_settings': pay_settings},
+                        context={'request': request,
+                                 'pay_settings': pay_settings},
                     ).data,
                     'transfer': BundleTransferLogSerializer(transfer_log).data,
                 },
                 status=status.HTTP_200_OK,
             )
         except DjangoValidationError as e:
-            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            msg = e.messages[0] if hasattr(
+                e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
     @action(detail=True, methods=['get'], url_path='eligible-collectors')
@@ -2647,7 +2665,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 except Exception:
                     sig_url = None
             has_sig = bool(getattr(col, 'has_signature', False) and sig_url)
-            sig_verified = bool(has_sig and getattr(col, 'signature_verified', False))
+            sig_verified = bool(has_sig and getattr(
+                col, 'signature_verified', False))
             dept_names = sorted({
                 sd.department.department_name
                 for sd in col.sub_departments.all()
@@ -2664,7 +2683,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 'has_signature': has_sig,
                 'signature_verified': sig_verified,
                 'signature_status': (
-                    'verified' if sig_verified else ('pending_verification' if has_sig else 'missing')
+                    'verified' if sig_verified else (
+                        'pending_verification' if has_sig else 'missing')
                 ),
             })
         return Response(results, status=status.HTTP_200_OK)
@@ -2690,7 +2710,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             pay_settings = PaymentSettings.get_settings()
             fresh_bundle = self.get_queryset().filter(pk=pk).first()
             now = timezone.now()
-            collector_user = otp_record.collector or (fresh_bundle.worker if fresh_bundle else None)
+            collector_user = otp_record.collector or (
+                fresh_bundle.worker if fresh_bundle else None)
             is_alternate = bool(
                 collector_user
                 and fresh_bundle
@@ -2725,13 +2746,15 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     },
                     'bundle': WorkerClaimSerializer(
                         fresh_bundle,
-                        context={'request': request, 'pay_settings': pay_settings},
+                        context={'request': request,
+                                 'pay_settings': pay_settings},
                     ).data if fresh_bundle else None,
                 },
                 status=status.HTTP_201_CREATED,
             )
         except DjangoValidationError as e:
-            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            msg = e.messages[0] if hasattr(
+                e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
     @action(detail=False, methods=['get'], url_path='cash-officers')
@@ -2740,7 +2763,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         officers_qs = (
             CustomUser.objects.filter(is_active=True)
             .filter(
-                Q(user_permissions__codename='single_payment_process', user_permissions__content_type__app_label='finance')
+                Q(user_permissions__codename='single_payment_process',
+                  user_permissions__content_type__app_label='finance')
                 | Q(groups__permissions__codename='single_payment_process', groups__permissions__content_type__app_label='finance')
                 | Q(role__role_name__iexact='Cash Officer')
                 | Q(role__role_name__iexact='Cash Office')
@@ -2753,7 +2777,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         )
         results = []
         for off in officers_qs:
-            stores = [serialize_store_summary(s) for s in off.accessible_stores.all().order_by('store_id')]
+            stores = [serialize_store_summary(
+                s) for s in off.accessible_stores.all().order_by('store_id')]
             results.append({
                 'user_id': off.pk,
                 'id': off.pk,
@@ -2776,9 +2801,11 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
 
         now = timezone.now()
         pay_settings = PaymentSettings.get_settings()
-        pref_store = getattr(user, 'preferred_collection_store', None) or pay_settings.default_collection_store
+        pref_store = getattr(user, 'preferred_collection_store',
+                             None) or pay_settings.default_collection_store
         sec_store = getattr(user, 'secondary_collection_store', None)
-        eff_store = resolve_worker_collection_store(user, pay_settings=pay_settings)
+        eff_store = resolve_worker_collection_store(
+            user, pay_settings=pay_settings)
 
         collectable_offices = []
         seen_store_ids = set()
@@ -2831,7 +2858,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
 
         # Resolve fallback cash officer per store only if an Approved bundle lacks assigned_cash_officer
         unassigned_store_ids = {
-            (claim.assigned_cash_office_id or (eff_store.store_id if eff_store else None))
+            (claim.assigned_cash_office_id or (
+                eff_store.store_id if eff_store else None))
             for claim in worker_claims
             if claim.status == 'Approved' and not claim.assigned_cash_officer_id
         }
@@ -2840,9 +2868,11 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         if unassigned_store_ids:
             from apps.accounts.models import CustomUser
             officers = (
-                CustomUser.objects.filter(is_active=True, accessible_stores__store_id__in=unassigned_store_ids)
+                CustomUser.objects.filter(
+                    is_active=True, accessible_stores__store_id__in=unassigned_store_ids)
                 .filter(
-                    Q(user_permissions__codename='single_payment_process', user_permissions__content_type__app_label='finance')
+                    Q(user_permissions__codename='single_payment_process',
+                      user_permissions__content_type__app_label='finance')
                     | Q(groups__permissions__codename='single_payment_process', groups__permissions__content_type__app_label='finance')
                     | Q(role__role_name__iexact='Cash Officer')
                     | Q(role__role_name__iexact='Cash Office')
@@ -2854,7 +2884,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 .order_by('user_id')
             )
             for off in officers:
-                has_phone = bool(getattr(off, 'phone', None) or getattr(off, 'whatsapp_number', None))
+                has_phone = bool(getattr(off, 'phone', None)
+                                 or getattr(off, 'whatsapp_number', None))
                 for st in off.accessible_stores.all():
                     if st.store_id in unassigned_store_ids:
                         existing = store_cash_officer_map.get(st.store_id)
@@ -2867,7 +2898,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         for claim in worker_claims:
             claim_worker = getattr(claim, 'worker', None)
             claim_eff_store = (
-                resolve_worker_collection_store(claim_worker, pay_settings=pay_settings)
+                resolve_worker_collection_store(
+                    claim_worker, pay_settings=pay_settings)
                 if claim_worker else eff_store
             )
             collecting_store = claim.assigned_cash_office or claim_eff_store
@@ -2876,7 +2908,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 (claim_worker.full_name or claim_worker.username)
                 if claim_worker else None
             )
-            orig_worker_emp_no = (getattr(claim_worker, 'employee_no', None) or '') if claim_worker else ''
+            orig_worker_emp_no = (
+                getattr(claim_worker, 'employee_no', None) or '') if claim_worker else ''
 
             if claim.status == 'Approved':
                 otps = sorted(
@@ -2890,12 +2923,15 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                         active_otp = otp
                         break
 
-                otp_target_id = (active_otp.collector_id or claim.worker_id) if active_otp else None
+                otp_target_id = (
+                    active_otp.collector_id or claim.worker_id) if active_otp else None
                 if not is_own_claim and otp_target_id != user.pk:
                     continue
 
-                visible_otp = active_otp if (active_otp and otp_target_id == user.pk) else None
-                is_alternate_collector = bool(not is_own_claim and visible_otp is not None)
+                visible_otp = active_otp if (
+                    active_otp and otp_target_id == user.pk) else None
+                is_alternate_collector = bool(
+                    not is_own_claim and visible_otp is not None)
 
                 resolved_officer = (
                     claim.assigned_cash_officer
@@ -2904,12 +2940,14 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     or (getattr(collecting_store, 'manager', None) if collecting_store else None)
                 )
                 cash_officer_phone = (
-                    ((getattr(resolved_officer, 'phone', None) or getattr(resolved_officer, 'whatsapp_number', None)) if resolved_officer else None)
+                    ((getattr(resolved_officer, 'phone', None) or getattr(
+                        resolved_officer, 'whatsapp_number', None)) if resolved_officer else None)
                     or ((getattr(collecting_store, 'phone', None) or getattr(collecting_store, 'whatsapp_number', None)) if collecting_store else None)
                     or None
                 )
                 cash_officer_whatsapp = (
-                    ((getattr(resolved_officer, 'whatsapp_number', None) or getattr(resolved_officer, 'phone', None)) if resolved_officer else None)
+                    ((getattr(resolved_officer, 'whatsapp_number', None) or getattr(
+                        resolved_officer, 'phone', None)) if resolved_officer else None)
                     or ((getattr(collecting_store, 'whatsapp_number', None) or getattr(collecting_store, 'phone', None)) if collecting_store else None)
                     or None
                 )
@@ -2975,7 +3013,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     reverse=True,
                 )
                 latest_payment = payments[0] if payments else None
-                collected_by_user = getattr(latest_payment, 'collected_by', None) if latest_payment else None
+                collected_by_user = getattr(
+                    latest_payment, 'collected_by', None) if latest_payment else None
                 if not is_own_claim and (not collected_by_user or collected_by_user.pk != user.pk):
                     continue
                 receipt_url = None
@@ -3185,13 +3224,16 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(ledgers__status='Draft').distinct()
 
         user = getattr(self.request, 'user', None)
-        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(user)
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
+            user)
         if is_scoped_co and not is_main_co:
             allocated_claim_ids = list(
-                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+                get_cash_officer_allocated_claims_qs(
+                    user, user_store_ids).values_list('claim_id', flat=True)
             )
             queryset = queryset.filter(
-                Q(is_completed=True) | Q(is_paid=True) | Q(ledgers__status__in=['Approved', 'Paid'])
+                Q(is_completed=True) | Q(is_paid=True) | Q(
+                    ledgers__status__in=['Approved', 'Paid'])
             ).filter(
                 ledgers__bundles__claim_id__in=allocated_claim_ids
             ).distinct()
@@ -3237,7 +3279,8 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
         from .models import PaymentSettings
         pay_settings = PaymentSettings.get_settings()
         for grp_ledger in group.ledgers.all():
-            assign_cash_office_on_ledger_ready(grp_ledger, pay_settings=pay_settings)
+            assign_cash_office_on_ledger_ready(
+                grp_ledger, pay_settings=pay_settings)
 
         serializer = self.get_serializer(group)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -3390,7 +3433,8 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
             from .models import PaymentSettings
             pay_settings = PaymentSettings.get_settings()
             for grp_ledger in group.ledgers.all():
-                assign_cash_office_on_ledger_ready(grp_ledger, pay_settings=pay_settings)
+                assign_cash_office_on_ledger_ready(
+                    grp_ledger, pay_settings=pay_settings)
 
         updated_ledgers = list(get_optimized_ledger_queryset().filter(
             ledger_group=group)) if group else []
@@ -3468,7 +3512,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             scoped_ids = getattr(self, '_scoped_allocated_claim_ids', None)
             if scoped_ids is None:
                 scoped_ids = set(
-                    get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+                    get_cash_officer_allocated_claims_qs(
+                        user, user_store_ids).values_list('claim_id', flat=True)
                 )
             context['scoped_claim_ids'] = scoped_ids
         return context
@@ -3483,7 +3528,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
         allocated_claim_ids = None
         if is_scoped_co and not is_main_co:
             allocated_claim_ids = list(
-                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+                get_cash_officer_allocated_claims_qs(
+                    user, user_store_ids).values_list('claim_id', flat=True)
             )
             self._scoped_allocated_claim_ids = set(allocated_claim_ids)
             queryset = queryset.filter(
@@ -3554,7 +3600,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'approval_instances__action_by'
         )
         if allocated_claim_ids is not None:
-            ledger_expenses_qs = ledger_expenses_qs.filter(claim_id__in=allocated_claim_ids)
+            ledger_expenses_qs = ledger_expenses_qs.filter(
+                claim_id__in=allocated_claim_ids)
 
         ledger_bundles_qs = WorkerClaim.objects.select_related(
             'worker', 'worker__role', 'worker__preferred_collection_store', 'worker__secondary_collection_store',
@@ -3594,7 +3641,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'payment_otps__cash_officer',
         )
         if allocated_claim_ids is not None:
-            ledger_bundles_qs = ledger_bundles_qs.filter(claim_id__in=allocated_claim_ids)
+            ledger_bundles_qs = ledger_bundles_qs.filter(
+                claim_id__in=allocated_claim_ids)
 
         return queryset.select_related(
             'ledger_group',
@@ -4091,11 +4139,14 @@ def _extract_and_validate_receipt_image(request):
             receipt_image = raw_receipt
 
     if receipt_image:
-        allowed_exts = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.heic', '.heif'}
+        allowed_exts = {'.jpg', '.jpeg', '.png',
+                        '.webp', '.gif', '.bmp', '.heic', '.heif'}
         _, ext = os.path.splitext(getattr(receipt_image, 'name', '') or '')
-        content_type = (getattr(receipt_image, 'content_type', '') or '').lower()
+        content_type = (
+            getattr(receipt_image, 'content_type', '') or '').lower()
         if not (content_type.startswith('image/') or ext.lower() in allowed_exts):
-            raise exceptions.ValidationError({'detail': 'Receipt upload must be a valid image file.'})
+            raise exceptions.ValidationError(
+                {'detail': 'Receipt upload must be a valid image file.'})
 
     return receipt_image
 
@@ -4119,10 +4170,12 @@ class PaymentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         queryset = super().get_queryset()
         user = getattr(self.request, 'user', None)
-        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(user)
+        is_scoped_co, is_main_co, user_store_ids = classify_cash_officer_scope(
+            user)
         if is_scoped_co and not is_main_co:
             allocated_claim_ids = list(
-                get_cash_officer_allocated_claims_qs(user, user_store_ids).values_list('claim_id', flat=True)
+                get_cash_officer_allocated_claims_qs(
+                    user, user_store_ids).values_list('claim_id', flat=True)
             )
             q_pay = Q(paid_by=user) | Q(claim_id__in=allocated_claim_ids)
             if user_store_ids:
@@ -4152,20 +4205,24 @@ class PaymentViewSet(viewsets.ModelViewSet):
         if payment_id is not None:
             payment = Payment.objects.select_for_update().filter(pk=payment_id).first()
             if not payment:
-                raise exceptions.ValidationError({'detail': f'Payment #{payment_id} not found.'})
+                raise exceptions.ValidationError(
+                    {'detail': f'Payment #{payment_id} not found.'})
             payments = [payment]
         elif bundle_id is not None:
             bundle = WorkerClaim.objects.select_for_update().filter(pk=bundle_id).first()
             if not bundle:
-                raise exceptions.ValidationError({'detail': f'Bundle #{bundle_id} not found.'})
+                raise exceptions.ValidationError(
+                    {'detail': f'Bundle #{bundle_id} not found.'})
             direct = list(
                 Payment.objects.select_for_update()
                 .filter(claim=bundle)
                 .order_by('-paid_at', '-payment_id')
             )
-            parent_ledger_ids = list(bundle.ledgers.values_list('ledger_id', flat=True))
+            parent_ledger_ids = list(
+                bundle.ledgers.values_list('ledger_id', flat=True))
             if for_delete:
-                direct_with_receipt = [p for p in direct if getattr(p, 'receipt_image', None)]
+                direct_with_receipt = [
+                    p for p in direct if getattr(p, 'receipt_image', None)]
                 if direct_with_receipt:
                     payments = direct_with_receipt
                 elif parent_ledger_ids:
@@ -4174,7 +4231,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                         .filter(ledger_id__in=parent_ledger_ids)
                         .order_by('-paid_at', '-payment_id')
                     )
-                    payments = [p for p in ledger_payments if getattr(p, 'receipt_image', None)]
+                    payments = [p for p in ledger_payments if getattr(
+                        p, 'receipt_image', None)]
             else:
                 if direct:
                     payments = direct
@@ -4190,29 +4248,34 @@ class PaymentViewSet(viewsets.ModelViewSet):
         elif ledger_id is not None:
             ledger = Ledger.objects.select_for_update().filter(pk=ledger_id).first()
             if not ledger:
-                raise exceptions.ValidationError({'detail': f'Ledger #{ledger_id} not found.'})
+                raise exceptions.ValidationError(
+                    {'detail': f'Ledger #{ledger_id} not found.'})
             direct = list(
                 Payment.objects.select_for_update()
                 .filter(ledger=ledger)
                 .order_by('-paid_at', '-payment_id')
             )
             if for_delete:
-                direct_with_receipt = [p for p in direct if getattr(p, 'receipt_image', None)]
+                direct_with_receipt = [
+                    p for p in direct if getattr(p, 'receipt_image', None)]
                 if direct_with_receipt:
                     payments = direct_with_receipt
                 else:
-                    bundle_ids = list(ledger.bundles.values_list('claim_id', flat=True))
+                    bundle_ids = list(
+                        ledger.bundles.values_list('claim_id', flat=True))
                     if bundle_ids:
                         claim_payments = list(
                             Payment.objects.select_for_update()
                             .filter(claim_id__in=bundle_ids)
                             .order_by('-paid_at', '-payment_id')
                         )
-                        payments = [p for p in claim_payments if getattr(p, 'receipt_image', None)]
+                        payments = [p for p in claim_payments if getattr(
+                            p, 'receipt_image', None)]
             else:
                 payments = direct
         else:
-            raise exceptions.ValidationError({'detail': 'Must provide payment_id, bundle_id, or ledger_id.'})
+            raise exceptions.ValidationError(
+                {'detail': 'Must provide payment_id, bundle_id, or ledger_id.'})
 
         return payments, bundle, ledger
 
@@ -4290,11 +4353,15 @@ class PaymentViewSet(viewsets.ModelViewSet):
 
         receipt_image = _extract_and_validate_receipt_image(request)
         if not receipt_image:
-            raise exceptions.ValidationError({'detail': 'Please select a valid signed receipt image to upload.'})
+            raise exceptions.ValidationError(
+                {'detail': 'Please select a valid signed receipt image to upload.'})
 
-        payment_id = _parse_optional_pk(request.data.get('payment_id'), 'payment_id')
-        bundle_id = _parse_optional_pk(request.data.get('bundle_id'), 'bundle_id')
-        ledger_id = _parse_optional_pk(request.data.get('ledger_id'), 'ledger_id')
+        payment_id = _parse_optional_pk(
+            request.data.get('payment_id'), 'payment_id')
+        bundle_id = _parse_optional_pk(
+            request.data.get('bundle_id'), 'bundle_id')
+        ledger_id = _parse_optional_pk(
+            request.data.get('ledger_id'), 'ledger_id')
 
         from django.db import transaction
 
@@ -4321,14 +4388,16 @@ class PaymentViewSet(viewsets.ModelViewSet):
                     raise exceptions.ValidationError({
                         'detail': f"Cannot attach settlement receipt to Bundle #{bundle.claim_id} because its status is '{bundle.status}'."
                     })
-                has_parent_payment = Payment.objects.filter(ledger__in=bundle.ledgers.all()).exists()
+                has_parent_payment = Payment.objects.filter(
+                    ledger__in=bundle.ledgers.all()).exists()
                 recipient_name = (
                     (bundle.worker.get_full_name() or bundle.worker.username)
                     if bundle.worker else None
                 )
                 target_payment = Payment.objects.create(
                     claim=bundle,
-                    amount_paid=Decimal('0.000') if has_parent_payment else bundle.total_claimed_amount,
+                    amount_paid=Decimal(
+                        '0.000') if has_parent_payment else bundle.total_claimed_amount,
                     payment_method='Cash',
                     recipient_name=recipient_name,
                     paid_by=request.user,
@@ -4341,7 +4410,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                         'detail': f"Cannot attach settlement receipt to Ledger #{ledger.ledger_id} because its status is '{ledger.status}'."
                     })
                 recipient_name = (
-                    (ledger.created_by.get_full_name() or ledger.created_by.username)
+                    (ledger.created_by.get_full_name()
+                     or ledger.created_by.username)
                     if getattr(ledger, 'created_by', None) else None
                 )
                 target_payment = Payment.objects.create(
@@ -4355,7 +4425,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                 )
 
             receipt_url = target_payment.receipt_image.url if target_payment.receipt_image else None
-            entity_name = 'WorkerClaim' if target_payment.claim_id else ('Ledger' if target_payment.ledger_id else 'Payment')
+            entity_name = 'WorkerClaim' if target_payment.claim_id else (
+                'Ledger' if target_payment.ledger_id else 'Payment')
             entity_id = target_payment.claim_id or target_payment.ledger_id or target_payment.payment_id
             create_audit_event(
                 entity_name,
@@ -4381,7 +4452,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        req_data = request.data if isinstance(getattr(request, 'data', None), dict) else {}
+        req_data = request.data if isinstance(
+            getattr(request, 'data', None), dict) else {}
 
         def _get_param(name):
             val = req_data.get(name)
@@ -4409,7 +4481,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                     p.save(update_fields=['receipt_image'])
                     deleted_payment_ids.append(p.payment_id)
 
-            entity_name = 'WorkerClaim' if bundle else ('Ledger' if ledger else 'Payment')
+            entity_name = 'WorkerClaim' if bundle else (
+                'Ledger' if ledger else 'Payment')
             entity_id = (
                 (bundle.claim_id if bundle else None)
                 or (ledger.ledger_id if ledger else None)
@@ -4447,11 +4520,14 @@ class PaymentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        bundle_id = _parse_optional_pk(request.data.get('bundle_id'), 'bundle_id')
+        bundle_id = _parse_optional_pk(
+            request.data.get('bundle_id'), 'bundle_id')
         if not bundle_id:
-            raise exceptions.ValidationError({'detail': 'bundle_id is required.'})
+            raise exceptions.ValidationError(
+                {'detail': 'bundle_id is required.'})
 
-        reason = (request.data.get('reason') or request.data.get('remarks') or '').strip() or None
+        reason = (request.data.get('reason') or request.data.get(
+            'remarks') or '').strip() or None
 
         from django.core.exceptions import ValidationError as DjangoValidationError
 
@@ -4480,7 +4556,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
             )
             bundle_data = WorkerClaimSerializer(
                 fresh_bundle,
-                context={'request': request, 'pay_settings': PaymentSettings.get_settings()},
+                context={'request': request,
+                         'pay_settings': PaymentSettings.get_settings()},
             ).data
             return Response(
                 {
@@ -4491,7 +4568,8 @@ class PaymentViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_200_OK,
             )
         except DjangoValidationError as e:
-            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
+            msg = e.messages[0] if hasattr(
+                e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
 
@@ -4602,7 +4680,8 @@ class PaymentSettingsView(APIView):
         pay_settings = PaymentSettings.get_settings()
         prev_default_store_id = pay_settings.default_collection_store_id
 
-        serializer = PaymentSettingsSerializer(pay_settings, data=request.data, partial=partial)
+        serializer = PaymentSettingsSerializer(
+            pay_settings, data=request.data, partial=partial)
         serializer.is_valid(raise_exception=True)
         updated = serializer.save(updated_by=user)
 

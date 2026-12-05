@@ -1393,7 +1393,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
     const handleDeleteExpense = async (expenseId: number) => {
         const expStatus = editingExpense ? resolveExpenseStatus(editingExpense, user) : null;
-        if (expStatus?.isPaid || expStatus?.isApproved) {
+        // if (expStatus?.isPaid || expStatus?.isApproved) {
+        if (expStatus?.isPaid) {
             showError(expStatus.isPaid ? 'Paid expenses cannot be deleted.' : 'Approved expenses cannot be deleted.');
             setEditingExpense(null);
             return;

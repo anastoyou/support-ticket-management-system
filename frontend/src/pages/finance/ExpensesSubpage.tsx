@@ -935,10 +935,10 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       setFormError('Claimed expenses cannot be deleted. Remove from the bundle/claim first.');
       return;
     }
-    if (editingExpense.approved) {
-      setFormError('Approved expenses cannot be deleted.');
-      return;
-    }
+    // if (editingExpense.approved) {
+    //   setFormError('Approved expenses cannot be deleted.');
+    //   return;
+    // }
 
     const confirmed = await confirmPopup({
       preset: 'delete',
@@ -1214,8 +1214,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     const directPending = expDirectInstances.find(a => a.status === 'Pending');
     const globalPending = !exp.approved ? allApprovals.find(a =>
       (a.expense === exp.expense_id ||
-      a.expense_id === exp.expense_id ||
-      (a.target_summary?.type === 'Expense' && a.target_summary?.id === exp.expense_id)) &&
+        a.expense_id === exp.expense_id ||
+        (a.target_summary?.type === 'Expense' && a.target_summary?.id === exp.expense_id)) &&
       a.status === 'Pending'
     ) : undefined;
     const activePending = directPending || globalPending;
@@ -2525,7 +2525,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 : isOdd
                                   ? 'bg-slate-100/90 dark:bg-slate-800/45'
                                   : 'bg-white dark:bg-surface-container-lowest'
-                              }`}
+                                }`}
                             >
                               <td colSpan={15} className="px-4 py-2.5">
                                 <div className={`flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 p-2.5 rounded border ${isOdd
@@ -2691,7 +2691,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                               className={`transition-colors ${isLastActive
                                 ? 'bg-blue-50/40 dark:bg-blue-950/20 border-l-4 border-l-blue-600 dark:border-l-blue-400'
                                 : 'bg-primary/5 dark:bg-primary/10 border-l-4 border-l-primary'
-                              }`}
+                                }`}
                             >
                               <td colSpan={15} className="px-6 py-4 border-b border-outline-variant space-y-4">
                                 {/* Visual Stepper Pipeline */}
