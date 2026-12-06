@@ -160,15 +160,22 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
   const addedTotal = addedExpenses.reduce((acc, curr) => acc + parseFloat(curr.amount || '0'), 0);
   const unaddedTotal = unaddedExpenses.reduce((acc, curr) => acc + parseFloat(curr.amount || '0'), 0);
 
+  // Helper to determine if an expense is approved (including auto-approved types)
+  const isExpenseApproved = (exp: ExpenseItem): boolean => {
+    return (
+      exp.approved === true ||
+      exp.status_display === 'Approved' ||
+      (exp.expense_type as any)?.approve_required === false ||
+      exp.expense_type_detail?.approve_required === false
+    );
+  };
+
   // Actions
   const handleToggleExpense = (exp: ExpenseItem) => {
     const isAlreadyInBundle = currentExpenses.some(c => c.expense_id === exp.expense_id);
     const isSelected = editBundleForm.selectedExpenseIds.includes(exp.expense_id);
 
-    const statusText = (exp.expense_type && (exp.expense_type as any).approve_required === false)
-      ? 'Approved'
-      : (exp.status_display || (exp.approved ? 'Approved' : ((exp.claim?.status === 'Rejected' || exp.claim?.status === 'Rework') ? exp.claim.status : 'Pending Approval')));
-    const isExpApproved = statusText === 'Approved' || exp.approved === true || ((exp.expense_type as any)?.approve_required === false);
+    const isExpApproved = isExpenseApproved(exp);
     const isLockedInLedger = isConnectedToLedger && isAlreadyInBundle;
     const isSelectable = isLockedInLedger ? false : (isAlreadyInBundle || isExpApproved);
 
@@ -190,11 +197,7 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
   const handleAddAllEligible = () => {
     const eligibleToAdd = filteredUnadded.filter(exp => {
       const isAlreadyInBundle = currentExpenses.some(c => c.expense_id === exp.expense_id);
-      const statusText = (exp.expense_type && (exp.expense_type as any).approve_required === false)
-        ? 'Approved'
-        : (exp.status_display || (exp.approved ? 'Approved' : ((exp.claim?.status === 'Rejected' || exp.claim?.status === 'Rework') ? exp.claim.status : 'Pending Approval')));
-      const isExpApproved = statusText === 'Approved' || exp.approved === true || ((exp.expense_type as any)?.approve_required === false);
-      return isAlreadyInBundle || isExpApproved;
+      return isAlreadyInBundle || isExpenseApproved(exp);
     }).map(e => e.expense_id);
 
     if (eligibleToAdd.length === 0) return;
@@ -228,11 +231,7 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
     const isAlreadyInBundle = currentExpenses.some(c => c.expense_id === exp.expense_id);
     const isSelected = editBundleForm.selectedExpenseIds.includes(exp.expense_id);
 
-    const statusText = (exp.expense_type && (exp.expense_type as any).approve_required === false)
-      ? 'Approved'
-      : (exp.status_display || (exp.approved ? 'Approved' : ((exp.claim?.status === 'Rejected' || exp.claim?.status === 'Rework') ? exp.claim.status : 'Pending Approval')));
-
-    const isExpApproved = statusText === 'Approved' || exp.approved === true || ((exp.expense_type as any)?.approve_required === false);
+    const isExpApproved = isExpenseApproved(exp);
     const isLockedInLedger = isConnectedToLedger && isAlreadyInBundle;
     const isSelectable = isLockedInLedger ? false : (isAlreadyInBundle || isExpApproved);
 

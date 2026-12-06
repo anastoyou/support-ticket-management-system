@@ -527,6 +527,17 @@ export const FinanceView: React.FC = () => {
       remarks: bundle.remarks || '',
       selectedExpenseIds: existingIds
     });
+    // Refresh unclaimed expenses so newly approved expenses show up-to-date status
+    if (token) {
+      fetch(`${API_URL}/finance/expense/?is_claimed=false&page_size=all`, {
+        headers: { 'Authorization': `Token ${token}` }
+      })
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (data) setUnclaimedExpenses(parseList(data));
+        })
+        .catch(() => { });
+    }
   };
 
   const handleSaveUpdateBundle = async () => {
