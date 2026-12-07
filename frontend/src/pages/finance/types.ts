@@ -413,6 +413,9 @@ export interface WorkerClaimItem {
     is_completed?: boolean;
     created_at?: string;
   } | null;
+  paid_at?: string;
+  paid_by_detail?: { id: number; username: string; full_name?: string } | null;
+  paid_cash_office_detail?: StoreBriefItem | null;
 }
 
 export interface LedgerGroupItem {
@@ -428,7 +431,6 @@ export interface LedgerGroupItem {
   paid_at?: string;
   paid_by?: number;
   paid_by_detail?: { id: number; username: string; full_name?: string };
-  paid_cash_office_detail?: StoreBriefItem | null;
   payment_method?: string;
   payment_reference?: string;
   payment_remarks?: string;
@@ -461,6 +463,8 @@ export interface LedgerItem {
   bundles: WorkerClaimItem[];
   expenses?: ExpenseItem[];
   payment_receipt_image?: string | null;
+  paid_at?: string;
+  paid_by_detail?: { id: number; username: string; full_name?: string } | null;
   remarks?: string;
 }
 
