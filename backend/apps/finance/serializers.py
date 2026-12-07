@@ -645,6 +645,8 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
     transfer_history = serializers.SerializerMethodField()
     active_otp_status = serializers.SerializerMethodField()
     collected_by_detail = serializers.SerializerMethodField()
+    paid_by_detail = serializers.SerializerMethodField()
+    paid_cash_office_detail = serializers.SerializerMethodField()
     can_current_user_pay = serializers.SerializerMethodField()
     payment_access_reason = serializers.SerializerMethodField()
     can_current_user_transfer = serializers.SerializerMethodField()
@@ -765,6 +767,33 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         payments.sort(key=lambda p: (p.paid_at or timezone.now(), p.payment_id), reverse=True)
         latest = payments[0]
         return serialize_user_summary(getattr(latest, 'collected_by', None))
+
+    def _get_latest_payment(self, obj):
+        payment = obj.payments.select_related('paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
+        if not payment and getattr(obj, 'ledger_id', None):
+            payment = obj.ledger.payments.select_related('paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
+        return payment
+
+    def get_paid_by_detail(self, obj):
+        if obj.status != 'Paid':
+            return None
+        payment = self._get_latest_payment(obj)
+        if payment and payment.paid_by:
+            return serialize_user_summary(payment.paid_by)
+        if getattr(obj, 'ledger', None) and getattr(obj.ledger, 'paid_by', None):
+            return serialize_user_summary(obj.ledger.paid_by)
+        return None
+
+    def get_paid_cash_office_detail(self, obj):
+        if obj.status != 'Paid':
+            return None
+        payment = self._get_latest_payment(obj)
+        if payment and payment.cash_office:
+            return {
+                'store_id': payment.cash_office.store_id,
+                'store_name': payment.cash_office.store_name,
+            }
+        return None
 
     def get_can_current_user_pay(self, obj):
         allowed, _ = self._get_payment_access(obj)

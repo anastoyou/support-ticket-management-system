@@ -1941,6 +1941,12 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
     if (bundleItem.status === 'Paid' || isGroupPaid) {
       const bundleReceiptUrl = getBundleReceiptUrl(cluster, bundleItem);
+      const settledCashOffice = baseBundle?.assigned_cash_office_detail;
+      const settledLocationLabel = settledCashOffice
+        ? settledCashOffice.store_id && settledCashOffice.store_name
+          ? `${settledCashOffice.store_id} — ${settledCashOffice.store_name}`
+          : settledCashOffice.store_name || settledCashOffice.store_id
+        : null;
       return (
         <>
           <span
@@ -1949,9 +1955,17 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                 ? 'h-9 px-3 rounded text-xs font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1.5'
                 : 'px-2 py-0.5 rounded text-[11px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0'
             }
+            title={settledLocationLabel ? `Settled at ${settledLocationLabel}` : 'Settled'}
           >
             <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
             <span>Settled</span>
+            {settledCashOffice?.store_id && (
+              <span className="text-[10px] font-medium text-teal-700/90 dark:text-teal-300/90 inline-flex items-center gap-0.5">
+                <span>•</span>
+                <MapPin className="w-2.5 h-2.5 shrink-0" />
+                <span>{settledCashOffice.store_id}</span>
+              </span>
+            )}
           </span>
           <button
             type="button"

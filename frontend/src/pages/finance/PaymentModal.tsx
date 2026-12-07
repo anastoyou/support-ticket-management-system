@@ -782,6 +782,21 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                           KD {targetAmount.toFixed(3)}
                         </span>
                       </div>
+                      {isAlreadySettled && (claimItem?.paid_by_detail || ledgerItem?.paid_by_detail) && (
+                        <div className="pt-1 text-[11px] font-semibold text-teal-700 dark:text-teal-300 flex items-center gap-1.5 flex-wrap">
+                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Settled by:{' '}
+                            {(claimItem?.paid_by_detail || ledgerItem?.paid_by_detail)?.full_name ||
+                              (claimItem?.paid_by_detail || ledgerItem?.paid_by_detail)?.username}
+                          </span>
+                          {(claimItem?.paid_at || ledgerItem?.paid_at) && (
+                            <span className="text-[10px] font-normal text-teal-600/80 dark:text-teal-400/80">
+                              ({new Date((claimItem?.paid_at || ledgerItem?.paid_at) as string).toLocaleString()})
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {isAlreadySettled &&
                         claimItem?.collected_by_detail &&
                         claimItem.collected_by_detail.id !== claimItem.worker_detail?.id && (
@@ -796,6 +811,112 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                         )}
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Cash Settlement Flow (Bundle -> Auto Location -> Manual / Override -> Cash Officer) */}
+              {isClaim && (
+                <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2 text-xs">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                    Settlement Flow
+                  </div>
+                  {(() => {
+                    const transfers = claimItem?.transfer_history || [];
+                    const isManualTransfer =
+                      claimItem?.cash_office_assignment_mode === 'manual_transfer' ||
+                      Boolean(claimItem?.last_transferred_at) ||
+                      Boolean(claimItem?.assigned_cash_officer) ||
+                      transfers.length > 0;
+                    const firstTransfer = transfers[0];
+                    const lastTransfer = transfers[transfers.length - 1];
+                    const autoOffice =
+                      (isManualTransfer && firstTransfer?.from_cash_office_detail) ||
+                      claimItem?.assigned_cash_office_detail;
+                    const autoOfficeLabel = autoOffice
+                      ? autoOffice.store_id || autoOffice.store_name
+                      : 'Default CO';
+
+                    const manualPerson =
+                      lastTransfer?.to_cash_officer_detail?.full_name ||
+                      lastTransfer?.to_cash_officer_detail?.username ||
+                      claimItem?.assigned_cash_officer_detail?.full_name ||
+                      claimItem?.assigned_cash_officer_detail?.username;
+
+                    const settledOfficer =
+                      claimItem?.paid_by_detail?.full_name ||
+                      claimItem?.paid_by_detail?.username;
+                    const paidOffice = claimItem?.paid_cash_office_detail;
+                    const paidOfficeLabel = paidOffice
+                      ? paidOffice.store_id || paidOffice.store_name
+                      : null;
+
+                    const isOfficeOverride =
+                      Boolean(isAlreadySettled && paidOffice?.store_id && autoOffice?.store_id) &&
+                      paidOffice?.store_id !== autoOffice?.store_id;
+                    const isOfficerOverride =
+                      Boolean(isAlreadySettled && settledOfficer) &&
+                      Boolean(claimItem?.assigned_cash_officer_detail) &&
+                      claimItem?.paid_by_detail?.id !== claimItem?.assigned_cash_officer_detail?.id;
+                    const isOverride = isOfficeOverride || isOfficerOverride;
+
+                    const steps: { label: string; sub?: string; done?: boolean }[] = [
+                      { label: `Bundle #${claimItem?.claim_id}`, done: true },
+                      { label: `Auto (${autoOfficeLabel})`, done: true },
+                    ];
+
+                    if (isManualTransfer) {
+                      steps.push({
+                        label: manualPerson ? `Manual (${manualPerson})` : 'Manual Transfer',
+                        done: true,
+                      });
+                    } else if (isOverride) {
+                      steps.push({
+                        label: paidOfficeLabel ? `Override (${paidOfficeLabel})` : 'Override Cash Office',
+                        done: true,
+                      });
+                    }
+
+                    if (isAlreadySettled) {
+                      steps.push({
+                        label: settledOfficer ? `Cash Officer (${settledOfficer})` : 'Settled',
+                        done: true,
+                      });
+                    } else if (claimItem?.assigned_cash_officer_detail) {
+                      steps.push({
+                        label: `Cash Officer (${
+                          claimItem.assigned_cash_officer_detail.full_name ||
+                          claimItem.assigned_cash_officer_detail.username
+                        })`,
+                        done: false,
+                      });
+                    } else {
+                      steps.push({
+                        label: 'Cash Officer',
+                        done: false,
+                      });
+                    }
+
+                    return (
+                      <div className="flex items-center flex-wrap gap-1.5">
+                        {steps.map((step, idx) => (
+                          <React.Fragment key={idx}>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                step.done
+                                  ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                                  : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
+                              }`}
+                            >
+                              {step.label}
+                            </span>
+                            {idx < steps.length - 1 && (
+                              <span className="text-on-surface-variant font-bold">→</span>
+                            )}
+                          </React.Fragment>
+                        ))}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -966,17 +1087,19 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                         </div>
                       </div>
                     </div>
-                    {claimItem?.assigned_cash_officer_detail && (
+                    {(isAlreadySettled && claimItem?.paid_by_detail) || claimItem?.assigned_cash_officer_detail ? (
                       <div className="text-right">
                         <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
-                          Assigned Officer
+                          {isAlreadySettled && claimItem?.paid_by_detail ? 'Settled By Officer' : 'Assigned Officer'}
                         </div>
                         <div className="font-semibold text-on-surface">
-                          {claimItem.assigned_cash_officer_detail.full_name ||
-                            claimItem.assigned_cash_officer_detail.username}
+                          {isAlreadySettled && claimItem?.paid_by_detail
+                            ? claimItem.paid_by_detail.full_name || claimItem.paid_by_detail.username
+                            : claimItem?.assigned_cash_officer_detail?.full_name ||
+                              claimItem?.assigned_cash_officer_detail?.username}
                         </div>
                       </div>
-                    )}
+                    ) : null}
                   </div>
 
                   {!canPayThisClaim && (

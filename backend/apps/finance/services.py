@@ -2543,9 +2543,6 @@ class PaymentService:
                     actor, bundle, pay_settings=pay_settings
                 )
                 bundle_update_fields = []
-                if cash_office_obj is not None and bundle.assigned_cash_office_id != cash_office_obj.store_id:
-                    bundle.assigned_cash_office = cash_office_obj
-                    bundle_update_fields.append('assigned_cash_office')
                 if bundle.assigned_cash_officer_id and bundle.assigned_cash_officer_id != actor.pk:
                     bundle.assigned_cash_officer = actor
                     bundle_update_fields.append('assigned_cash_officer')

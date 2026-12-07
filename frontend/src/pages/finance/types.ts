@@ -428,6 +428,7 @@ export interface LedgerGroupItem {
   paid_at?: string;
   paid_by?: number;
   paid_by_detail?: { id: number; username: string; full_name?: string };
+  paid_cash_office_detail?: StoreBriefItem | null;
   payment_method?: string;
   payment_reference?: string;
   payment_remarks?: string;
