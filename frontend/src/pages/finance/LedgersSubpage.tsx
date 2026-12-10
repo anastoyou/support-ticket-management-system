@@ -5235,8 +5235,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                               : 'bg-surface-container border-outline-variant/70 hover:bg-surface-container-high hover:border-outline'
                               }`}
                           >
+
                             {/* Card Top: Checkbox, Bundle ID & Amount */}
                             <div className="flex items-start justify-between gap-1.5">
+
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <input
                                   type="checkbox"
@@ -5248,6 +5250,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   Bundle {b.claim_id}
                                 </span>
                               </div>
+                              {b.is_credit_bundle && <span className='inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20'> CREDIT BUNDLE</span>}
                               <span className="font-bold text-emerald-600 dark:text-emerald-400 text-xs shrink-0 whitespace-nowrap">
                                 KD {parseFloat(b.total_claimed_amount).toFixed(3)}
                               </span>

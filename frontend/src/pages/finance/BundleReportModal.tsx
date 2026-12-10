@@ -393,7 +393,7 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
           </div>
           ` : ''}
           <div>
-            <h1 class="report-title">Worker-wise Bundle Verification</h1>
+            <h1 class="report-title">Worker-wise Bundle ${bundle.is_credit_bundle && "(CREDIT BILLS)"} </h1>
             <p class="report-subtitle">${subtitle}</p>
           </div>
           <div style="text-align:right;">
@@ -1250,7 +1250,7 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold text-on-surface dark:text-dark-on-surface tracking-tight">
-                  Worker Bundle Verification Report {bundle.claim_id}
+                  Worker Bundle Verification Report {bundle.is_credit_bundle && "(CREDIT)"}  -  {bundle.claim_id}
                 </h2>
 
               </div>
