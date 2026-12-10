@@ -274,6 +274,9 @@ export const FinanceView: React.FC = () => {
     return () => clearTimeout(handler);
   }, [searchQuery]);
 
+  // Expense & Bundle Credit Bill filter ('ALL' | 'WORKER' | 'CREDIT')
+  const [creditFilter, setCreditFilter] = useState<'ALL' | 'WORKER' | 'CREDIT'>('ALL');
+
   // Expenses server-side pagination state
   const [expensePage, setExpensePage] = useState<number>(1);
   const [expensePageSize, setExpensePageSize] = useState<number>(50);
@@ -293,7 +296,7 @@ export const FinanceView: React.FC = () => {
     if (subpage === 'expenses') {
       setExpensePage(1);
     }
-  }, [subpage, debouncedSearchQuery, statusFilter, bundleFilter, ledgerBatchFilter, expenseWorkerFilter, filterDateFrom, filterDateTo, filterDateType, expensePageSize, expenseOrdering]);
+  }, [subpage, debouncedSearchQuery, statusFilter, bundleFilter, creditFilter, ledgerBatchFilter, expenseWorkerFilter, filterDateFrom, filterDateTo, filterDateType, expensePageSize, expenseOrdering]);
 
   // Bundles server-side pagination state
   const [bundlePage, setBundlePage] = useState<number>(1);
@@ -311,7 +314,7 @@ export const FinanceView: React.FC = () => {
     if (subpage === 'bundles') {
       setBundlePage(1);
     }
-  }, [subpage, debouncedSearchQuery, statusFilter, ledgerFilter, filterDateFrom, filterDateTo, bundlePageSize]);
+  }, [subpage, debouncedSearchQuery, statusFilter, ledgerFilter, creditFilter, filterDateFrom, filterDateTo, bundlePageSize]);
 
   // Ledgers server-side pagination state
   const [ledgerPage, setLedgerPage] = useState<number>(1);
@@ -398,7 +401,7 @@ export const FinanceView: React.FC = () => {
       .then((ps) => {
         if (ps) setPaymentSettings(ps);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [token]);
 
   // Syncing state for newly created bundle row loader
@@ -1000,12 +1003,13 @@ export const FinanceView: React.FC = () => {
         const batchQuery = (ledgerBatchFilter && ledgerBatchFilter !== 'ALL') ? `&ledger_batch=${encodeURIComponent(ledgerBatchFilter)}` : '';
         const statusQuery = (statusFilter && statusFilter !== 'ALL') ? `&status=${encodeURIComponent(statusFilter)}` : '';
         const bundleQuery = (bundleFilter && bundleFilter !== 'ALL') ? `&bundle_filter=${encodeURIComponent(bundleFilter)}` : '';
+        const creditQuery = (creditFilter && creditFilter !== 'ALL') ? `&credit_filter=${encodeURIComponent(creditFilter)}` : '';
         const workerQuery = (expenseWorkerFilter && expenseWorkerFilter !== 'ALL') ? `&worker=${encodeURIComponent(expenseWorkerFilter)}` : '';
         const searchParam = debouncedSearchQuery ? `&search=${encodeURIComponent(debouncedSearchQuery)}` : '';
         const paginationParams = `&page=${expensePage}&page_size=${expensePageSize}`;
         const orderingParam = expenseOrdering ? `&ordering=${encodeURIComponent(expenseOrdering)}` : '';
 
-        const resExp = await fetch(`${API_URL}/finance/expense/?${paginationParams}${dateParams}${dateTypeQuery}${batchQuery}${statusQuery}${bundleQuery}${workerQuery}${searchParam}${orderingParam}`, { headers, signal });
+        const resExp = await fetch(`${API_URL}/finance/expense/?${paginationParams}${dateParams}${dateTypeQuery}${batchQuery}${statusQuery}${bundleQuery}${creditQuery}${workerQuery}${searchParam}${orderingParam}`, { headers, signal });
         if (signal.aborted) return;
         if (resExp.ok) {
           const expData = await resExp.json();
@@ -1046,6 +1050,9 @@ export const FinanceView: React.FC = () => {
         }
         if (ledgerFilter !== 'ALL') {
           claimsUrl += `&ledger_filter=${encodeURIComponent(ledgerFilter)}`;
+        }
+        if (creditFilter !== 'ALL') {
+          claimsUrl += `&credit_filter=${encodeURIComponent(creditFilter)}`;
         }
         if (debouncedSearchQuery) {
           claimsUrl += `&search=${encodeURIComponent(debouncedSearchQuery)}`;
@@ -1207,6 +1214,7 @@ export const FinanceView: React.FC = () => {
     debouncedSearchQuery,
     statusFilter,
     bundleFilter,
+    creditFilter,
     expenseWorkerFilter,
     ledgerFilter,
     expensePage,
@@ -1477,8 +1485,11 @@ export const FinanceView: React.FC = () => {
   }, [payments, filterDateFrom, filterDateTo, searchQuery]);
 
   const uniqueExpenseWorkers = useMemo(() => {
-    const map = new Map<number, {
+    const map = new Map<string, {
       id: number;
+      card_key?: string;
+      is_credit_payee?: boolean;
+      role_name?: string;
       name: string;
       username: string;
       employee_no?: string;
@@ -1491,26 +1502,32 @@ export const FinanceView: React.FC = () => {
     unclaimedExpenses.forEach((exp) => {
       if (exp.is_claimed || exp.claim) return;
       if (!isWithinDateRange(exp.expense_date, expenseFilterFrom, expenseFilterTo)) return;
-      const workerId = getUserId(exp.worker) ?? getUserId(exp.worker_detail) ?? getUserId((exp as any).added_by);
-      if (workerId !== null) {
-        const workerObj = typeof exp.worker === 'object' && exp.worker ? exp.worker : (exp.worker_detail || (exp as any).added_by);
-        const displayName = workerObj?.full_name || workerObj?.username || `Worker ${workerId}`;
+      const isCreditExp = Boolean(exp.is_credit && (exp.credit_assigned_to || exp.credit_assigned_to_detail));
+      const payeeId = isCreditExp
+        ? (getUserId(exp.credit_assigned_to) ?? getUserId(exp.credit_assigned_to_detail))
+        : (getUserId(exp.worker) ?? getUserId(exp.worker_detail) ?? getUserId((exp as any).added_by));
+      if (payeeId !== null) {
+        const cardKey = isCreditExp ? `credit-${payeeId}` : `worker-${payeeId}`;
+        const workerObj = isCreditExp
+          ? (exp.credit_assigned_to_detail || (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to : null))
+          : (typeof exp.worker === 'object' && exp.worker ? exp.worker : (exp.worker_detail || (exp as any).added_by));
+        const displayName = workerObj?.full_name || workerObj?.username || (isCreditExp ? `Office Staff ${payeeId}` : `Worker ${payeeId}`);
         const deptName = (exp.ticket_details as any)?.department_name || (exp.expense_type_detail as any)?.department_name || (exp.expense_type as any)?.department?.department_name || 'General Maintenance';
         const amt = parseFloat(exp.amount || '0');
-        const profImg = workerObj?.profile_image || (typeof exp.worker === 'object' ? exp.worker?.profile_image : null) || exp.worker_detail?.profile_image || null;
-        const subDepts = (workerObj as any)?.sub_departments || (typeof exp.worker === 'object' ? (exp.worker as any)?.sub_departments : null) || (exp.worker_detail as any)?.sub_departments || [];
+        const profImg = workerObj?.profile_image || null;
+        const subDepts = (workerObj as any)?.sub_departments || [];
         const isEligible = (exp.expense_type && (exp.expense_type as any).approve_required === false) ||
           (exp.expense_type_detail && (exp.expense_type_detail as any).approve_required === false) ||
           exp.approved === true || (exp.approved as any) === 'true' || (exp.approved as any) === 1 ||
           exp.status_display === 'Approved';
 
-        const existing = map.get(workerId);
+        const existing = map.get(cardKey);
         if (existing) {
           if (isEligible) {
             existing.unclaimed_count += 1;
             existing.unclaimed_total += amt;
           }
-          if (workerObj?.full_name && (!existing.name || existing.name.startsWith('Worker ') || existing.name === existing.username)) {
+          if (workerObj?.full_name && (!existing.name || existing.name.startsWith('Worker ') || existing.name.startsWith('Office Staff ') || existing.name === existing.username)) {
             existing.name = workerObj.full_name;
           }
           if (!existing.employee_no && workerObj?.employee_no) {
@@ -1529,8 +1546,11 @@ export const FinanceView: React.FC = () => {
             existing.sub_departments = subDepts;
           }
         } else {
-          map.set(workerId, {
-            id: workerId,
+          map.set(cardKey, {
+            id: payeeId,
+            card_key: cardKey,
+            is_credit_payee: isCreditExp,
+            role_name: (workerObj as any)?.role || (isCreditExp ? 'Office Administrator' : ''),
             name: displayName,
             username: workerObj?.username || '',
             employee_no: workerObj?.employee_no || '',
@@ -1648,9 +1668,18 @@ export const FinanceView: React.FC = () => {
     setErrorMessage(null);
 
     const firstSelected = unclaimedExpenses.find(e => selectedExpenseIds.includes(e.expense_id));
-    const firstWorkerObj = firstSelected ? (typeof firstSelected.worker === 'object' ? firstSelected.worker : firstSelected.worker_detail) : null;
-    const targetWorkerId = selectedWorkerId ?? (getUserId(firstSelected?.worker) ?? getUserId(firstSelected?.worker_detail) ?? getUserId((firstSelected as any)?.added_by));
-    const workerName = firstWorkerObj?.full_name || firstWorkerObj?.username || expenseSearchWorker || 'Worker';
+    const isCreditSelected = Boolean(firstSelected?.is_credit);
+    const firstPayeeObj = firstSelected
+      ? (isCreditSelected
+        ? (firstSelected.credit_assigned_to_detail || (typeof firstSelected.credit_assigned_to === 'object' ? firstSelected.credit_assigned_to : null))
+        : (typeof firstSelected.worker === 'object' ? firstSelected.worker : firstSelected.worker_detail))
+      : null;
+    const targetWorkerId = selectedWorkerId ?? (
+      isCreditSelected
+        ? (getUserId(firstSelected?.credit_assigned_to) ?? getUserId(firstSelected?.credit_assigned_to_detail))
+        : (getUserId(firstSelected?.worker) ?? getUserId(firstSelected?.worker_detail) ?? getUserId((firstSelected as any)?.added_by))
+    );
+    const workerName = firstPayeeObj?.full_name || firstPayeeObj?.username || expenseSearchWorker || 'Worker';
 
     try {
       const res = await fetch(`${API_URL}/finance/claim/create-bundle/`, {
@@ -1904,7 +1933,8 @@ export const FinanceView: React.FC = () => {
     customComments?: string,
     customApp?: ApprovalInstanceItem,
     customLedgerGroupId?: number | string | null,
-    customNewGroupName?: string
+    customNewGroupName?: string,
+    customMarkAsCredit?: boolean
   ) => {
     const targetApp = customApp || showApprovalModal;
     if (!targetApp) return;
@@ -1932,6 +1962,9 @@ export const FinanceView: React.FC = () => {
       }
       if (customNewGroupName && customNewGroupName.trim()) {
         bodyPayload.new_group_name = customNewGroupName.trim();
+      }
+      if (typeof customMarkAsCredit === 'boolean') {
+        bodyPayload.mark_as_credit = customMarkAsCredit;
       }
 
       if (isDirectExp && expId) {
@@ -2090,10 +2123,10 @@ export const FinanceView: React.FC = () => {
     setShowPaymentModal((prev) =>
       prev
         ? ({
-            ...prev,
-            payment_receipt_image: updatedReceiptUrl,
-            receipt_image: updatedReceiptUrl,
-          } as any)
+          ...prev,
+          payment_receipt_image: updatedReceiptUrl,
+          receipt_image: updatedReceiptUrl,
+        } as any)
         : null
     );
 
@@ -2321,15 +2354,15 @@ export const FinanceView: React.FC = () => {
       setShowPaymentModal((prev) =>
         prev
           ? ({
-              ...prev,
-              status: 'Paid',
-              is_paid: true,
-              payment_receipt_image: settledReceiptUrl ?? (prev as any).payment_receipt_image,
-              receipt_image: settledReceiptUrl ?? (prev as any).receipt_image,
-              collected_by_detail:
-                data?.collected_by_detail ?? (prev as any).collected_by_detail ?? null,
-              active_otp_status: { has_active_otp: false },
-            } as any)
+            ...prev,
+            status: 'Paid',
+            is_paid: true,
+            payment_receipt_image: settledReceiptUrl ?? (prev as any).payment_receipt_image,
+            receipt_image: settledReceiptUrl ?? (prev as any).receipt_image,
+            collected_by_detail:
+              data?.collected_by_detail ?? (prev as any).collected_by_detail ?? null,
+            active_otp_status: { has_active_otp: false },
+          } as any)
           : null
       );
       await fetchData(true, true);
@@ -2845,6 +2878,31 @@ export const FinanceView: React.FC = () => {
                   { value: 'NOT_IN_BUNDLE', label: 'Not in Bundle (Unclaimed)' },
                 ]}
                 placeholder="Bundle Filter"
+              />
+            </div>
+          )}
+
+          {/* Credit Bill vs Worker Expense Filter (Expenses & Bundles subpages) */}
+          {(subpage === 'expenses' || subpage === 'bundles') && (
+            <div className="w-full sm:w-44 lg:w-48 shrink-0">
+              <SearchableSelect
+                value={creditFilter}
+                onChange={(val) => setCreditFilter((val as 'ALL' | 'WORKER' | 'CREDIT') || 'ALL')}
+                className="w-full h-9 bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary transition-colors shadow-2xs"
+                options={
+                  subpage === 'bundles'
+                    ? [
+                      { value: 'ALL', label: 'All Bundle Types' },
+                      { value: 'WORKER', label: 'Worker Reimbursements' },
+                      { value: 'CREDIT', label: 'Credit Bills' },
+                    ]
+                    : [
+                      { value: 'ALL', label: 'All Bill Types' },
+                      { value: 'WORKER', label: 'Worker Expenses' },
+                      { value: 'CREDIT', label: 'Credit Bills (Office)' },
+                    ]
+                }
+                placeholder="Bill Type"
               />
             </div>
           )}

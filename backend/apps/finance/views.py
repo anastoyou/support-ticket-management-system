@@ -30,8 +30,22 @@ from .services import (
     create_audit_event, resolve_worker_collection_store,
     assign_default_cash_office_on_approval, _is_finance_admin,
     _is_cash_officer_capable, classify_cash_officer_scope,
-    get_cash_officer_allocated_claim_q, get_cash_officer_allocated_claims_qs
+    get_cash_officer_allocated_claim_q, get_cash_officer_allocated_claims_qs,
+    apply_expense_credit_mark, _is_office_admin_or_finance_admin, is_credit_claim
 )
+
+
+def _parse_optional_bool(val):
+    if val is None or val == '':
+        return None
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ('true', '1', 'yes', 'on'):
+        return True
+    if s in ('false', '0', 'no', 'off'):
+        return False
+    return None
 
 
 class FinancePagination(PageNumberPagination):
@@ -244,6 +258,35 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             elif bundle_filter.upper() == 'NOT_IN_BUNDLE':
                 queryset = queryset.filter(
                     is_claimed=False, claim__isnull=True)
+
+        is_credit_param = _parse_optional_bool(
+            self.request.query_params.get("is_credit")
+        )
+        if is_credit_param is not None:
+            queryset = queryset.filter(is_credit=is_credit_param)
+
+        credit_filter = self.request.query_params.get("credit_filter")
+        if credit_filter and credit_filter.upper() != 'ALL':
+            cf_upper = credit_filter.upper().strip()
+            if cf_upper in ('CREDIT', 'CREDIT_BILLS', 'OFFICE_CREDIT'):
+                queryset = queryset.filter(is_credit=True)
+            elif cf_upper in ('WORKER', 'REGULAR', 'WORKER_EXPENSES'):
+                queryset = queryset.filter(is_credit=False)
+
+        credit_assigned_to_param = self.request.query_params.get("credit_assigned_to")
+        if credit_assigned_to_param and str(credit_assigned_to_param).isdigit():
+            queryset = queryset.filter(
+                is_credit=True,
+                credit_assigned_to_id=int(credit_assigned_to_param),
+            )
+
+        payee_param = self.request.query_params.get("payee")
+        if payee_param and str(payee_param).isdigit():
+            payee_id = int(payee_param)
+            queryset = queryset.filter(
+                Q(is_credit=False, worker_id=payee_id)
+                | Q(is_credit=True, credit_assigned_to_id=payee_id)
+            )
 
         approved = self.request.query_params.get("approved")
         if approved is not None:
@@ -500,6 +543,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 Q(worker__last_name__icontains=search) |
                 Q(added_by__full_name__icontains=search) |
                 Q(added_by__username__icontains=search) |
+                Q(credit_assigned_to__full_name__icontains=search) |
+                Q(credit_assigned_to__username__icontains=search) |
+                Q(credit_assigned_to__employee_no__icontains=search) |
                 Q(ticket__allocations__worker__full_name__icontains=search) |
                 Q(ticket__allocations__worker__username__icontains=search) |
                 Q(remarks__icontains=search) |
@@ -575,6 +621,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             'expense_type__department',
             'responsible_store',
             'added_by',
+            'credit_assigned_to',
+            'credit_assigned_to__role',
+            'credit_marked_by',
+            'credit_marked_by__role',
             'claim'
         ).prefetch_related(
             'receipts',
@@ -751,6 +801,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         # 'APPROVED', 'REJECTED', 'REWORK'
         action_name = request.data.get('action', 'APPROVED')
         comments = request.data.get('comments') or request.data.get('remarks')
+        mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
+        credit_assigned_to = request.data.get('credit_assigned_to')
         user = request.user
 
         pending_instance = expense.approval_instances.filter(
@@ -763,6 +815,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     actor=user,
                     action=action_name,
                     comments=comments,
+                    mark_as_credit=mark_as_credit,
+                    credit_assigned_to=credit_assigned_to,
                     ip_address=request.META.get('REMOTE_ADDR')
                 )
                 self._refresh_expense_for_serialization(expense)
@@ -789,6 +843,21 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             expense.approved = True
             expense.approved_by = user
             expense.save(update_fields=['approved', 'approved_by'])
+            if mark_as_credit is not None:
+                from django.core.exceptions import ValidationError as DjangoValidationError
+                try:
+                    apply_expense_credit_mark(
+                        expense,
+                        actor=user,
+                        is_credit=mark_as_credit,
+                        credit_assigned_to=credit_assigned_to,
+                        ip_address=request.META.get('REMOTE_ADDR'),
+                        create_audit=True,
+                    )
+                except DjangoValidationError as e:
+                    msg = e.messages[0] if hasattr(
+                        e, 'messages') and e.messages else str(e)
+                    raise exceptions.ValidationError({'detail': msg})
             # Update any rework instance to approved so approval records reflect completion
             rework_inst = expense.approval_instances.filter(
                 status='Rework').order_by('-actioned_at', '-created_at').first()
@@ -821,10 +890,65 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         self._refresh_expense_for_serialization(expense)
         return Response({'status': 'success', 'expense': ExpenseSerializer(expense, context={'request': request}).data}, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['post'], url_path='mark-credit')
+    def mark_credit(self, request, pk=None):
+        expense = self.get_object()
+        user = request.user
+        raw_is_credit = request.data.get('is_credit', True)
+        parsed_is_credit = _parse_optional_bool(raw_is_credit)
+        if parsed_is_credit is None:
+            parsed_is_credit = True
+        credit_assigned_to = request.data.get('credit_assigned_to')
+
+        is_approved_or_auto = bool(
+            expense.approved
+            or (expense.expense_type and not expense.expense_type.approve_required)
+        )
+        if parsed_is_credit and not is_approved_or_auto:
+            raise exceptions.ValidationError({
+                'detail': 'Only approved expenses can be marked as a Credit Bill. Use "Approve as Credit" to approve and mark it in one step.'
+            })
+
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        try:
+            apply_expense_credit_mark(
+                expense,
+                actor=user,
+                is_credit=parsed_is_credit,
+                credit_assigned_to=credit_assigned_to,
+                ip_address=request.META.get('REMOTE_ADDR'),
+                create_audit=True,
+            )
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(
+                e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+        self._refresh_expense_for_serialization(expense)
+        assignee_name = (
+            (expense.credit_assigned_to.full_name or expense.credit_assigned_to.username)
+            if expense.credit_assigned_to else ''
+        )
+        message = (
+            f"Expense #{expense.expense_id} marked as Credit Bill (Payable to {assignee_name} at Main Cash Office)."
+            if parsed_is_credit
+            else f"Expense #{expense.expense_id} unmarked from Credit Bill (Reverted to Worker expense)."
+        )
+        return Response(
+            {
+                'status': 'success',
+                'message': message,
+                'expense': ExpenseSerializer(expense, context={'request': request}).data,
+            },
+            status=status.HTTP_200_OK,
+        )
+
     @action(detail=False, methods=['post'], url_path='bulk-approve')
     def bulk_approve_expenses(self, request):
         expense_ids = request.data.get('expense_ids', [])
         comments = request.data.get('comments', 'Bulk approved')
+        mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
+        credit_assigned_to = request.data.get('credit_assigned_to')
         user = request.user
 
         if not expense_ids or not isinstance(expense_ids, list):
@@ -888,6 +1012,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                         actor=user,
                         action='APPROVED',
                         comments=comments,
+                        mark_as_credit=mark_as_credit,
+                        credit_assigned_to=credit_assigned_to,
                         ip_address=request.META.get('REMOTE_ADDR')
                     )
                     success_count += 1
@@ -900,6 +1026,15 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     expense.approved = True
                     expense.approved_by = user
                     expense.save(update_fields=['approved', 'approved_by'])
+                    if mark_as_credit is not None:
+                        apply_expense_credit_mark(
+                            expense,
+                            actor=user,
+                            is_credit=mark_as_credit,
+                            credit_assigned_to=credit_assigned_to,
+                            ip_address=request.META.get('REMOTE_ADDR'),
+                            create_audit=True,
+                        )
                     rework_inst = expense.approval_instances.filter(
                         status='Rework').order_by('-actioned_at', '-created_at').first()
                     if rework_inst:
@@ -2171,6 +2306,20 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         if worker_param:
             queryset = queryset.filter(worker_id=worker_param)
 
+        is_credit_bundle_param = _parse_optional_bool(
+            self.request.query_params.get("is_credit_bundle")
+        )
+        if is_credit_bundle_param is not None:
+            queryset = queryset.filter(is_credit_bundle=is_credit_bundle_param)
+
+        credit_filter = self.request.query_params.get("credit_filter")
+        if credit_filter and credit_filter.upper() != 'ALL':
+            cf_upper = credit_filter.upper().strip()
+            if cf_upper in ('CREDIT', 'CREDIT_BILLS', 'OFFICE_CREDIT'):
+                queryset = queryset.filter(is_credit_bundle=True)
+            elif cf_upper in ('WORKER', 'REGULAR', 'WORKER_EXPENSES'):
+                queryset = queryset.filter(is_credit_bundle=False)
+
         ordering = self.request.query_params.get("ordering")
         if bundle_id:
             order_fields = ['search_priority'] + \
@@ -2232,6 +2381,9 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     'expense_type__department',
                     'responsible_store',
                     'added_by',
+                    'credit_assigned_to',
+                    'credit_assigned_to__role',
+                    'credit_marked_by',
                     'claim'
                 ).prefetch_related(
                     'receipts',
@@ -2298,8 +2450,10 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         dept_param = request.query_params.get(
             'department') or request.query_params.get('department_id')
 
-        # Query all unclaimed expenses for count/total aggregation
-        exp_qs = Expense.objects.filter(is_claimed=False, claim__isnull=True)
+        # 1. Regular Worker Pool (is_credit=False): technician out-of-pocket expenses ONLY
+        exp_qs = Expense.objects.filter(
+            is_claimed=False, claim__isnull=True, is_credit=False
+        )
         if from_date:
             exp_qs = exp_qs.filter(expense_date__gte=from_date)
         if to_date:
@@ -2315,6 +2469,21 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             exp_qs = exp_qs.filter(worker_id__in=tech_ids_dept)
         elif user and not user.is_anonymous and not getattr(user, 'is_superuser', False) and not is_management_or_admin and not has_finance_perms:
             exp_qs = exp_qs.filter(worker=user)
+
+        batch_sub_dept_ids = None
+        if ledger_batch_id and str(ledger_batch_id).upper() != 'ALL':
+            try:
+                batch = LedgerBatch.objects.filter(
+                    pk=int(ledger_batch_id)).first()
+                if batch:
+                    batch_sub_dept_ids = list(batch.sub_departments.values_list(
+                        'sub_department_id', flat=True))
+                    exp_qs = exp_qs.filter(
+                        Q(ticket__nature__sub_department_id__in=batch_sub_dept_ids)
+                        | Q(worker__sub_departments__sub_department_id__in=batch_sub_dept_ids)
+                    ).distinct()
+            except Exception:
+                pass
 
         is_eligible_q = Q(approved=True) | Q(
             expense_type__approve_required=False)
@@ -2332,14 +2501,14 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         agg_map = {item['worker_id']: item for item in aggregated}
         worker_ids_with_expenses = list(agg_map.keys())
 
-        # Base query for all technicians (role contains technician/worker OR anyone who has expenses)
+        # Base query for all technicians (role contains technician/worker OR anyone who has regular expenses)
         tech_filter = Q(role__role_name__icontains='technician') | Q(
             role__role_name__icontains='worker')
         if worker_ids_with_expenses:
             tech_filter |= Q(pk__in=worker_ids_with_expenses)
 
         tech_users = CustomUser.objects.filter(
-            tech_filter).prefetch_related('sub_departments')
+            tech_filter).select_related('role').prefetch_related('sub_departments')
 
         # Strictly restrict to requesting user's department
         if user_dept_ids:
@@ -2362,17 +2531,9 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 Q(employee_no__icontains=search)
             )
 
-        if ledger_batch_id and str(ledger_batch_id).upper() != 'ALL':
-            try:
-                batch = LedgerBatch.objects.filter(
-                    pk=int(ledger_batch_id)).first()
-                if batch:
-                    sub_dept_ids = list(batch.sub_departments.values_list(
-                        'sub_department_id', flat=True))
-                    tech_users = tech_users.filter(
-                        sub_departments__sub_department_id__in=sub_dept_ids)
-            except Exception:
-                pass
+        if batch_sub_dept_ids is not None:
+            tech_users = tech_users.filter(
+                sub_departments__sub_department_id__in=batch_sub_dept_ids)
 
         results = []
         for u in tech_users:
@@ -2391,6 +2552,9 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             results.append({
                 'id': w_id,
                 'user_id': w_id,
+                'card_key': f"worker-{w_id}",
+                'is_credit_payee': False,
+                'role_name': u.role.role_name if getattr(u, 'role', None) else '',
                 'name': u.full_name or u.username or f"Worker {w_id}",
                 'username': u.username or '',
                 'employee_no': u.employee_no or '',
@@ -2402,10 +2566,120 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 'total_unclaimed_amount': float(agg_item.get('total_amount') or 0),
             })
 
-        # Sort: technicians with unclaimed expenses first, then alphabetically by name
+        # 2. Office Administrator Credit Bill Pool (is_credit=True, payable at Main Cash Office)
+        credit_qs = Expense.objects.filter(
+            is_claimed=False,
+            claim__isnull=True,
+            is_credit=True,
+            credit_assigned_to__isnull=False,
+        )
+        if from_date:
+            credit_qs = credit_qs.filter(expense_date__gte=from_date)
+        if to_date:
+            credit_qs = credit_qs.filter(expense_date__lte=to_date)
+
+        if user_dept_ids:
+            credit_qs = credit_qs.filter(
+                Q(ticket__department_id__in=user_dept_ids)
+                | Q(ticket__nature__sub_department__department_id__in=user_dept_ids)
+                | Q(expense_type__department_id__in=user_dept_ids)
+                | Q(worker__sub_departments__department_id__in=user_dept_ids)
+                | (Q(credit_assigned_to=user) if user and not user.is_anonymous else Q())
+            ).distinct()
+        elif dept_param and str(dept_param).upper() != 'ALL':
+            credit_qs = credit_qs.filter(
+                Q(ticket__department_id=dept_param)
+                | Q(ticket__nature__sub_department__department_id=dept_param)
+                | Q(expense_type__department_id=dept_param)
+                | Q(worker__sub_departments__department_id=dept_param)
+            ).distinct()
+        elif user and not user.is_anonymous and not getattr(user, 'is_superuser', False) and not is_management_or_admin and not has_finance_perms:
+            credit_qs = credit_qs.filter(credit_assigned_to=user)
+
+        if batch_sub_dept_ids is not None:
+            credit_qs = credit_qs.filter(
+                ticket__nature__sub_department_id__in=batch_sub_dept_ids
+            )
+
+        credit_aggregated = list(
+            credit_qs.values('credit_assigned_to_id').annotate(
+                eligible_count=Count('expense_id', filter=is_eligible_q),
+                eligible_total=Coalesce(Sum('amount', filter=is_eligible_q), Value(
+                    Decimal('0.000'), output_field=DecimalField())),
+                total_count=Count('expense_id'),
+                total_amount=Coalesce(Sum('amount'), Value(
+                    Decimal('0.000'), output_field=DecimalField()))
+            )
+        )
+        credit_agg_map = {item['credit_assigned_to_id']: item for item in credit_aggregated if item['credit_assigned_to_id']}
+
+        if credit_agg_map:
+            # Map each credit payee to the sub_departments of their unclaimed credit tickets so Ledger Batch filtering works seamlessly
+            credit_subdept_map = {}
+            for row in credit_qs.values(
+                'credit_assigned_to_id',
+                'ticket__nature__sub_department_id',
+                'ticket__nature__sub_department__sub_department_name',
+            ).distinct():
+                cid = row.get('credit_assigned_to_id')
+                sd_id = row.get('ticket__nature__sub_department_id')
+                sd_name = row.get('ticket__nature__sub_department__sub_department_name')
+                if cid and sd_id:
+                    credit_subdept_map.setdefault(cid, {})[sd_id] = sd_name or f"SubDept #{sd_id}"
+
+            credit_users = CustomUser.objects.filter(
+                pk__in=list(credit_agg_map.keys())
+            ).select_related('role').prefetch_related('sub_departments')
+
+            if search:
+                credit_users = credit_users.filter(
+                    Q(first_name__icontains=search) |
+                    Q(last_name__icontains=search) |
+                    Q(full_name__icontains=search) |
+                    Q(username__icontains=search) |
+                    Q(employee_no__icontains=search) |
+                    Q(role__role_name__icontains=search)
+                )
+
+            for cu in credit_users:
+                c_id = cu.pk
+                c_agg = credit_agg_map.get(c_id, {})
+                prof_img = cu.profile_image.name if cu.profile_image else None
+                if prof_img and not prof_img.startswith('http') and not prof_img.startswith('/'):
+                    prof_img = f"/media/{prof_img}"
+
+                merged_subdepts = {
+                    sd.sub_department_id: sd.sub_department_name
+                    for sd in cu.sub_departments.all()
+                }
+                for sd_id, sd_name in credit_subdept_map.get(c_id, {}).items():
+                    merged_subdepts[sd_id] = sd_name
+
+                results.append({
+                    'id': c_id,
+                    'user_id': c_id,
+                    'card_key': f"credit-{c_id}",
+                    'is_credit_payee': True,
+                    'role_name': cu.role.role_name if getattr(cu, 'role', None) else 'Office Administrator',
+                    'name': cu.full_name or cu.username or f"Office Staff {c_id}",
+                    'username': cu.username or '',
+                    'employee_no': cu.employee_no or '',
+                    'profile_image': prof_img,
+                    'sub_departments': [
+                        {'sub_department_id': sid, 'sub_department_name': sname}
+                        for sid, sname in merged_subdepts.items()
+                    ],
+                    'unclaimed_count': c_agg.get('eligible_count', 0),
+                    'unclaimed_total': float(c_agg.get('eligible_total') or 0),
+                    'total_unclaimed_count': c_agg.get('total_count', 0),
+                    'total_unclaimed_amount': float(c_agg.get('total_amount') or 0),
+                })
+
+        # Sort: payees with unclaimed eligible expenses first, then credit pools / alphabetical
         results.sort(key=lambda x: (
             -x['unclaimed_count'],
             -x.get('total_unclaimed_count', 0),
+            0 if x.get('is_credit_payee') else 1,
             x['name'].lower()
         ))
 
@@ -2897,12 +3171,16 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
 
         for claim in worker_claims:
             claim_worker = getattr(claim, 'worker', None)
-            claim_eff_store = (
-                resolve_worker_collection_store(
-                    claim_worker, pay_settings=pay_settings)
-                if claim_worker else eff_store
-            )
-            collecting_store = claim.assigned_cash_office or claim_eff_store
+            claim_is_credit = bool(getattr(claim, 'is_credit_bundle', False))
+            if claim_is_credit:
+                collecting_store = pay_settings.default_collection_store or claim.assigned_cash_office
+            else:
+                claim_eff_store = (
+                    resolve_worker_collection_store(
+                        claim_worker, pay_settings=pay_settings)
+                    if claim_worker else eff_store
+                )
+                collecting_store = claim.assigned_cash_office or claim_eff_store
             is_own_claim = (claim.worker_id == user.pk)
             orig_worker_name = (
                 (claim_worker.full_name or claim_worker.username)
@@ -2959,6 +3237,7 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 )
                 waiting_bundles.append({
                     'claim_id': claim.claim_id,
+                    'is_credit_bundle': claim_is_credit,
                     'status': claim.status,
                     'status_label': 'Waiting in CO',
                     'total_claimed_amount': str(claim.total_claimed_amount),
@@ -3031,6 +3310,7 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                 )
                 paid_history.append({
                     'claim_id': claim.claim_id,
+                    'is_credit_bundle': claim_is_credit,
                     'payment_id': latest_payment.payment_id if latest_payment else None,
                     'status': claim.status,
                     'total_claimed_amount': str(claim.total_claimed_amount),
@@ -3125,7 +3405,7 @@ def get_optimized_ledger_queryset():
             'expenses',
             queryset=Expense.objects.select_related(
                 'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'claim'
+                'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
             ).prefetch_related('receipts')
         ),
         Prefetch(
@@ -3142,7 +3422,7 @@ def get_optimized_ledger_queryset():
                     'expenses',
                     queryset=Expense.objects.select_related(
                         'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                        'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by'
+                        'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role'
                     ).prefetch_related('receipts')
                 ),
                 'approval_instances__step__assigned_role',
@@ -3592,7 +3872,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
 
         ledger_expenses_qs = Expense.objects.select_related(
             'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'claim'
+            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
         ).prefetch_related(
             'receipts', 'worker__sub_departments', 'ledgers',
             'approval_instances__step__assigned_role',
@@ -3618,7 +3898,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
                 'expenses',
                 queryset=Expense.objects.select_related(
                     'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                    'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'claim'
+                    'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
                 ).prefetch_related(
                     'receipts', 'worker__sub_departments', 'ledgers',
                     'approval_instances__step__assigned_role',
@@ -3998,6 +4278,8 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         ledger_group_id = request.data.get('ledger_group_id')
         new_group_name = request.data.get(
             'new_group_name') or request.data.get('new_ledger_group_name')
+        mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
+        credit_assigned_to = request.data.get('credit_assigned_to')
 
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
@@ -4037,6 +4319,8 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
                 comments=comments,
                 ledger_group_id=ledger_group_id,
                 new_group_name=new_group_name,
+                mark_as_credit=mark_as_credit,
+                credit_assigned_to=credit_assigned_to,
                 ip_address=request.META.get('REMOTE_ADDR')
             )
             act_inst = instance or target_instance

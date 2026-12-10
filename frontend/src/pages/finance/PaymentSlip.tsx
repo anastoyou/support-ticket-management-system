@@ -270,7 +270,8 @@ export function buildPaymentSlipDetails(params: {
     '';
 
   const catList = Array.from(categories);
-  const headParts: string[] = ['Maintenance Expenses'];
+  const isCreditBundle = Boolean(isClaim && claimItem?.is_credit_bundle);
+  const headParts: string[] = [isCreditBundle ? 'Credit Bill Settlement (Main CO)' : 'Maintenance Expenses'];
   if (catList.length > 0) {
     headParts.push(catList.slice(0, 3).join(', ') + (catList.length > 3 ? ` (+${catList.length - 3})` : ''));
   }
@@ -286,7 +287,7 @@ export function buildPaymentSlipDetails(params: {
     (ledgerItem?.remarks || '').trim();
 
   let beingText = isClaim && claimItem
-    ? `Cash settlement for Bundle #${claimItem.claim_id}`
+    ? `${claimItem.is_credit_bundle ? 'Credit Bill cash settlement' : 'Cash settlement'} for Bundle #${claimItem.claim_id}`
     : isLedger && ledgerItem
       ? `Cash settlement for Ledger #${ledgerItem.ledger_id}`
       : 'Cash settlement payment';

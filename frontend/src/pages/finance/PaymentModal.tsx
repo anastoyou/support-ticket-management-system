@@ -713,8 +713,15 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   <div className="hidden sm:flex items-center justify-between pb-2 border-b border-teal-500/20">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-teal-700 dark:text-teal-300">
                       <ShieldCheck className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" />
-                      <span className="uppercase tracking-wider text-[11px]">Worker Verification</span>
+                      <span className="uppercase tracking-wider text-[11px]">
+                        {claimItem?.is_credit_bundle ? 'Office Staff Verification (Credit Bill)' : 'Worker Verification'}
+                      </span>
                     </div>
+                    {claimItem?.is_credit_bundle && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[10px] font-bold">
+                        Main Cash Office Only
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-row items-center sm:items-start gap-3 sm:gap-4">
@@ -866,7 +873,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
                     if (isManualTransfer) {
                       steps.push({
-                        label: manualPerson ? `Manual (${manualPerson})` : 'Manual Transfer',
+                        label: manualPerson ? `Manual (${manualPerson})` : 'Manual',
                         done: true,
                       });
                     } else if (isOverride) {
@@ -883,10 +890,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                       });
                     } else if (claimItem?.assigned_cash_officer_detail) {
                       steps.push({
-                        label: `Cash Officer (${
-                          claimItem.assigned_cash_officer_detail.full_name ||
+                        label: `Cash Officer (${claimItem.assigned_cash_officer_detail.full_name ||
                           claimItem.assigned_cash_officer_detail.username
-                        })`,
+                          })`,
                         done: false,
                       });
                     } else {
@@ -901,11 +907,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                         {steps.map((step, idx) => (
                           <React.Fragment key={idx}>
                             <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
-                                step.done
-                                  ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/30'
-                                  : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
-                              }`}
+                              className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${step.done
+                                ? 'bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-500/30'
+                                : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
+                                }`}
                             >
                               {step.label}
                             </span>
@@ -1048,328 +1053,326 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             {hasSecondaryColumn && (
               <div className="space-y-3 min-w-0">
                 {/* 1.5 SINGLE BUNDLE CASH OFFICE, DIGITAL SIGNATURES & LIVE OTP VERIFICATION */}
-              {showPendingClaimControls && (
-                <div className="space-y-3">
-                  {/* Assigned Cash Office / Ownership Banner */}
-                  <div className="p-3 rounded border border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <MapPin className="w-4 h-4 text-primary shrink-0" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
-                            Assigned Cash Office
-                          </span>
-                          {(() => {
-                            const isManualTransfer =
-                              claimItem?.cash_office_assignment_mode === 'manual_transfer' ||
-                              Boolean(claimItem?.last_transferred_at) ||
-                              Boolean(claimItem?.assigned_cash_officer) ||
-                              Boolean(claimItem?.transfer_history && claimItem.transfer_history.length > 0);
-                            const label =
-                              claimItem?.cash_office_assignment_label ||
-                              (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
-                            return (
-                              <span
-                                className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${isManualTransfer
-                                  ? 'bg-primary/10 text-primary border-primary/25'
-                                  : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
-                                  }`}
-                              >
-                                {label}
-                              </span>
-                            );
-                          })()}
-                        </div>
-                        <div className="font-semibold text-on-surface truncate">
-                          {claimItem?.assigned_cash_office_detail
-                            ? `${claimItem.assigned_cash_office_detail.store_id} — ${claimItem.assigned_cash_office_detail.store_name}`
-                            : 'Default Cash Office'}
+                {showPendingClaimControls && (
+                  <div className="space-y-3">
+                    {/* Assigned Cash Office / Ownership Banner */}
+                    <div className="p-3 rounded border border-outline-variant bg-surface-container-low flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <MapPin className="w-4 h-4 text-primary shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                              Assigned Cash Office
+                            </span>
+                            {(() => {
+                              const isManualTransfer =
+                                claimItem?.cash_office_assignment_mode === 'manual_transfer' ||
+                                Boolean(claimItem?.last_transferred_at) ||
+                                Boolean(claimItem?.assigned_cash_officer) ||
+                                Boolean(claimItem?.transfer_history && claimItem.transfer_history.length > 0);
+                              const label =
+                                claimItem?.cash_office_assignment_label ||
+                                (isManualTransfer ? 'Manual' : 'Auto');
+                              return (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${isManualTransfer
+                                    ? 'bg-primary/10 text-primary border-primary/25'
+                                    : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
+                                    }`}
+                                >
+                                  {label}
+                                </span>
+                              );
+                            })()}
+                          </div>
+                          <div className="font-semibold text-on-surface truncate">
+                            {claimItem?.assigned_cash_office_detail
+                              ? `${claimItem.assigned_cash_office_detail.store_id} — ${claimItem.assigned_cash_office_detail.store_name}`
+                              : 'Default Cash Office'}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    {(isAlreadySettled && claimItem?.paid_by_detail) || claimItem?.assigned_cash_officer_detail ? (
-                      <div className="text-right">
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
-                          {isAlreadySettled && claimItem?.paid_by_detail ? 'Settled By Officer' : 'Assigned Officer'}
-                        </div>
-                        <div className="font-semibold text-on-surface">
-                          {isAlreadySettled && claimItem?.paid_by_detail
-                            ? claimItem.paid_by_detail.full_name || claimItem.paid_by_detail.username
-                            : claimItem?.assigned_cash_officer_detail?.full_name ||
+                      {(isAlreadySettled && claimItem?.paid_by_detail) || claimItem?.assigned_cash_officer_detail ? (
+                        <div className="text-right">
+                          <div className="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
+                            {isAlreadySettled && claimItem?.paid_by_detail ? 'Settled By Officer' : 'Assigned Officer'}
+                          </div>
+                          <div className="font-semibold text-on-surface">
+                            {isAlreadySettled && claimItem?.paid_by_detail
+                              ? claimItem.paid_by_detail.full_name || claimItem.paid_by_detail.username
+                              : claimItem?.assigned_cash_officer_detail?.full_name ||
                               claimItem?.assigned_cash_officer_detail?.username}
+                          </div>
                         </div>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  {!canPayThisClaim && (
-                    <div className="p-3 rounded border border-error/30 bg-error/10 text-error text-xs flex items-center gap-2 font-medium">
-                      <Lock className="w-4 h-4 shrink-0" />
-                      <span>
-                        {claimItem?.payment_access_reason ||
-                          'This bundle is assigned to another Cash Office or Officer.'}
-                      </span>
+                      ) : null}
                     </div>
-                  )}
 
-                  {/* Receiving Technician (Original Worker vs Another Technician in Same Department) */}
-                  <Can permission="finance.single_payment_process">
-                    <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2.5 text-xs">
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <label className="font-semibold text-on-surface flex items-center gap-1.5">
-                          <UserCheck className="w-3.5 h-3.5 text-primary shrink-0" />
-                          <span>Receiving Technician</span>
-                        </label>
-                        <div className="inline-flex rounded border border-outline-variant bg-surface p-0.5 gap-0.5">
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() => {
-                              setUseAlternateCollector(false);
-                              setSelectedCollectorId('');
-                              setOtpCode('');
-                              setOtpError(null);
-                            }}
-                            className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                              !useAlternateCollector
+                    {!canPayThisClaim && (
+                      <div className="p-3 rounded border border-error/30 bg-error/10 text-error text-xs flex items-center gap-2 font-medium">
+                        <Lock className="w-4 h-4 shrink-0" />
+                        <span>
+                          {claimItem?.payment_access_reason ||
+                            'This bundle is assigned to another Cash Office or Officer.'}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Receiving Technician (Original Worker vs Another Technician in Same Department) */}
+                    <Can permission="finance.single_payment_process">
+                      <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <label className="font-semibold text-on-surface flex items-center gap-1.5">
+                            <UserCheck className="w-3.5 h-3.5 text-primary shrink-0" />
+                            <span>Receiving Technician</span>
+                          </label>
+                          <div className="inline-flex rounded border border-outline-variant bg-surface p-0.5 gap-0.5">
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                setUseAlternateCollector(false);
+                                setSelectedCollectorId('');
+                                setOtpCode('');
+                                setOtpError(null);
+                              }}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${!useAlternateCollector
                                 ? 'bg-primary text-on-primary shadow-2xs'
                                 : 'text-on-surface-variant hover:text-on-surface'
-                            }`}
-                          >
-                            Original Worker
-                          </button>
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            onClick={() => {
-                              setUseAlternateCollector(true);
-                              setOtpCode('');
-                              setOtpError(null);
-                            }}
-                            className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${
-                              useAlternateCollector
+                                }`}
+                            >
+                              Original Worker
+                            </button>
+                            <button
+                              type="button"
+                              disabled={submitting}
+                              onClick={() => {
+                                setUseAlternateCollector(true);
+                                setOtpCode('');
+                                setOtpError(null);
+                              }}
+                              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors cursor-pointer ${useAlternateCollector
                                 ? 'bg-amber-600 text-white shadow-2xs'
                                 : 'text-on-surface-variant hover:text-on-surface'
-                            }`}
-                          >
-                            Other Technician (Same Dept)
-                          </button>
-                        </div>
-                      </div>
-
-                      {useAlternateCollector && (
-                        <div className="space-y-2">
-                          <SearchableSelect
-                            value={selectedCollectorId}
-                            onChange={(val) => {
-                              setSelectedCollectorId(val);
-                              setOtpCode('');
-                              setOtpError(null);
-                            }}
-                            options={collectorOptions}
-                            loading={loadingCollectors}
-                            placeholder={
-                              loadingCollectors
-                                ? 'Loading same-department technicians...'
-                                : eligibleCollectors.length === 0
-                                  ? 'No other active technicians found in same department'
-                                  : 'Select Technician (same department)...'
-                            }
-                            className="w-full bg-surface-container border border-outline-variant rounded px-2.5 py-2 text-xs text-on-surface focus:outline-none focus:border-primary"
-                          />
-
-                          <div className="p-2.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
-                            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                            <span>
-                              <strong>Warning:</strong> You are handing over cash to{' '}
-                              <strong>
-                                {selectedCollector
-                                  ? selectedCollector.full_name || selectedCollector.username
-                                  : 'another technician'}
-                              </strong>{' '}
-                              instead of the original worker (<strong>{workerName}</strong>). The OTP will be
-                              sent to their Technician Payment page and their verified digital signature will be
-                              used on the receipt.
-                            </span>
+                                }`}
+                            >
+                              Other Technician (Same Dept)
+                            </button>
                           </div>
+                        </div>
 
-                          {selectedCollector && requireSignatures && !selectedCollector.signature_verified && (
+                        {useAlternateCollector && (
+                          <div className="space-y-2">
+                            <SearchableSelect
+                              value={selectedCollectorId}
+                              onChange={(val) => {
+                                setSelectedCollectorId(val);
+                                setOtpCode('');
+                                setOtpError(null);
+                              }}
+                              options={collectorOptions}
+                              loading={loadingCollectors}
+                              placeholder={
+                                loadingCollectors
+                                  ? 'Loading same-department technicians...'
+                                  : eligibleCollectors.length === 0
+                                    ? 'No other active technicians found in same department'
+                                    : 'Select Technician (same department)...'
+                              }
+                              className="w-full bg-surface-container border border-outline-variant rounded px-2.5 py-2 text-xs text-on-surface focus:outline-none focus:border-primary"
+                            />
+
+                            <div className="p-2.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-[11px] flex items-start gap-2">
+                              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                              <span>
+                                <strong>Warning:</strong> You are handing over cash to{' '}
+                                <strong>
+                                  {selectedCollector
+                                    ? selectedCollector.full_name || selectedCollector.username
+                                    : 'another technician'}
+                                </strong>{' '}
+                                instead of the original worker (<strong>{workerName}</strong>). The OTP will be
+                                sent to their Technician Payment page and their verified digital signature will be
+                                used on the receipt.
+                              </span>
+                            </div>
+
+                            {selectedCollector && requireSignatures && !selectedCollector.signature_verified && (
+                              <div className="p-2.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[11px] flex items-start gap-2 font-medium">
+                                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  Digital signature for{' '}
+                                  <strong>{selectedCollector.full_name || selectedCollector.username}</strong> is{' '}
+                                  {selectedCollector.signature_status === 'pending_verification'
+                                    ? 'awaiting Administrator verification in Workforce'
+                                    : 'missing'}. Verified digital signature is required before settlement.
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {!useAlternateCollector &&
+                          requireSignatures &&
+                          claimItem?.worker_detail &&
+                          !claimItem.worker_detail.signature_verified && (
                             <div className="p-2.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[11px] flex items-start gap-2 font-medium">
                               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                               <span>
-                                Digital signature for{' '}
-                                <strong>{selectedCollector.full_name || selectedCollector.username}</strong> is{' '}
-                                {selectedCollector.signature_status === 'pending_verification'
+                                Worker digital signature for <strong>{workerName}</strong> is{' '}
+                                {claimItem.worker_detail.signature_status === 'pending_verification'
                                   ? 'awaiting Administrator verification in Workforce'
-                                  : 'missing'}. Verified digital signature is required before settlement.
+                                  : 'missing'}. If the worker is unavailable, select{' '}
+                                <strong>Other Technician (Same Dept)</strong> above.
                               </span>
                             </div>
                           )}
-                        </div>
-                      )}
-
-                      {!useAlternateCollector &&
-                        requireSignatures &&
-                        claimItem?.worker_detail &&
-                        !claimItem.worker_detail.signature_verified && (
-                          <div className="p-2.5 rounded border border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 text-[11px] flex items-start gap-2 font-medium">
-                            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                            <span>
-                              Worker digital signature for <strong>{workerName}</strong> is{' '}
-                              {claimItem.worker_detail.signature_status === 'pending_verification'
-                                ? 'awaiting Administrator verification in Workforce'
-                                : 'missing'}. If the worker is unavailable, select{' '}
-                              <strong>Other Technician (Same Dept)</strong> above.
-                            </span>
-                          </div>
-                        )}
-                    </div>
-                  </Can>
-
-                  {/* Minimal Worker OTP Verification */}
-                  {useOtpFlow && (
-                    <Can permission="finance.single_payment_process">
-                      <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <label className="font-semibold text-on-surface flex items-center gap-1.5">
-                            <KeyRound className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span>
-                              {useAlternateCollector && selectedCollector
-                                ? `OTP (${selectedCollector.full_name || selectedCollector.username})`
-                                : 'Worker OTP'}
-                            </span>
-                            <span className="text-error">*</span>
-                            {otpStatus?.has_active_otp && otpMatchesSelectedCollector && (
-                              <span className="ml-1 font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
-                                {otpCountdownSec > 0
-                                  ? `${String(Math.floor(otpCountdownSec / 60)).padStart(2, '0')}:${String(otpCountdownSec % 60).padStart(2, '0')}`
-                                  : 'Expired'}
-                              </span>
-                            )}
-                          </label>
-                          <button
-                            type="button"
-                            onClick={handleCreateOtp}
-                            disabled={
-                              !canPayThisClaim ||
-                              creatingOtp ||
-                              submitting ||
-                              (useAlternateCollector && !selectedCollector)
-                            }
-                            className="px-2.5 py-1 rounded bg-primary hover:bg-primary-container text-on-primary text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
-                          >
-                            {creatingOtp ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <KeyRound className="w-3.5 h-3.5" />
-                            )}
-                            <span>
-                              {otpStatus?.has_active_otp &&
-                              otpMatchesSelectedCollector &&
-                              otpCountdownSec > 0
-                                ? 'Regenerate OTP'
-                                : 'Generate OTP'}
-                            </span>
-                          </button>
-                        </div>
-
-                        {otpStatus?.has_active_otp && !otpMatchesSelectedCollector && (
-                          <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] flex items-center gap-1.5">
-                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                            <span>
-                              Existing OTP was generated for{' '}
-                              <strong>{otpStatus.collector_name || workerName}</strong>. Click{' '}
-                              <strong>Generate OTP</strong> to send a new OTP to{' '}
-                              <strong>
-                                {useAlternateCollector && selectedCollector
-                                  ? selectedCollector.full_name || selectedCollector.username
-                                  : workerName}
-                              </strong>.
-                            </span>
-                          </div>
-                        )}
-
-                        {otpError && (
-                          <div className="px-2.5 py-1.5 rounded bg-error-container text-on-error-container text-[11px] flex items-center gap-1.5">
-                            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                            <span>{otpError}</span>
-                          </div>
-                        )}
-
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={paymentSettings?.otp_length || 6}
-                          value={otpCode}
-                          onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                          disabled={!canPayThisClaim || submitting}
-                          placeholder={`${paymentSettings?.otp_length || 6}-digit OTP`}
-                          className="w-full bg-surface-container border border-outline text-on-surface rounded px-3 py-2 font-mono text-sm tracking-[0.25em] text-center font-bold focus:outline-none focus:border-primary"
-                        />
                       </div>
                     </Can>
-                  )}
-                </div>
-              )}
 
-              {/* 2. PAYMENT SLIP (1/2 A4) — only shown when manual receipt upload / print flow is enabled */}
-              {showPaymentSlipBlock && (
-                <Can permission="finance.single_payment_process">
-                  <div className="p-3 rounded border border-outline-variant bg-surface-container-low flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                    <div className="flex items-center justify-between sm:block">
-                      <div className="flex items-center gap-1.5 text-xs font-bold text-on-surface">
-                        <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                        <span>Payment Slip</span>
-                      </div>
-                      <p className="text-[10px] text-on-surface-variant sm:mt-0.5">
-                        1/2 A4 • Signatures blank
-                      </p>
-                    </div>
+                    {/* Minimal Worker OTP Verification */}
+                    {useOtpFlow && (
+                      <Can permission="finance.single_payment_process">
+                        <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="font-semibold text-on-surface flex items-center gap-1.5">
+                              <KeyRound className="w-3.5 h-3.5 text-primary shrink-0" />
+                              <span>
+                                {useAlternateCollector && selectedCollector
+                                  ? `OTP (${selectedCollector.full_name || selectedCollector.username})`
+                                  : 'Worker OTP'}
+                              </span>
+                              <span className="text-error">*</span>
+                              {otpStatus?.has_active_otp && otpMatchesSelectedCollector && (
+                                <span className="ml-1 font-mono text-[11px] font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                                  {otpCountdownSec > 0
+                                    ? `${String(Math.floor(otpCountdownSec / 60)).padStart(2, '0')}:${String(otpCountdownSec % 60).padStart(2, '0')}`
+                                    : 'Expired'}
+                                </span>
+                              )}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={handleCreateOtp}
+                              disabled={
+                                !canPayThisClaim ||
+                                creatingOtp ||
+                                submitting ||
+                                (useAlternateCollector && !selectedCollector)
+                              }
+                              className="px-2.5 py-1 rounded bg-primary hover:bg-primary-container text-on-primary text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+                            >
+                              {creatingOtp ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <KeyRound className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {otpStatus?.has_active_otp &&
+                                  otpMatchesSelectedCollector &&
+                                  otpCountdownSec > 0
+                                  ? 'Regenerate OTP'
+                                  : 'Generate OTP'}
+                              </span>
+                            </button>
+                          </div>
 
-                    <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
-                      <button
-                        type="button"
-                        onClick={handleDownloadSlipPdf}
-                        disabled={downloadingPdf || printingSlip}
-                        className="h-10 sm:h-auto px-3 sm:py-1.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
-                        title="Download 1/2 A4 Payment Slip as PDF"
-                      >
-                        {downloadingPdf ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Download className="w-3.5 h-3.5" />
-                        )}
-                        <span>{downloadingPdf ? 'Saving...' : 'PDF'}</span>
-                      </button>
+                          {otpStatus?.has_active_otp && !otpMatchesSelectedCollector && (
+                            <div className="px-2.5 py-1.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[11px] flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                Existing OTP was generated for{' '}
+                                <strong>{otpStatus.collector_name || workerName}</strong>. Click{' '}
+                                <strong>Generate OTP</strong> to send a new OTP to{' '}
+                                <strong>
+                                  {useAlternateCollector && selectedCollector
+                                    ? selectedCollector.full_name || selectedCollector.username
+                                    : workerName}
+                                </strong>.
+                              </span>
+                            </div>
+                          )}
 
-                      <button
-                        type="button"
-                        onClick={handlePrintSlip}
-                        disabled={printingSlip || downloadingPdf}
-                        className="h-10 sm:h-auto px-3 sm:py-1.5 rounded bg-primary hover:bg-primary/90 text-on-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
-                        title="Print 1/2 A4 Payment Slip"
-                      >
-                        {printingSlip ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        ) : (
-                          <Printer className="w-3.5 h-3.5" />
-                        )}
-                        <span>{printingSlip ? 'Printing...' : 'Print Slip'}</span>
-                      </button>
-                    </div>
+                          {otpError && (
+                            <div className="px-2.5 py-1.5 rounded bg-error-container text-on-error-container text-[11px] flex items-center gap-1.5">
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              <span>{otpError}</span>
+                            </div>
+                          )}
 
-                    {slipActionError && (
-                      <div className="w-full p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] flex items-center gap-1.5">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{slipActionError}</span>
-                      </div>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={paymentSettings?.otp_length || 6}
+                            value={otpCode}
+                            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
+                            disabled={!canPayThisClaim || submitting}
+                            placeholder={`${paymentSettings?.otp_length || 6}-digit OTP`}
+                            className="w-full bg-surface-container border border-outline text-on-surface rounded px-3 py-2 font-mono text-sm tracking-[0.25em] text-center font-bold focus:outline-none focus:border-primary"
+                          />
+                        </div>
+                      </Can>
                     )}
                   </div>
-                </Can>
-              )}
+                )}
 
-              {/* 3. MANUAL UPLOAD SIGNED RECEIPT IMAGE (disabled on single claims when auto receipt + OTP mode is active) */}
-              {showManualReceiptBlock && (
+                {/* 2. PAYMENT SLIP (1/2 A4) — only shown when manual receipt upload / print flow is enabled */}
+                {showPaymentSlipBlock && (
+                  <Can permission="finance.single_payment_process">
+                    <div className="p-3 rounded border border-outline-variant bg-surface-container-low flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                      <div className="flex items-center justify-between sm:block">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-on-surface">
+                          <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                          <span>Payment Slip</span>
+                        </div>
+                        <p className="text-[10px] text-on-surface-variant sm:mt-0.5">
+                          1/2 A4 • Signatures blank
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          onClick={handleDownloadSlipPdf}
+                          disabled={downloadingPdf || printingSlip}
+                          className="h-10 sm:h-auto px-3 sm:py-1.5 rounded bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+                          title="Download 1/2 A4 Payment Slip as PDF"
+                        >
+                          {downloadingPdf ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                          <span>{downloadingPdf ? 'Saving...' : 'PDF'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handlePrintSlip}
+                          disabled={printingSlip || downloadingPdf}
+                          className="h-10 sm:h-auto px-3 sm:py-1.5 rounded bg-primary hover:bg-primary/90 text-on-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+                          title="Print 1/2 A4 Payment Slip"
+                        >
+                          {printingSlip ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Printer className="w-3.5 h-3.5" />
+                          )}
+                          <span>{printingSlip ? 'Printing...' : 'Print Slip'}</span>
+                        </button>
+                      </div>
+
+                      {slipActionError && (
+                        <div className="w-full p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{slipActionError}</span>
+                        </div>
+                      )}
+                    </div>
+                  </Can>
+                )}
+
+                {/* 3. MANUAL UPLOAD SIGNED RECEIPT IMAGE (disabled on single claims when auto receipt + OTP mode is active) */}
+                {showManualReceiptBlock && (
                   <Can permission="finance.single_payment_process">
                     <div className="p-3 rounded border border-outline-variant bg-surface-container-low space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -1614,83 +1617,83 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   </Can>
                 )}
 
-              {/* 4. ADMINISTRATOR REVERT PAYMENT (RETURN TO WAITING IN CO) */}
-              {showRevertPaymentBlock && (
-                <Can permission="finance.revert_bundle_payment">
-                  <div className="p-3 rounded border border-amber-500/35 bg-amber-500/5 space-y-2">
-                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-bold text-on-surface flex items-center gap-1.5">
-                          <RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                          <span>Revert Settlement Status</span>
+                {/* 4. ADMINISTRATOR REVERT PAYMENT (RETURN TO WAITING IN CO) */}
+                {showRevertPaymentBlock && (
+                  <Can permission="finance.revert_bundle_payment">
+                    <div className="p-3 rounded border border-amber-500/35 bg-amber-500/5 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div>
+                          <div className="text-xs font-bold text-on-surface flex items-center gap-1.5">
+                            <RotateCcw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <span>Revert Settlement Status</span>
+                          </div>
+
                         </div>
-
-                      </div>
-                      {!confirmRevertPayment && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setConfirmRevertPayment(true);
-                            setRevertError(null);
-                          }}
-                          disabled={submitting}
-                          className="h-9 sm:h-auto px-3 sm:py-1.5 rounded border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 shrink-0"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Revert to Waiting in CO</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {confirmRevertPayment && (
-                      <div className="pt-2 border-t border-amber-500/25 space-y-2">
-                        <input
-                          type="text"
-                          value={revertReason}
-                          onChange={(e) => setRevertReason(e.target.value)}
-                          disabled={submitting}
-                          placeholder="Reason for reverting (optional)..."
-                          className="w-full bg-surface-container border border-outline text-on-surface rounded px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-amber-500 focus:border-amber-500 outline-none"
-                        />
-                        <div className="flex items-center justify-end gap-2">
+                        {!confirmRevertPayment && (
                           <button
                             type="button"
                             onClick={() => {
-                              setConfirmRevertPayment(false);
-                              setRevertReason('');
+                              setConfirmRevertPayment(true);
                               setRevertError(null);
                             }}
                             disabled={submitting}
-                            className="h-9 sm:h-auto px-3 sm:py-1 rounded border border-outline bg-surface-container-low hover:bg-surface-container-high text-[11px] font-semibold text-on-surface cursor-pointer transition-colors disabled:opacity-50"
+                            className="h-9 sm:h-auto px-3 sm:py-1.5 rounded border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 shrink-0"
                           >
-                            Cancel
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Revert to Waiting in CO</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={handleConfirmRevertPayment}
-                            disabled={submitting}
-                            className="h-9 sm:h-auto px-3 sm:py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
-                          >
-                            {submitting ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            )}
-                            <span>Confirm Revert to Waiting in CO</span>
-                          </button>
-                        </div>
+                        )}
                       </div>
-                    )}
 
-                    {revertError && (
-                      <div className="p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] flex items-center gap-1.5">
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{revertError}</span>
-                      </div>
-                    )}
-                  </div>
-                </Can>
-              )}
+                      {confirmRevertPayment && (
+                        <div className="pt-2 border-t border-amber-500/25 space-y-2">
+                          <input
+                            type="text"
+                            value={revertReason}
+                            onChange={(e) => setRevertReason(e.target.value)}
+                            disabled={submitting}
+                            placeholder="Reason for reverting (optional)..."
+                            className="w-full bg-surface-container border border-outline text-on-surface rounded px-2.5 py-1.5 text-xs focus:ring-1 focus:ring-amber-500 focus:border-amber-500 outline-none"
+                          />
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmRevertPayment(false);
+                                setRevertReason('');
+                                setRevertError(null);
+                              }}
+                              disabled={submitting}
+                              className="h-9 sm:h-auto px-3 sm:py-1 rounded border border-outline bg-surface-container-low hover:bg-surface-container-high text-[11px] font-semibold text-on-surface cursor-pointer transition-colors disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleConfirmRevertPayment}
+                              disabled={submitting}
+                              className="h-9 sm:h-auto px-3 sm:py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+                            >
+                              {submitting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              )}
+                              <span>Confirm Revert to Waiting in CO</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {revertError && (
+                        <div className="p-2 rounded bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-[11px] flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{revertError}</span>
+                        </div>
+                      )}
+                    </div>
+                  </Can>
+                )}
               </div>
             )}
 

@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  Receipt, PlusCircle, Trash2, X, AlertCircle, Loader2, FileText, Eye, CheckCircle2, Building2, Calendar, DollarSign, User, Paperclip, Upload, RotateCcw, RotateCw, Image as ImageIcon, ShieldCheck, Headphones, Video, Check, ChevronDown, ChevronRight, MessageSquare, Ticket, ExternalLink, Pencil, SlidersHorizontal, Rows3, ChevronsUp, RefreshCw, Plus, ArrowUpDown, ArrowUp, ArrowDown, Send
+  Receipt, PlusCircle, Trash2, X, AlertCircle, Loader2, FileText, Eye, CheckCircle2, Building2, Calendar, DollarSign, User, Paperclip, Upload, RotateCcw, RotateCw, Image as ImageIcon, ShieldCheck, Headphones, Video, Check, ChevronDown, ChevronRight, MessageSquare, Ticket, ExternalLink, Pencil, SlidersHorizontal, Rows3, ChevronsUp, RefreshCw, Plus, ArrowUpDown, ArrowUp, ArrowDown, Send, CreditCard,
+  MoveHorizontal
 } from 'lucide-react';
 import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './types';
-import { isCashOfficeRoleUser } from './types';
+import { isCashOfficeRoleUser, isOfficeAdminOrAdminUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { MediaPreviewModal, MediaGrid, getMediaUrl, AvatarCircle, isImage, isAudio, isVideo, type Media } from '../ticket/TicketsTypesAndComponents';
@@ -154,6 +155,11 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     [isAdmin, currentUser]
   );
 
+  const canMarkCredit = useMemo(
+    () => isAdmin || isOfficeAdminOrAdminUser(currentUser),
+    [isAdmin, currentUser]
+  );
+
   // Pagination State
   const [localPage, setLocalPage] = useState(1);
   const [localItemsPerPage, setLocalItemsPerPage] = useState(10);
@@ -216,7 +222,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
   const [expenseRemarks, setExpenseRemarks] = useState<Record<number, string>>({});
   const [reworkErrors, setReworkErrors] = useState<Record<number, string>>({});
   const [actioningExpenseId, setActioningExpenseId] = useState<number | null>(null);
-  const [actioningActionType, setActioningActionType] = useState<'APPROVED' | 'REWORK' | null>(null);
+  const [actioningActionType, setActioningActionType] = useState<'APPROVED' | 'APPROVED_CREDIT' | 'REWORK' | null>(null);
+  const [togglingCreditExpenseId, setTogglingCreditExpenseId] = useState<number | null>(null);
   const [updatingExpenseId, setUpdatingExpenseId] = useState<number | null>(null);
   const [submittingExpenseId, setSubmittingExpenseId] = useState<number | null>(null);
 
@@ -1367,8 +1374,12 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     return null;
   };
 
-  // Inline approval / rework action handler with remarks
-  const handleInlineExpenseAction = async (exp: ExpenseItem, action: 'APPROVED' | 'REWORK') => {
+  // Inline approval / rework action handler with remarks (and optional Approve as Credit)
+  const handleInlineExpenseAction = async (
+    exp: ExpenseItem,
+    action: 'APPROVED' | 'REWORK',
+    markAsCredit?: boolean
+  ) => {
     const approvalData = getExpenseApprovalGroup(exp);
     let remark = (expenseRemarks[exp.expense_id] || '').trim();
 
@@ -1386,28 +1397,46 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     });
 
     setActioningExpenseId(exp.expense_id);
-    setActioningActionType(action);
+    setActioningActionType(action === 'APPROVED' && markAsCredit ? 'APPROVED_CREDIT' : action);
 
     try {
       if (approvalsProps?.handleActionApproval) {
         if (approvalData?.app && !(approvalData.app as any).is_direct_expense) {
-          await (approvalsProps.handleActionApproval as any)(action, remark, approvalData.app);
+          await (approvalsProps.handleActionApproval as any)(
+            action,
+            remark,
+            approvalData.app,
+            undefined,
+            undefined,
+            markAsCredit
+          );
         } else {
           const directApp: any = {
             instance_id: exp.expense_id,
             expense_id: exp.expense_id,
             is_direct_expense: true
           };
-          await (approvalsProps.handleActionApproval as any)(action, remark, directApp);
+          await (approvalsProps.handleActionApproval as any)(
+            action,
+            remark,
+            directApp,
+            undefined,
+            undefined,
+            markAsCredit
+          );
         }
       } else {
-        const res = await fetch(`${API_URL}/finance/expense/${exp.expense_id}/action_expense/`, {
+        const res = await fetch(`${API_URL}/finance/expense/${exp.expense_id}/action/`, {
           method: 'POST',
           headers: {
             'Authorization': `Token ${token}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ action, remarks: remark })
+          body: JSON.stringify({
+            action,
+            remarks: remark,
+            ...(typeof markAsCredit === 'boolean' ? { mark_as_credit: markAsCredit } : {})
+          })
         });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
@@ -1427,6 +1456,59 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     } finally {
       setActioningExpenseId(null);
       setActioningActionType(null);
+    }
+  };
+
+  // Mark / Unmark an already-approved unclaimed expense as Credit Bill (Payable to Office Admin at Main CO)
+  const handleToggleCreditMark = async (exp: ExpenseItem, targetCredit: boolean) => {
+    if (togglingCreditExpenseId === exp.expense_id) return;
+
+    if (!targetCredit) {
+      const confirmed = await confirmPopup({
+        preset: 'approve',
+        title: 'Revert Credit Bill to Worker Expense',
+        description: `Unmark Expense #${exp.expense_id} from Credit Bills? The cash reimbursement will go back to the original technician instead of Office Staff.`,
+        button1: 'Cancel',
+        button2: 'Unmark Credit',
+        variant: 'warning',
+      });
+      if (!confirmed) return;
+    }
+
+    setTogglingCreditExpenseId(exp.expense_id);
+    setBulkActionMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/finance/expense/${exp.expense_id}/mark-credit/`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Token ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ is_credit: targetCredit }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || 'Failed to update Credit Bill status.');
+      }
+      setBulkActionMsg({
+        type: 'success',
+        text:
+          data?.message ||
+          (targetCredit
+            ? `Expense #${exp.expense_id} marked as Credit Bill (Main Cash Office).`
+            : `Expense #${exp.expense_id} reverted to Worker Expense.`),
+      });
+      if (onRefresh) {
+        await onRefresh();
+      }
+      setTimeout(() => setBulkActionMsg(null), 5000);
+    } catch (err: any) {
+      setBulkActionMsg({
+        type: 'error',
+        text: err?.message || 'Unable to update Credit Bill status.',
+      });
+    } finally {
+      setTogglingCreditExpenseId(null);
     }
   };
 
@@ -1500,16 +1582,18 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     );
   };
 
-  const handleBulkApprove = async (idsToApprove?: number[]) => {
+  const handleBulkApprove = async (idsToApprove?: number[], markAsCredit = false) => {
     const ids = idsToApprove || selectedExpenseIdsForBulk;
     if (ids.length === 0) return;
 
     const confirmed = await confirmPopup({
       preset: 'approve',
-      title: 'Approve Pending Expenses',
-      description: `Are you sure you want to approve all ${ids.length} pending expense(s)?`,
+      title: markAsCredit ? 'Approve Pending Expenses as Credit Bills' : 'Approve Pending Expenses',
+      description: markAsCredit
+        ? `Approve ${ids.length} pending expense(s) AND mark them as Credit Bills linked to you for Main Cash Office collection?`
+        : `Are you sure you want to approve all ${ids.length} pending expense(s)?`,
       button1: 'Cancel',
-      button2: 'Approve All',
+      button2: markAsCredit ? 'Approve as Credit' : 'Approve All',
       variant: 'primary',
     });
     if (!confirmed) return;
@@ -1543,7 +1627,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           },
           body: JSON.stringify({
             expense_ids: chunk,
-            comments: 'Bulk approved'
+            comments: markAsCredit ? 'Bulk approved as Credit Bill' : 'Bulk approved',
+            ...(markAsCredit ? { mark_as_credit: true } : {})
           })
         });
 
@@ -1880,14 +1965,12 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
 
             {pendingExpenses.length > 0 && (
               <>
-
-
                 <button
                   type="button"
                   disabled={bulkApproving}
-                  onClick={() => handleBulkApprove(selectedExpenseIdsForBulk.length > 0 ? selectedExpenseIdsForBulk : pendingExpenses.map(e => e.expense_id))}
+                  onClick={() => handleBulkApprove(selectedExpenseIdsForBulk.length > 0 ? selectedExpenseIdsForBulk : pendingExpenses.map(e => e.expense_id), false)}
                   className="px-3.5 py-1.5 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Approve pending expenses in one click"
+                  title="Approve pending expenses for worker reimbursement"
                 >
                   {bulkApproving ? (
                     <>
@@ -1905,6 +1988,18 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                     </>
                   )}
                 </button>
+                {canMarkCredit && selectedExpenseIdsForBulk.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={bulkApproving}
+                    onClick={() => handleBulkApprove(selectedExpenseIdsForBulk, true)}
+                    className="px-3 py-1.5 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                    title="Approve selected pending expenses and mark them as Credit Bills assigned to you (Main Cash Office)"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Approve as Credit ({selectedExpenseIdsForBulk.length})</span>
+                  </button>
+                )}
               </>
             )}
 
@@ -1986,7 +2081,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                     {renderSortHeader('remarks', 'Remarks', 'px-4 py-3 min-w-[150px]')}
                     {renderSortHeader('worker', 'Worker')}
                     {renderSortHeader('ticket', 'Linked Ticket')}
-                    {renderSortHeader('sub_department', 'Sub Department')}
+                    {/* {renderSortHeader('sub_department', 'Sub Department')} */}
                     {renderSortHeader('expense_date', 'Date')}
                     <th className="px-4 py-3">Expense Bill</th>
                     {renderSortHeader('amount', 'Amount (KD)', 'px-4 py-3 text-right', true)}
@@ -2060,7 +2155,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                             <div className="h-4 w-16 bg-slate-300/60 dark:bg-slate-700/60 rounded animate-pulse" />
                           )}
                         </td>
-                        <td className="px-4 py-3 text-on-surface-variant font-medium">
+                        {/* <td className="px-4 py-3 text-on-surface-variant font-medium">
                           {effectiveSyncingInfo?.sub_department ? (
                             <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-surface-container-high text-on-surface border border-outline-variant/60">
                               {effectiveSyncingInfo.sub_department}
@@ -2068,7 +2163,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                           ) : (
                             <div className="h-4 w-20 bg-slate-300/60 dark:bg-slate-700/60 rounded animate-pulse" />
                           )}
-                        </td>
+                        </td> */}
                         <td className="px-4 py-3 text-on-surface-variant">
                           <span className="text-xs font-mono">{effectiveSyncingInfo?.expense_date || 'Today'}</span>
                         </td>
@@ -2309,9 +2404,26 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                               )}
                             </td>
                             <td className="px-4 py-3 text-on-surface-variant">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <AvatarCircle user={workerObj} name={workerName} size="xs" />
-                                <span className="truncate">{workerName}</span>
+                              <div className="flex flex-col gap-1 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <AvatarCircle user={workerObj} name={workerName} size="xs" />
+                                  <span className="truncate text-on-surface font-medium">{workerName}</span>
+                                </div>
+                                {exp.is_credit && (() => {
+                                  const cObj = exp.credit_assigned_to_detail || (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to : null);
+                                  const cName = cObj?.full_name || cObj?.username || (exp.credit_assigned_to ? `Office Staff #${exp.credit_assigned_to}` : 'Office Admin');
+                                  const cEmp = cObj?.employee_no ? ` (${cObj.employee_no})` : '';
+                                  const cRole = cObj?.role || 'Office Administrator';
+                                  return (
+                                    <div
+                                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold max-w-full w-fit"
+                                      title={`Credit Bill • Payable to ${cName}${cEmp} (${cRole}) at Main Cash Office only`}
+                                    >
+                                      <CreditCard className="w-3 h-3 shrink-0" />
+                                      <span className="truncate">{cName}</span>
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </td>
                             <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
@@ -2326,7 +2438,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-on-surface-variant font-medium">
+                            {/* <td className="px-4 py-3 text-on-surface-variant font-medium">
                               {subDeptName ? (
                                 <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-surface-container-high text-on-surface border border-outline-variant/60">
                                   {subDeptName}
@@ -2334,7 +2446,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                               ) : (
                                 <span className="text-on-surface-variant/40 italic text-[11px]">-</span>
                               )}
-                            </td>
+                            </td> */}
                             <td className="px-4 py-3 text-on-surface-variant">{formatToDdMmYyyy(exp.expense_date) || 'N/A'}</td>
                             {/* <td className="px-4 py-3 text-on-surface-variant">{storeName}</td> */}
                             <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
@@ -2420,10 +2532,10 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                       )
                                     )}
                                     {/* {isExpensePending && !isRejectedOrRework && approverDetailText && (
-                                    <div className="text-[10px] text-on-surface-variant font-medium mt-0.5 truncate max-w-[190px]" title={approverDetailText}>
-                                      {approverDetailText}
-                                    </div>
-                                  )} */}
+                                      <div className="text-[10px] text-on-surface-variant font-medium mt-0.5 truncate max-w-[190px]" title={approverDetailText}>
+                                        {approverDetailText}
+                                      </div>
+                                    )} */}
                                   </div>
                                 )}
                               </div>
@@ -2471,6 +2583,47 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                         </button>
                                       </Can>
                                     )}
+                                    {isExpenseApproved && canMarkCredit && (() => {
+                                      const creditOwnerId = exp.credit_assigned_to_detail?.id ?? exp.credit_assigned_to_detail?.user_id ?? (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to?.id : exp.credit_assigned_to);
+                                      const canUnmarkThisCredit = isAdmin || !creditOwnerId || String(creditOwnerId) === String(currentUserId);
+                                      if (!exp.is_credit) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={togglingCreditExpenseId === exp.expense_id}
+                                            onClick={() => handleToggleCreditMark(exp, true)}
+                                            className="px-2  py-1 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-2xs disabled:opacity-50"
+                                            title="Mark as Credit Bill (Payable to you at Main Cash Office instead of worker)"
+                                          >
+                                            {togglingCreditExpenseId === exp.expense_id ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <MoveHorizontal className="w-3 h-3" />
+                                            )}
+                                            <span>To Credit</span>
+                                          </button>
+                                        );
+                                      }
+                                      if (canUnmarkThisCredit) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            disabled={togglingCreditExpenseId === exp.expense_id}
+                                            onClick={() => handleToggleCreditMark(exp, false)}
+                                            className="px-2 py-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 text-[11px] font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-xs disabled:opacity-50"
+                                            title="Marked as Credit Bill (Click to unmark and revert to worker expense)"
+                                          >
+                                            {togglingCreditExpenseId === exp.expense_id ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <CreditCard className="w-3 h-3" />
+                                            )}
+                                            <span>In Credit</span>
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
                                     <Can permission={canEditExpense ? true : ["finance.add_expense", "finance.change_expense", "maintenance.change_my_expence", "accounts.change_others_expence"] as any}>
                                       <button
                                         type="button"
@@ -2571,9 +2724,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                           <button
                                             type="button"
                                             disabled={actioningExpenseId === exp.expense_id}
-                                            onClick={() => handleInlineExpenseAction(exp, 'APPROVED')}
+                                            onClick={() => handleInlineExpenseAction(exp, 'APPROVED', false)}
                                             className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
-                                            title="Approve this step"
+                                            title="Approve for Worker reimbursement"
                                           >
                                             {actioningExpenseId === exp.expense_id && actioningActionType === 'APPROVED' ? (
                                               <>
@@ -2587,6 +2740,27 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                               </>
                                             )}
                                           </button>
+                                          {canMarkCredit && (
+                                            <button
+                                              type="button"
+                                              disabled={actioningExpenseId === exp.expense_id}
+                                              onClick={() => handleInlineExpenseAction(exp, 'APPROVED', true)}
+                                              className="px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50 shrink-0"
+                                              title="Approve & mark as Credit Bill assigned to you (Collectable at Main Cash Office)"
+                                            >
+                                              {actioningExpenseId === exp.expense_id && actioningActionType === 'APPROVED_CREDIT' ? (
+                                                <>
+                                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                  <span>Marking Credit...</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <CreditCard className="w-3.5 h-3.5" />
+                                                  <span>Approve as Credit</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          )}
                                           <button
                                             type="button"
                                             disabled={actioningExpenseId === exp.expense_id}
@@ -2808,8 +2982,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                           <button
                                             type="button"
                                             disabled={actioningExpenseId === exp.expense_id}
-                                            onClick={() => handleInlineExpenseAction(exp, 'APPROVED')}
+                                            onClick={() => handleInlineExpenseAction(exp, 'APPROVED', false)}
                                             className="px-3 py-1.5 rounded bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                                            title="Approve for Worker reimbursement"
                                           >
                                             {actioningExpenseId === exp.expense_id && actioningActionType === 'APPROVED' ? (
                                               <>
@@ -2823,6 +2998,27 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                               </>
                                             )}
                                           </button>
+                                          {canMarkCredit && (
+                                            <button
+                                              type="button"
+                                              disabled={actioningExpenseId === exp.expense_id}
+                                              onClick={() => handleInlineExpenseAction(exp, 'APPROVED', true)}
+                                              className="px-3 py-1.5 rounded bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
+                                              title="Approve & mark as Credit Bill assigned to you (Collectable at Main Cash Office)"
+                                            >
+                                              {actioningExpenseId === exp.expense_id && actioningActionType === 'APPROVED_CREDIT' ? (
+                                                <>
+                                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                                  <span>Marking Credit...</span>
+                                                </>
+                                              ) : (
+                                                <>
+                                                  <CreditCard className="w-3.5 h-3.5" />
+                                                  <span>Approve as Credit</span>
+                                                </>
+                                              )}
+                                            </button>
+                                          )}
                                           <button
                                             type="button"
                                             disabled={actioningExpenseId === exp.expense_id}
@@ -2866,7 +3062,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                           title={isExpenseApproved ? "Edit approved expense (Will move back to Approval)" : "Edit expense"}
                                         >
                                           <Pencil className="w-3.5 h-3.5 text-primary" />
-                                          <span>{isExpenseApproved ? 'Edit (Moves to Approval)' : 'Edit Expense'}</span>
+                                          <span>{isExpenseApproved ? 'Edit' : 'Edit Expense'}</span>
                                         </button>
                                       </Can>
                                     )}
@@ -2898,6 +3094,40 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                       <span className="text-emerald-600 font-bold">{parseFloat(exp.amount || '0').toFixed(3)}</span>
                                     </div>
                                   </div>
+
+                                  {exp.is_credit && (() => {
+                                    const cObj = exp.credit_assigned_to_detail || (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to : null);
+                                    const cName = cObj?.full_name || cObj?.username || (exp.credit_assigned_to ? `Office Staff #${exp.credit_assigned_to}` : 'Office Administrator');
+                                    const cEmp = cObj?.employee_no ? ` (${cObj.employee_no})` : '';
+                                    const cRole = cObj?.role || 'Office Administrator';
+                                    return (
+                                      <div className="p-2.5 rounded bg-indigo-500/10 border border-indigo-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <AvatarCircle user={cObj} name={cName} size="xs" />
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1">
+                                                <CreditCard className="w-3 h-3" />
+                                                <span>Credit Bill — Linked Office Staff</span>
+                                              </span>
+                                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 font-semibold inline-flex items-center gap-1">
+                                                <Building2 className="w-2.5 h-2.5" />
+                                                <span>Main Cash Office Only</span>
+                                              </span>
+                                            </div>
+                                            <div className="font-bold text-on-surface truncate mt-0.5">
+                                              {cName}{cEmp} <span className="font-normal text-on-surface-variant">• {cRole}</span>
+                                            </div>
+                                          </div>
+                                        </div>
+                                        {exp.credit_marked_at && (
+                                          <span className="text-[10px] text-on-surface-variant shrink-0">
+                                            Marked on {formatToDdMmYyyy(exp.credit_marked_at)}
+                                          </span>
+                                        )}
+                                      </div>
+                                    );
+                                  })()}
 
                                   {getCleanRemarks(exp.remarks) && (
                                     <div className="pt-2 border-t border-outline-variant/60">
@@ -2974,7 +3204,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
 
             {loadingDropdowns ? (
               <div className="flex-1 flex items-center justify-center p-10 text-center text-xs text-on-surface-variant gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-primary" /> Loading form options...
+                <Loader2 className="w-4 h-4 animate-spin text-primary" /> Loading options...
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto flex flex-col justify-between pt-4 pr-1 space-y-4">
@@ -2984,7 +3214,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                     <label className="block text-xs font-semibold text-on-surface mb-1.5 flex items-center justify-between">
                       <span className="flex items-center gap-1.5">
                         <FileText className="w-3.5 h-3.5 text-primary" />
-                        <span>Select Maintenance Ticket *</span>
+                        <span>Select Maintenance Ticket </span>
                       </span>
                       {ticketSearching && (
                         <span className="text-[10px] text-primary font-normal flex items-center gap-1">

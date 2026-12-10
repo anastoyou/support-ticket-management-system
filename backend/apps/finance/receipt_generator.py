@@ -256,10 +256,11 @@ def generate_signed_payment_receipt_image(
         if exp.expense_type:
             cats.add(exp.expense_type.expense_name)
 
+    is_credit_bundle = bool(getattr(bundle, 'is_credit_bundle', False))
     divisions = ', '.join(sorted(depts | subdepts)) or 'Maintenance Division'
     ledger = bundle.ledgers.select_related('ledger_group').first()
     group_name = ledger.ledger_group.group_name if (ledger and ledger.ledger_group) else ''
-    head_parts = ['Maintenance Expenses']
+    head_parts = ['Credit Bill Settlement (Main CO)' if is_credit_bundle else 'Maintenance Expenses']
     if cats:
         head_parts.append(', '.join(sorted(cats)[:3]))
     if group_name:
@@ -340,7 +341,12 @@ def generate_signed_payment_receipt_image(
         emp_no = getattr(worker, 'employee_no', '') or ''
         recipient_display = f"{worker_name} ({emp_no})" if emp_no and emp_no not in worker_name else worker_name
 
-    being_text = f"Cash settlement for Bundle #{bundle.claim_id}"
+    being_prefix = (
+        f"Credit Bill cash settlement for Bundle #{bundle.claim_id}"
+        if is_credit_bundle
+        else f"Cash settlement for Bundle #{bundle.claim_id}"
+    )
+    being_text = being_prefix
     if group_name:
         being_text += f" ({group_name})"
     rem_clean = (remarks or bundle.remarks or '').strip()
@@ -423,7 +429,11 @@ def generate_signed_payment_receipt_image(
     sig_caption = (
         f"Received by: {_truncate(collector_display, 44)}"
         if is_alternate_collector
-        else f"Worker: {_truncate(recipient_display, 48)}"
+        else (
+            f"Office Staff: {_truncate(recipient_display, 46)}"
+            if is_credit_bundle
+            else f"Worker: {_truncate(recipient_display, 48)}"
+        )
     )
     draw.text((left_sig_x1, sig_line_y + 10), sig_caption, fill=MUTED_INK, font=f_small)
 

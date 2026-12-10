@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   Receipt, PlusCircle, FileText, Trash2, Search, X, Check, Paperclip, ExternalLink, Loader2, Eye, Maximize2, ShieldCheck, Layers, AlertCircle,
   Clock, RotateCcw, MessageSquare, CheckCircle, CheckCircle2, DollarSign, ChevronDown, ChevronRight, Rows3, ChevronsUp, RefreshCw, Plus,
-  ArrowUpDown, ArrowUp, ArrowDown, Banknote
+  ArrowUpDown, ArrowUp, ArrowDown, Banknote, CreditCard, Building2
 } from 'lucide-react';
 import type { WorkerClaimItem, ExpenseItem, MediaFileItem, ApprovalStepInfo, ApprovalInstanceItem, LedgerBatchItem, LedgerItem } from './types';
 import { getUserId, formatDateDMY, isCashOfficeRoleUser } from './types';
@@ -1161,8 +1161,9 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
         const bRem = getCleanRemarks(b.remarks).toLowerCase();
         comparison = aRem.localeCompare(bRem);
       } else if (field === 'store') {
-        const aStore = (typeof a.responsible_store === 'object' && a.responsible_store ? a.responsible_store.store_name : (a.store_detail?.store_name || '')).toLowerCase();
-        const bStore = (typeof b.responsible_store === 'object' && b.responsible_store ? b.responsible_store.store_name : (b.store_detail?.store_name || '')).toLowerCase();
+        const aStore = (a.ticket_details?.store_name || '').toLowerCase();
+        const bStore = (b.ticket_details?.store_name || '').toLowerCase();
+
         comparison = aStore.localeCompare(bStore);
       } else if (field === 'ticket') {
         const aTkt = String(a.ticket_details?.work_order_no || (typeof a.ticket === 'object' && a.ticket ? a.ticket.work_order_no : (a.ticket || ''))).toLowerCase();
@@ -1220,7 +1221,11 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Token ${token}`;
       const baseApi = API_URL || '';
-      let url = `${baseApi}/finance/expense/?is_claimed=false&worker=${emp.id || emp.user_id}&page_size=all`;
+      const isCreditPayee = Boolean(emp?.is_credit_payee);
+      const targetWorkerId = Number(emp.id || emp.user_id);
+      let url = isCreditPayee
+        ? `${baseApi}/finance/expense/?is_claimed=false&is_credit=true&credit_assigned_to=${targetWorkerId}&page_size=all`
+        : `${baseApi}/finance/expense/?is_claimed=false&is_credit=false&worker=${targetWorkerId}&page_size=all`;
       const effectiveFrom = expenseFilterFrom || filterDateFrom;
       const effectiveTo = expenseFilterTo || filterDateTo;
       if (effectiveFrom) url += `&from_date=${effectiveFrom}`;
@@ -1229,8 +1234,13 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
       if (res.ok) {
         const data = await res.json();
         const list: ExpenseItem[] = Array.isArray(data) ? data : (data.results || []);
-        const targetWorkerId = Number(emp.id || emp.user_id);
         const filteredList = list.filter(exp => {
+          if (isCreditPayee) {
+            if (!exp.is_credit) return false;
+            const cId = getUserId(exp.credit_assigned_to) ?? getUserId(exp.credit_assigned_to_detail);
+            return cId ? Number(cId) === targetWorkerId : true;
+          }
+          if (exp.is_credit) return false;
           const expWid = getUserId(exp.worker) ?? getUserId(exp.worker_detail);
           return expWid ? Number(expWid) === targetWorkerId : true;
         });
@@ -1690,12 +1700,14 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                   {/* SKELETON / ROW LOADER UNTIL THE NEW BUNDLE IS VISIBLE IN UI */}
                   {isSyncingNewBundle && (
                     <React.Fragment key="syncing-bundle-skeleton">
+
                       <tr className="animate-pulse bg-primary/10 dark:bg-primary/20 border-l-4 border-l-primary transition-all">
                         <td className="w-8 px-2 py-3 text-center">
                           <div className="w-5 h-5 mx-auto rounded flex items-center justify-center bg-primary/20 text-primary">
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           </div>
                         </td>
+
                         <td className="px-4 py-3 font-semibold text-primary">
                           <div className="flex items-center gap-2">
                             <span className="font-bold text-xs text-primary">
@@ -1855,6 +1867,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                       const isDeletingThisBundle = activeDeletingId === b.claim_id;
 
                       return (
+
                         <React.Fragment key={b.claim_id ?? `bundle-${idx}`}>
                           <tr
                             onClick={() => {
@@ -1881,21 +1894,39 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                               </button>
                             </td>
                             <td className="px-4 py-3 font-semibold text-primary">
-                              Bundle {b.claim_id}
-                              {bundleExpenses.length > 0 && (
-                                <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary font-semibold">
-                                  {bundleExpenses.length} exp
-                                </span>
-                              )}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>Bundle {b.claim_id}</span>
+                                {bundleExpenses.length > 0 && (
+                                  <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-primary/20 text-primary font-semibold">
+                                    {bundleExpenses.length} exp
+                                  </span>
+                                )}
+                                {b.is_credit_bundle && (
+                                  <span
+                                    className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 font-bold inline-flex items-center gap-1"
+                                    title="Credit Bill Bundle • Payable to Office Administrator at Main Cash Office only"
+                                  >
+                                    <CreditCard className="w-2.5 h-2.5" />
+                                    <span>CREDIT</span>
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-4 py-3 font-medium">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <AvatarCircle
-                                  user={b.worker_detail}
-                                  name={b.worker_detail ? (b.worker_detail.full_name || b.worker_detail.username) : `Worker ${(b.worker_detail as any)?.id || ''}`}
-                                  size="xs"
-                                />
-                                <span className="truncate">{b.worker_detail ? `${b.worker_detail.full_name || b.worker_detail.username}` : `Worker ${(b.worker_detail as any)?.id || ''}`}</span>
+                              <div className="flex flex-col gap-0.5 min-w-0">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <AvatarCircle
+                                    user={b.worker_detail}
+                                    name={b.worker_detail ? (b.worker_detail.full_name || b.worker_detail.username) : `Worker ${(b.worker_detail as any)?.id || ''}`}
+                                    size="xs"
+                                  />
+                                  <span className="truncate">{b.worker_detail ? `${b.worker_detail.full_name || b.worker_detail.username}` : `Worker ${(b.worker_detail as any)?.id || ''}`}</span>
+                                </div>
+                                {b.is_credit_bundle && (
+                                  <span className="text-[10px] text-indigo-700 dark:text-indigo-300 font-semibold truncate">
+                                    Office Staff (Credit Payee)
+                                  </span>
+                                )}
                               </div>
                             </td>
                             <td className="px-4 py-3 text-on-surface-variant">{formatDateDMY(b.claim_date)}</td>
@@ -2036,7 +2067,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                           <span>Submitting...</span>
                                         </>
                                       ) : (
-                                        <span>Submit Approval</span>
+                                        <span>Submit</span>
                                       )}
                                     </button>
                                   </Can>
@@ -2139,7 +2170,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                             Boolean(b.transfer_history && b.transfer_history.length > 0);
                                           const assignmentModeLabel =
                                             b.cash_office_assignment_label ||
-                                            (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
+                                            (isManualTransfer ? 'Manual' : 'Auto');
                                           return (
                                             <div className="inline-flex items-center gap-1.5">
                                               {b.assigned_cash_office_detail?.store_name && (
@@ -2149,11 +2180,10 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                                 >
                                                   <span>CO: {b.assigned_cash_office_detail.store_id}</span>
                                                   <span
-                                                    className={`px-1 rounded text-[9px] border ${
-                                                      isManualTransfer
-                                                        ? 'bg-primary/10 text-primary border-primary/25'
-                                                        : 'bg-surface-container text-on-surface-variant border-outline-variant/70'
-                                                    }`}
+                                                    className={`px-1 rounded text-[9px] border ${isManualTransfer
+                                                      ? 'bg-primary/10 text-primary border-primary/25'
+                                                      : 'bg-surface-container text-on-surface-variant border-outline-variant/70'
+                                                      }`}
                                                   >
                                                     {assignmentModeLabel}
                                                   </span>
@@ -2168,11 +2198,10 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                                   setLastActiveRowId(b.claim_id);
                                                   setShowPaymentModal(b);
                                                 }}
-                                                className={`px-2.5 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0 ${
-                                                  canPayBundle
-                                                    ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-xs hover:shadow cursor-pointer'
-                                                    : 'bg-surface-container-high text-on-surface-variant border border-outline-variant opacity-60 cursor-not-allowed'
-                                                }`}
+                                                className={`px-2.5 py-1 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0 ${canPayBundle
+                                                  ? 'bg-teal-600 hover:bg-teal-700 text-white shadow-xs hover:shadow cursor-pointer'
+                                                  : 'bg-surface-container-high text-on-surface-variant border border-outline-variant opacity-60 cursor-not-allowed'
+                                                  }`}
                                                 title={payTitle}
                                               >
                                                 <Banknote className="w-3.5 h-3.5" />
@@ -2591,6 +2620,10 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                   <span className="text-xs font-bold  tracking-wider text-on-surface">
                                     Expenses in Bundle {b.claim_id} ({bundleExpenses.length})
                                   </span>
+
+                                  <span className=' px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300  border-indigo-500/30 font-bold inline-flex items-center gap-1 '>
+                                    {b.remarks}
+                                  </span>
                                   <div className="flex items-center gap-2">
                                     {b.status === 'Paid' && (
                                       <>
@@ -2709,10 +2742,10 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                               handleSortBundleExpenses('store');
                                             }}
                                             className="px-3 py-2 cursor-pointer hover:bg-surface-container-high/60 transition-colors"
-                                            title="Click to sort by Responsible Store"
+                                            title="Click to sort by Store Name"
                                           >
                                             <div className="inline-flex items-center gap-1 font-bold">
-                                              <span>Responsible Store</span>
+                                              <span>Expense Store</span>
                                               {bundleExpSort.field === 'store' ? (
                                                 bundleExpSort.dir === 'asc' ? <ArrowUp className="w-2.5 h-2.5 text-primary" /> : <ArrowDown className="w-2.5 h-2.5 text-primary" />
                                               ) : (
@@ -2757,9 +2790,11 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                           <th className="px-3 py-2 text-right font-bold">Action</th>
                                         </tr>
                                       </thead>
+
+
                                       <tbody className="divide-y divide-outline-variant">
                                         {sortBundleExpensesList(bundleExpenses, bundleExpSort.field, bundleExpSort.dir).map((exp: any, expIdx: number) => {
-                                          const storeName = typeof exp.responsible_store === 'object' && exp.responsible_store ? exp.responsible_store.store_name : (exp.store_detail?.store_name || 'N/A');
+                                          const storeName = typeof exp.ticket_details?.store_name === 'object' && exp.ticket_details?.store_name ? exp.ticket_details?.store_name : (exp.ticket_details?.store_name || 'N/A');
                                           const ticketNo = exp.ticket_details?.work_order_no || (typeof exp.ticket === 'object' && exp.ticket ? exp.ticket.work_order_no : (exp.ticket ? `${exp.ticket}` : 'N/A'));
                                           const catName = exp.expense_type_detail?.expense_name || (typeof exp.expense_type === 'object' && exp.expense_type ? exp.expense_type.expense_name : 'General');
                                           const cleanRemarks = getCleanRemarks(exp.remarks);
@@ -2935,10 +2970,10 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
               <div className="flex-1 min-h-0 flex flex-col p-3.5 bg-surface-container-low border border-outline-variant/80 rounded space-y-3 overflow-hidden shadow-2xs">
                 <div className="flex items-center justify-between shrink-0">
                   <span className="font-bold text-on-surface text-xs block tracking-wider text-primary">
-                    Select Technician
+                    Select Technician or Office Credit Pool
                   </span>
                   <span className="text-[11px] text-on-surface-variant font-medium">
-                    {filteredEmployees.length} Technicians
+                    {filteredEmployees.length} Payees
                   </span>
                 </div>
 
@@ -3080,19 +3115,25 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                     <div className="flex-1 min-h-0 overflow-y-auto pr-1">
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                         {filteredEmployees.map((emp, empIdx) => {
-                          const isSelected = (selectedWorkerObj?.id || selectedWorkerObj?.user_id) === (emp.id || emp.user_id);
+                          const empKey = emp.card_key || `${emp.is_credit_payee ? 'credit' : 'worker'}-${emp.id || emp.user_id || empIdx}`;
+                          const selectedKey = selectedWorkerObj
+                            ? (selectedWorkerObj.card_key || `${selectedWorkerObj.is_credit_payee ? 'credit' : 'worker'}-${selectedWorkerObj.id || selectedWorkerObj.user_id}`)
+                            : '';
+                          const isSelected = selectedKey === empKey;
+                          const isCreditCard = Boolean(emp.is_credit_payee);
                           const eligibleCount = emp.unclaimed_count ?? 0;
                           const totalCount = emp.total_unclaimed_count ?? 0;
                           const eligibleTotal = emp.unclaimed_total ?? 0;
-                          const totalAmt = emp.total_unclaimed_amount ?? 0;
 
                           return (
                             <div
-                              key={emp.id ?? emp.user_id ?? `emp-${empIdx}`}
+                              key={empKey}
                               onClick={() => handleSelectWorker(emp)}
                               className={`p-2.5 rounded border cursor-pointer transition-all flex items-center justify-between gap-2.5 ${isSelected
                                 ? 'bg-primary/10 border-primary shadow-sm ring-1 ring-primary/30'
-                                : 'bg-surface-container hover:bg-surface-container-high border-outline-variant/80 shadow-2xs hover:border-primary/50'
+                                : isCreditCard
+                                  ? 'bg-indigo-500/5 hover:bg-indigo-500/10 border-indigo-500/35 shadow-2xs hover:border-indigo-500/60'
+                                  : 'bg-surface-container hover:bg-surface-container-high border-outline-variant/80 shadow-2xs hover:border-primary/50'
                                 }`}
                             >
                               <div className="flex items-center gap-2.5 min-w-0">
@@ -3104,27 +3145,34 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                 />
                                 <div className="min-w-0">
                                   <h4 className="text-xs font-bold text-on-surface truncate flex items-center gap-1">
-                                    <span>{emp.name}</span>
+                                    <span className="truncate">{emp.name}</span>
                                     {isSelected && <Check className="w-3.5 h-3.5 text-primary shrink-0" />}
                                   </h4>
-
+                                  {isCreditCard && (
+                                    <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[9px] font-bold">
+                                      <CreditCard className="w-2.5 h-2.5 shrink-0" />
+                                      <span>CREDIT BILLS</span>
+                                    </span>
+                                  )}
                                 </div>
                               </div>
-                              <div className="text-right shrink-0">
-                                <span className="text-[10px] text-primary font-bold block">
-                                  {eligibleCount > 0
-                                    ? `${eligibleCount} Eligible`
-                                    : totalCount > 0
-                                      ? `${totalCount} Unapproved`
-                                      : '0 Expenses'}
-                                </span>
-                                <span className={`text-[11px] font-bold ${eligibleTotal > 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-on-surface-variant/70'
-                                  }`}>
-                                  {eligibleTotal.toFixed(3)} KD
-                                </span>
-                              </div>
+                              {/* xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx */}
+                              {isCreditCard === false && (
+                                <div className="text-right shrink-0">
+                                  <span className={`text-[10px] font-bold block ${isCreditCard ? 'text-indigo-700 dark:text-indigo-300' : 'text-primary'}`}>
+                                    {eligibleCount > 0
+                                      ? `${eligibleCount} ${isCreditCard ? 'Credit' : 'Eligible'}`
+                                      : totalCount > 0
+                                        ? `${totalCount} Unapproved`
+                                        : '0 Expenses'}
+                                  </span>
+                                  <span className={`text-[11px] font-bold ${eligibleTotal > 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-on-surface-variant/70'
+                                    }`}>
+                                    {eligibleTotal.toFixed(3)} KD
+                                  </span>
+                                </div>)}
                             </div>
                           );
                         })}
@@ -3192,8 +3240,14 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                   <Receipt className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-on-surface flex items-center gap-2 tracking-tight">
-                    Bundle {selectedBundleForView.claim_id} Details
+                  <h3 className="text-base font-bold text-on-surface flex items-center gap-2 flex-wrap tracking-tight">
+                    <span>Bundle {selectedBundleForView.claim_id} Details</span>
+                    {selectedBundleForView.is_credit_bundle && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1">
+                        <CreditCard className="w-3 h-3" />
+                        <span>Credit Bill • Main Cash Office Only</span>
+                      </span>
+                    )}
                     {(() => {
                       const currentUserId = currentUser?.id ?? currentUser?.user_id;
                       const currentUsername = currentUser?.username;

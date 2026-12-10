@@ -20,21 +20,32 @@ User = get_user_model()
 class FinancialSystemTestCase(TestCase):
     def setUp(self):
         # Create roles
-        self.role_admin, _ = Role.objects.get_or_create(role_name="Office Administrator")
-        self.role_manager, _ = Role.objects.get_or_create(role_name="Store Manager")
-        self.role_auditor, _ = Role.objects.get_or_create(role_name="Internal Auditor")
-        self.role_cashier, _ = Role.objects.get_or_create(role_name="Cash Officer")
+        self.role_admin, _ = Role.objects.get_or_create(
+            role_name="Office Administrator")
+        self.role_manager, _ = Role.objects.get_or_create(
+            role_name="Store Manager")
+        self.role_auditor, _ = Role.objects.get_or_create(
+            role_name="Internal Auditor")
+        self.role_cashier, _ = Role.objects.get_or_create(
+            role_name="Cash Officer")
 
         # Create users
-        self.worker = User.objects.create_user(username="tech_john", password="password123")
-        self.office_user = User.objects.create_user(username="office_mary", password="password123", role=self.role_admin)
-        self.manager_user = User.objects.create_user(username="mgr_sam", password="password123", role=self.role_manager)
-        self.auditor_user = User.objects.create_user(username="audit_dan", password="password123", role=self.role_auditor)
-        self.cashier_user = User.objects.create_user(username="cash_lisa", password="password123", role=self.role_cashier)
+        self.worker = User.objects.create_user(
+            username="tech_john", password="password123")
+        self.office_user = User.objects.create_user(
+            username="office_mary", password="password123", role=self.role_admin)
+        self.manager_user = User.objects.create_user(
+            username="mgr_sam", password="password123", role=self.role_manager)
+        self.auditor_user = User.objects.create_user(
+            username="audit_dan", password="password123", role=self.role_auditor)
+        self.cashier_user = User.objects.create_user(
+            username="cash_lisa", password="password123", role=self.role_cashier)
 
         # Department & Store
-        self.dept = Department.objects.create(department_name="HVAC Maintenance")
-        self.store = Store.objects.create(store_id="S001", store_name="Main Branch")
+        self.dept = Department.objects.create(
+            department_name="HVAC Maintenance")
+        self.store = Store.objects.create(
+            store_id="S001", store_name="Main Branch")
 
         # Expense Type
         self.exp_type = ExpenseType.objects.create(
@@ -45,12 +56,16 @@ class FinancialSystemTestCase(TestCase):
         )
 
         # Priority, Status, Subdept, WorkNature
-        self.priority = Priority.objects.create(department=self.dept, priority_name="High", level=1)
+        self.priority = Priority.objects.create(
+            department=self.dept, priority_name="High", level=1)
         self.status = Status.objects.create(status_name="Open")
-        self.subdept = SubDepartment.objects.create(department=self.dept, sub_department_name="AC Repairs")
-        self.nature = WorkNature.objects.create(nature_name="Compressor Repair", sub_department=self.subdept, default_priority=self.priority)
+        self.subdept = SubDepartment.objects.create(
+            department=self.dept, sub_department_name="AC Repairs")
+        self.nature = WorkNature.objects.create(
+            nature_name="Compressor Repair", sub_department=self.subdept, default_priority=self.priority)
         from apps.finance.models import LedgerBatch
-        self.ledger_batch = LedgerBatch.objects.create(batch_name="AC Batch", active=True)
+        self.ledger_batch = LedgerBatch.objects.create(
+            batch_name="AC Batch", active=True)
         self.ledger_batch.sub_departments.add(self.subdept)
 
         # Ticket
@@ -130,27 +145,32 @@ class FinancialSystemTestCase(TestCase):
         self.assertEqual(bundle.status, "In Review")
 
         # Verify ApprovalInstance created for Step 1
-        inst1 = ApprovalInstance.objects.filter(claim=bundle, status="Pending").first()
+        inst1 = ApprovalInstance.objects.filter(
+            claim=bundle, status="Pending").first()
         self.assertIsNotNone(inst1)
         self.assertEqual(inst1.step, self.step1)
 
         # 4. Action Step 1 (Office Check) -> Approve
-        ApprovalService.action_step(inst1.instance_id, actor=self.office_user, action="APPROVED", comments="Verified receipts")
+        ApprovalService.action_step(
+            inst1.instance_id, actor=self.office_user, action="APPROVED", comments="Verified receipts")
         bundle.refresh_from_db()
         self.assertEqual(bundle.status, "In Review")
 
         # Verify ApprovalInstance created for Step 2
-        inst2 = ApprovalInstance.objects.filter(claim=bundle, status="Pending").first()
+        inst2 = ApprovalInstance.objects.filter(
+            claim=bundle, status="Pending").first()
         self.assertIsNotNone(inst2)
         self.assertEqual(inst2.step, self.step2)
 
         # 5. Action Step 2 (Manager Approval) -> Final Approve
-        ApprovalService.action_step(inst2.instance_id, actor=self.manager_user, action="APPROVED", comments="Approved by Manager")
+        ApprovalService.action_step(
+            inst2.instance_id, actor=self.manager_user, action="APPROVED", comments="Approved by Manager")
         bundle.refresh_from_db()
         self.assertEqual(bundle.status, "Approved")
 
         # 6. Group Approved Bundle into Ledger
-        ledger_group = LedgerGroup.objects.create(group_name="September Batch A", created_by=self.office_user)
+        ledger_group = LedgerGroup.objects.create(
+            group_name="September Batch A", created_by=self.office_user)
         ledgers = LedgerService.create_ledger(
             bundle_ids=[bundle.claim_id],
             created_by=self.office_user,
@@ -182,7 +202,8 @@ class FinancialSystemTestCase(TestCase):
         self.assertEqual(payment.amount_paid, Decimal("400.00"))
 
         # 8. Verify Audit Trail
-        audit_events = AuditEvent.objects.filter(entity_name="WorkerClaim", entity_id=str(bundle.claim_id))
+        audit_events = AuditEvent.objects.filter(
+            entity_name="WorkerClaim", entity_id=str(bundle.claim_id))
         self.assertTrue(audit_events.count() >= 4)
 
     def test_audit_event_immutability(self):
@@ -220,8 +241,10 @@ class FinancialSystemTestCase(TestCase):
         )
         BundleService.submit_bundle(bundle.claim_id, actor=self.worker)
 
-        inst = ApprovalInstance.objects.filter(claim=bundle, status="Pending").first()
-        ApprovalService.action_step(inst.instance_id, actor=self.office_user, action="REJECTED", comments="Invalid receipt")
+        inst = ApprovalInstance.objects.filter(
+            claim=bundle, status="Pending").first()
+        ApprovalService.action_step(
+            inst.instance_id, actor=self.office_user, action="REJECTED", comments="Invalid receipt")
 
         bundle.refresh_from_db()
         exp.refresh_from_db()
@@ -256,29 +279,36 @@ class FinancialSystemTestCase(TestCase):
         )
         BundleService.submit_bundle(bundle.claim_id, actor=self.worker)
 
-        inst = ApprovalInstance.objects.filter(claim=bundle, status="Pending").first()
+        inst = ApprovalInstance.objects.filter(
+            claim=bundle, status="Pending").first()
 
         # Step 1 without assignment should fail
         with self.assertRaises(ValidationError):
-            ApprovalService.action_step(inst.instance_id, actor=custom_approver, action="APPROVED")
+            ApprovalService.action_step(
+                inst.instance_id, actor=custom_approver, action="APPROVED")
 
         # 1. Test direct user assignment to step
         self.step1.assigned_users.add(custom_approver)
-        self.assertTrue(ApprovalService.can_user_action_step(custom_approver, self.step1, inst))
-        
+        self.assertTrue(ApprovalService.can_user_action_step(
+            custom_approver, self.step1, inst))
+
         # Action Step 1 successfully
-        ApprovalService.action_step(inst.instance_id, actor=custom_approver, action="APPROVED", comments="Step 1 OK")
+        ApprovalService.action_step(
+            inst.instance_id, actor=custom_approver, action="APPROVED", comments="Step 1 OK")
 
         # Step 2 is now pending
-        inst2 = ApprovalInstance.objects.filter(claim=bundle, status="Pending").first()
+        inst2 = ApprovalInstance.objects.filter(
+            claim=bundle, status="Pending").first()
         self.assertIsNotNone(inst2)
 
         # 2. Test Guardian object-level permission assignment for Step 2
         assign_perm('approve_workerclaim', custom_approver, bundle)
-        self.assertTrue(ApprovalService.can_user_action_step(custom_approver, inst2.step, inst2))
-        
+        self.assertTrue(ApprovalService.can_user_action_step(
+            custom_approver, inst2.step, inst2))
+
         # Action Step 2 with Guardian permission
-        ApprovalService.action_step(inst2.instance_id, actor=custom_approver, action="APPROVED", comments="Step 2 OK via Guardian")
+        ApprovalService.action_step(
+            inst2.instance_id, actor=custom_approver, action="APPROVED", comments="Step 2 OK via Guardian")
 
         bundle.refresh_from_db()
         self.assertEqual(bundle.status, "Approved")
@@ -289,15 +319,21 @@ class ExpenseApiFlowTestCase(TestCase):
         from rest_framework.test import APIClient
 
         self.client = APIClient()
-        self.role_manager, _ = Role.objects.get_or_create(role_name="Store Manager")
-        self.role_admin, _ = Role.objects.get_or_create(role_name="Office Administrator")
+        self.role_manager, _ = Role.objects.get_or_create(
+            role_name="Store Manager")
+        self.role_admin, _ = Role.objects.get_or_create(
+            role_name="Office Administrator")
 
-        self.worker = User.objects.create_user(username="worker_exp", password="password123")
-        self.manager = User.objects.create_user(username="mgr_exp", password="password123", role=self.role_manager)
-        self.office = User.objects.create_user(username="office_exp", password="password123", role=self.role_admin)
+        self.worker = User.objects.create_user(
+            username="worker_exp", password="password123")
+        self.manager = User.objects.create_user(
+            username="mgr_exp", password="password123", role=self.role_manager)
+        self.office = User.objects.create_user(
+            username="office_exp", password="password123", role=self.role_admin)
 
         self.dept = Department.objects.create(department_name="Electrical")
-        self.store = Store.objects.create(store_id="S002", store_name="Branch Two")
+        self.store = Store.objects.create(
+            store_id="S002", store_name="Branch Two")
         self.exp_type_req = ExpenseType.objects.create(
             department=self.dept,
             expense_name="Materials",
@@ -310,9 +346,11 @@ class ExpenseApiFlowTestCase(TestCase):
             required=False,
             approve_required=False,
         )
-        self.priority = Priority.objects.create(department=self.dept, priority_name="Medium", level=2)
+        self.priority = Priority.objects.create(
+            department=self.dept, priority_name="Medium", level=2)
         self.status = Status.objects.create(status_name="Open")
-        self.subdept = SubDepartment.objects.create(department=self.dept, sub_department_name="Wiring")
+        self.subdept = SubDepartment.objects.create(
+            department=self.dept, sub_department_name="Wiring")
         self.nature = WorkNature.objects.create(
             nature_name="Socket Fix", sub_department=self.subdept, default_priority=self.priority
         )
@@ -367,7 +405,8 @@ class ExpenseApiFlowTestCase(TestCase):
 
         # Manager sees Pending Approval at Step 1 and actionable
         self.client.force_authenticate(user=self.manager)
-        list_res = self.client.get(f"/api/finance/expense/?ticket={self.ticket.ticket_id}")
+        list_res = self.client.get(
+            f"/api/finance/expense/?ticket={self.ticket.ticket_id}")
         self.assertEqual(list_res.status_code, 200)
         items = list_res.data["results"] if "results" in list_res.data else list_res.data
         self.assertEqual(len(items), 1)
@@ -383,14 +422,17 @@ class ExpenseApiFlowTestCase(TestCase):
             format="json",
         )
         self.assertEqual(act1.status_code, 200)
-        self.assertEqual(act1.data["expense"]["status_display"], "Pending Approval")
-        self.assertEqual(act1.data["expense"]["current_step_name"], "Office Approval")
+        self.assertEqual(act1.data["expense"]
+                         ["status_display"], "Pending Approval")
+        self.assertEqual(act1.data["expense"]
+                         ["current_step_name"], "Office Approval")
         self.assertTrue(act1.data["expense"]["has_current_user_approved"])
         self.assertFalse(act1.data["expense"]["is_actionable_by_me"])
 
         # Office Admin sees Step 2 actionable
         self.client.force_authenticate(user=self.office)
-        list_res2 = self.client.get(f"/api/finance/expense/?ticket={self.ticket.ticket_id}")
+        list_res2 = self.client.get(
+            f"/api/finance/expense/?ticket={self.ticket.ticket_id}")
         items2 = list_res2.data["results"] if "results" in list_res2.data else list_res2.data
         self.assertEqual(items2[0]["current_step_name"], "Office Approval")
         self.assertFalse(items2[0]["has_current_user_approved"])
@@ -404,38 +446,50 @@ class ExpenseApiFlowTestCase(TestCase):
         )
         self.assertEqual(act2.status_code, 200)
         self.assertEqual(act2.data["expense"]["status_display"], "Rework")
-        self.assertEqual(act2.data["expense"]["reject_reason"], "Upload clearer bill")
+        self.assertEqual(act2.data["expense"]
+                         ["reject_reason"], "Upload clearer bill")
         self.assertIsNone(act2.data["expense"]["current_step_name"])
 
         # Status filter for Rework returns it, Pending Approval does not
-        rework_filter = self.client.get("/api/finance/expense/?status=Rework").data
-        rework_ids = [x["expense_id"] for x in (rework_filter["results"] if "results" in rework_filter else rework_filter)]
+        rework_filter = self.client.get(
+            "/api/finance/expense/?status=Rework").data
+        rework_ids = [x["expense_id"] for x in (
+            rework_filter["results"] if "results" in rework_filter else rework_filter)]
         self.assertIn(exp_id, rework_ids)
 
-        pending_filter = self.client.get("/api/finance/expense/?status=Pending%20Approval").data
-        pending_ids = [x["expense_id"] for x in (pending_filter["results"] if "results" in pending_filter else pending_filter)]
+        pending_filter = self.client.get(
+            "/api/finance/expense/?status=Pending%20Approval").data
+        pending_ids = [x["expense_id"] for x in (
+            pending_filter["results"] if "results" in pending_filter else pending_filter)]
         self.assertNotIn(exp_id, pending_ids)
 
         # Worker resubmits -> back to Step 1 Pending Approval, and Manager does NOT show has_current_user_approved from prior cycle
         self.client.force_authenticate(user=self.worker)
-        sub_res = self.client.post(f"/api/finance/expense/{exp_id}/submit/", {}, format="json")
+        sub_res = self.client.post(
+            f"/api/finance/expense/{exp_id}/submit/", {}, format="json")
         self.assertEqual(sub_res.status_code, 200)
-        self.assertEqual(sub_res.data["expense"]["status_display"], "Pending Approval")
-        self.assertEqual(sub_res.data["expense"]["current_step_name"], "Manager Check")
+        self.assertEqual(sub_res.data["expense"]
+                         ["status_display"], "Pending Approval")
+        self.assertEqual(sub_res.data["expense"]
+                         ["current_step_name"], "Manager Check")
         self.assertIsNone(sub_res.data["expense"]["reject_reason"])
 
         self.client.force_authenticate(user=self.manager)
-        mgr_res = self.client.get(f"/api/finance/expense/?ticket={self.ticket.ticket_id}").data
+        mgr_res = self.client.get(
+            f"/api/finance/expense/?ticket={self.ticket.ticket_id}").data
         mgr_items = mgr_res["results"] if "results" in mgr_res else mgr_res
         self.assertFalse(mgr_items[0]["has_current_user_approved"])
         self.assertTrue(mgr_items[0]["is_actionable_by_me"])
 
         # Complete Step 1 and Step 2 -> Approved
-        self.client.post(f"/api/finance/expense/{exp_id}/action/", {"action": "APPROVED"}, format="json")
+        self.client.post(
+            f"/api/finance/expense/{exp_id}/action/", {"action": "APPROVED"}, format="json")
         self.client.force_authenticate(user=self.office)
-        act_final = self.client.post(f"/api/finance/expense/{exp_id}/action/", {"action": "APPROVED"}, format="json")
+        act_final = self.client.post(
+            f"/api/finance/expense/{exp_id}/action/", {"action": "APPROVED"}, format="json")
         self.assertEqual(act_final.status_code, 200)
-        self.assertEqual(act_final.data["expense"]["status_display"], "Approved")
+        self.assertEqual(act_final.data["expense"]
+                         ["status_display"], "Approved")
 
         # Also test auto-approved expense marked Paid -> status_display must be Paid
         exp_auto = Expense.objects.create(
@@ -448,17 +502,22 @@ class ExpenseApiFlowTestCase(TestCase):
             approved=True,
             is_paid=True,
         )
-        res_all = self.client.get(f"/api/finance/expense/?ticket={self.ticket.ticket_id}").data
-        all_items = {x["expense_id"]: x for x in (res_all["results"] if "results" in res_all else res_all)}
-        self.assertEqual(all_items[exp_auto.expense_id]["status_display"], "Paid")
+        res_all = self.client.get(
+            f"/api/finance/expense/?ticket={self.ticket.ticket_id}").data
+        all_items = {x["expense_id"]: x for x in (
+            res_all["results"] if "results" in res_all else res_all)}
+        self.assertEqual(all_items[exp_auto.expense_id]
+                         ["status_display"], "Paid")
 
 
 class LedgerGroupBundleRemovalTestCase(TestCase):
     def setUp(self):
         from apps.finance.models import LedgerBatch
 
-        self.role_super, _ = Role.objects.get_or_create(role_name="Administrator")
-        self.role_office, _ = Role.objects.get_or_create(role_name="Office Administrator")
+        self.role_super, _ = Role.objects.get_or_create(
+            role_name="Administrator")
+        self.role_office, _ = Role.objects.get_or_create(
+            role_name="Office Administrator")
 
         self.admin_user = User.objects.create_user(
             username="super_admin_test", password="password123", role=self.role_super
@@ -471,18 +530,24 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         )
 
         self.dept = Department.objects.create(department_name="Mechanical")
-        self.store = Store.objects.create(store_id="S010", store_name="Test Store")
+        self.store = Store.objects.create(
+            store_id="S010", store_name="Test Store")
         self.exp_type = ExpenseType.objects.create(
             department=self.dept, expense_name="Parts", required=False, approve_required=False
         )
-        self.priority = Priority.objects.create(department=self.dept, priority_name="Normal", level=1)
+        self.priority = Priority.objects.create(
+            department=self.dept, priority_name="Normal", level=1)
         self.status = Status.objects.create(status_name="Open")
 
-        self.subdept1 = SubDepartment.objects.create(department=self.dept, sub_department_name="AC")
-        self.subdept2 = SubDepartment.objects.create(department=self.dept, sub_department_name="Civil")
-        self.batch1 = LedgerBatch.objects.create(batch_name="AC Batch", active=True)
+        self.subdept1 = SubDepartment.objects.create(
+            department=self.dept, sub_department_name="AC")
+        self.subdept2 = SubDepartment.objects.create(
+            department=self.dept, sub_department_name="Civil")
+        self.batch1 = LedgerBatch.objects.create(
+            batch_name="AC Batch", active=True)
         self.batch1.sub_departments.add(self.subdept1)
-        self.batch2 = LedgerBatch.objects.create(batch_name="Civil Batch", active=True)
+        self.batch2 = LedgerBatch.objects.create(
+            batch_name="Civil Batch", active=True)
         self.batch2.sub_departments.add(self.subdept2)
 
         self.nature1 = WorkNature.objects.create(
@@ -519,10 +584,12 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
     def test_draft_group_with_stale_is_completed_allows_removing_bundle_and_resets_to_draft(self):
         b1 = self._make_approved_bundle(self.ticket1, "10.000")
         b2 = self._make_approved_bundle(self.ticket2, "20.000")
-        group = LedgerGroup.objects.create(group_name="Group 10 Repro", created_by=self.admin_user)
+        group = LedgerGroup.objects.create(
+            group_name="Group 10 Repro", created_by=self.admin_user)
 
         ledgers = LedgerService.create_ledger(
-            bundle_ids=[b1.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b1.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
         )
         ledger1 = ledgers[0]
         ledger1.status = "Approved"
@@ -530,11 +597,13 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         group.is_completed = True
         group.completed_at = timezone.now()
         group.completed_by = self.admin_user
-        group.save(update_fields=["is_completed", "completed_at", "completed_by"])
+        group.save(update_fields=["is_completed",
+                   "completed_at", "completed_by"])
 
         # Adding a bundle to the completed group resets existing non-paid batches to Draft and clears is_completed
         created2 = LedgerService.create_ledger(
-            bundle_ids=[b2.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b2.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
         )
         ledger2 = created2[0]
         group.refresh_from_db()
@@ -547,7 +616,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         group.is_completed = True
         group.save(update_fields=["is_completed"])
 
-        LedgerService.remove_bundle_from_group(group.ledger_group_id, b2.claim_id, actor=self.admin_user)
+        LedgerService.remove_bundle_from_group(
+            group.ledger_group_id, b2.claim_id, actor=self.admin_user)
         group.refresh_from_db()
         ledger1.refresh_from_db()
         self.assertFalse(group.is_completed)
@@ -559,7 +629,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         b1 = self._make_approved_bundle(self.ticket1, "15.000")
         b2 = self._make_approved_bundle(self.ticket1, "25.000")
         b3 = self._make_approved_bundle(self.ticket2, "30.000")
-        group = LedgerGroup.objects.create(group_name="Approved Group", created_by=self.admin_user)
+        group = LedgerGroup.objects.create(
+            group_name="Approved Group", created_by=self.admin_user)
 
         ledgers = LedgerService.create_ledger(
             bundle_ids=[b1.claim_id, b2.claim_id, b3.claim_id],
@@ -572,14 +643,17 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         group.is_completed = True
         group.completed_at = timezone.now()
         group.completed_by = self.admin_user
-        group.save(update_fields=["is_completed", "completed_at", "completed_by"])
+        group.save(update_fields=["is_completed",
+                   "completed_at", "completed_by"])
 
         # Non-admin cannot remove bundle from completed group
         with self.assertRaises(ValidationError):
-            LedgerService.remove_bundle_from_group(group.ledger_group_id, b1.claim_id, actor=self.office_user)
+            LedgerService.remove_bundle_from_group(
+                group.ledger_group_id, b1.claim_id, actor=self.office_user)
 
         # Administrator removes b1 -> clears is_completed and resets all non-paid ledgers to Draft
-        LedgerService.remove_bundle_from_group(group.ledger_group_id, b1.claim_id, actor=self.admin_user)
+        LedgerService.remove_bundle_from_group(
+            group.ledger_group_id, b1.claim_id, actor=self.admin_user)
         group.refresh_from_db()
         self.assertFalse(group.is_completed)
         self.assertIsNone(group.completed_at)
@@ -594,7 +668,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
             group_name="Paid Group", created_by=self.admin_user
         )
         ledgers = LedgerService.create_ledger(
-            bundle_ids=[b1.claim_id, b2.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b1.claim_id, b2.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
         )
         ledgers[0].status = "Paid"
         ledgers[0].save(update_fields=["status"])
@@ -603,22 +678,27 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         group.save(update_fields=["is_completed", "is_paid"])
 
         with self.assertRaises(ValidationError):
-            LedgerService.remove_bundle_from_group(group.ledger_group_id, b1.claim_id, actor=self.admin_user)
+            LedgerService.remove_bundle_from_group(
+                group.ledger_group_id, b1.claim_id, actor=self.admin_user)
         with self.assertRaises(ValidationError):
-            LedgerService.remove_bundle(ledgers[0].ledger_id, b1.claim_id, actor=self.admin_user)
+            LedgerService.remove_bundle(
+                ledgers[0].ledger_id, b1.claim_id, actor=self.admin_user)
 
     def test_admin_removing_bundle_from_in_review_group_resets_to_draft(self):
         b1 = self._make_approved_bundle(self.ticket1, "12.000")
         b2 = self._make_approved_bundle(self.ticket2, "18.000")
-        group = LedgerGroup.objects.create(group_name="In Review Group", created_by=self.office_user)
+        group = LedgerGroup.objects.create(
+            group_name="In Review Group", created_by=self.office_user)
         ledgers = LedgerService.create_ledger(
-            bundle_ids=[b1.claim_id, b2.claim_id], created_by=self.office_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b1.claim_id, b2.claim_id], created_by=self.office_user, ledger_group_id=group.ledger_group_id
         )
         for lg in ledgers:
             lg.status = "In Review"
             lg.save(update_fields=["status"])
 
-        LedgerService.remove_bundle_from_group(group.ledger_group_id, b2.claim_id, actor=self.admin_user)
+        LedgerService.remove_bundle_from_group(
+            group.ledger_group_id, b2.claim_id, actor=self.admin_user)
         group.refresh_from_db()
         ledgers[0].refresh_from_db()
         self.assertFalse(group.is_completed)
@@ -630,19 +710,23 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
 
         b1 = self._make_approved_bundle(self.ticket1, "40.000")
         b2 = self._make_approved_bundle(self.ticket2, "15.000")
-        group = LedgerGroup.objects.create(group_name="Mixed Draft Group", created_by=self.office_user)
-        wf = ApprovalWorkflow.objects.create(name="Ledger Workflow", entity_type="Ledger", is_active=True)
+        group = LedgerGroup.objects.create(
+            group_name="Mixed Draft Group", created_by=self.office_user)
+        wf = ApprovalWorkflow.objects.create(
+            name="Ledger Workflow", entity_type="Ledger", is_active=True)
         step = ApprovalStep.objects.create(
             workflow=wf, step_order=1, step_name="ENGG Approval", assigned_role=self.role_super, is_final_step=True
         )
 
         # Batch 1 approved previously, Batch 2 currently in Draft inside the same group
         l1 = LedgerService.create_ledger(
-            bundle_ids=[b1.claim_id], created_by=self.office_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b1.claim_id], created_by=self.office_user, ledger_group_id=group.ledger_group_id
         )[0]
         LedgerService.submit_ledger(l1.ledger_id, actor=self.office_user)
         inst = ApprovalInstance.objects.get(ledger=l1, status="Pending")
-        ApprovalService.action_step(inst.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
+        ApprovalService.action_step(
+            inst.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
         group.refresh_from_db()
         self.assertTrue(group.is_completed)
 
@@ -656,7 +740,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         group.save(update_fields=["is_completed"])
 
         # Non-super user removes b2 from Draft l2 -> l2 deleted AND l1 must reset to Draft (never revert to Approved)
-        LedgerService.remove_bundle_from_group(group.ledger_group_id, b2.claim_id, actor=self.office_user)
+        LedgerService.remove_bundle_from_group(
+            group.ledger_group_id, b2.claim_id, actor=self.office_user)
         l1.refresh_from_db()
         group.refresh_from_db()
         self.assertFalse(Ledger.objects.filter(pk=l2.ledger_id).exists())
@@ -670,33 +755,40 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         l1.refresh_from_db()
         self.assertEqual(l1.status, "In Review")
         inst2 = ApprovalInstance.objects.get(ledger=l1, status="Pending")
-        ApprovalService.action_step(inst2.instance_id, actor=self.admin_user, action="APPROVED", comments="Re-approved")
+        ApprovalService.action_step(
+            inst2.instance_id, actor=self.admin_user, action="APPROVED", comments="Re-approved")
         l1.refresh_from_db()
         group.refresh_from_db()
         self.assertEqual(l1.status, "Approved")
-        self.assertEqual(LedgerGroupSerializer(group).data["status"], "Approved")
+        self.assertEqual(LedgerGroupSerializer(
+            group).data["status"], "Approved")
 
     def test_add_bundle_and_add_bundle_to_group_always_reset_group_to_draft_until_approved(self):
         b1 = self._make_approved_bundle(self.ticket1, "20.000")
         b2 = self._make_approved_bundle(self.ticket2, "30.000")
         b3 = self._make_approved_bundle(self.ticket1, "10.000")
-        group = LedgerGroup.objects.create(group_name="Re-Approval On Add", created_by=self.admin_user)
-        wf = ApprovalWorkflow.objects.create(name="Ledger WF", entity_type="Ledger", is_active=True)
+        group = LedgerGroup.objects.create(
+            group_name="Re-Approval On Add", created_by=self.admin_user)
+        wf = ApprovalWorkflow.objects.create(
+            name="Ledger WF", entity_type="Ledger", is_active=True)
         ApprovalStep.objects.create(
             workflow=wf, step_order=1, step_name="Final Check", assigned_role=self.role_super, is_final_step=True
         )
 
         l1 = LedgerService.create_ledger(
-            bundle_ids=[b1.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
+            bundle_ids=[
+                b1.claim_id], created_by=self.admin_user, ledger_group_id=group.ledger_group_id
         )[0]
         LedgerService.submit_ledger(l1.ledger_id, actor=self.admin_user)
         inst = ApprovalInstance.objects.get(ledger=l1, status="Pending")
-        ApprovalService.action_step(inst.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
+        ApprovalService.action_step(
+            inst.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
         group.refresh_from_db()
         self.assertTrue(group.is_completed)
 
         # Adding bundle of a different batch via add_bundle_to_group resets existing l1 back to Draft too
-        LedgerService.add_bundle_to_group(group.ledger_group_id, bundle_id=b2.claim_id, actor=self.admin_user)
+        LedgerService.add_bundle_to_group(
+            group.ledger_group_id, bundle_id=b2.claim_id, actor=self.admin_user)
         l1.refresh_from_db()
         group.refresh_from_db()
         self.assertFalse(group.is_completed)
@@ -709,11 +801,13 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         for lg in group.ledgers.all():
             LedgerService.submit_ledger(lg.ledger_id, actor=self.admin_user)
             pending = ApprovalInstance.objects.get(ledger=lg, status="Pending")
-            ApprovalService.action_step(pending.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
+            ApprovalService.action_step(
+                pending.instance_id, actor=self.admin_user, action="APPROVED", comments="OK")
         group.refresh_from_db()
         self.assertTrue(group.is_completed)
 
-        LedgerService.add_bundle(l1.ledger_id, b3.claim_id, actor=self.admin_user)
+        LedgerService.add_bundle(
+            l1.ledger_id, b3.claim_id, actor=self.admin_user)
         group.refresh_from_db()
         self.assertFalse(group.is_completed)
         for lg in group.ledgers.all():
@@ -733,12 +827,14 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         )
         data = ExpenseTypeSerializer(et).data
         self.assertTrue(data["default_fill"])
-        self.assertEqual(data["default_fill_template"], "Bus ticket for {LOCATION}")
+        self.assertEqual(data["default_fill_template"],
+                         "Bus ticket for {LOCATION}")
 
         # Updating default_fill via write serializer
         write_ser = ExpenseTypeWriteSerializer(
             instance=et,
-            data={"default_fill": False, "default_fill_template": "{Location} Taxi fair"},
+            data={"default_fill": False,
+                  "default_fill_template": "{Location} Taxi fair"},
             partial=True,
         )
         self.assertTrue(write_ser.is_valid(), write_ser.errors)
@@ -811,12 +907,15 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
                 self.assertEqual(ledger.status, "Paid")
                 self.assertTrue(group.is_paid)
 
-                ledger_resp = client.get(f"/api/finance/ledgers/{ledger.ledger_id}/")
-                self.assertEqual(ledger_resp.status_code, 200, ledger_resp.data)
+                ledger_resp = client.get(
+                    f"/api/finance/ledgers/{ledger.ledger_id}/")
+                self.assertEqual(ledger_resp.status_code,
+                                 200, ledger_resp.data)
                 bundles_data = ledger_resp.data.get("bundles") or []
                 self.assertEqual(len(bundles_data), 1)
                 self.assertTrue(bundles_data[0].get("payment_receipt_image"))
-                self.assertIn("payment_receipts/", bundles_data[0]["payment_receipt_image"])
+                self.assertIn("payment_receipts/",
+                              bundles_data[0]["payment_receipt_image"])
 
                 # Non-admin users (worker and Office Administrator) cannot upload/replace or delete settled receipts
                 for non_admin in (self.worker, self.office_user):
@@ -843,7 +942,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
                     self.assertEqual(forbid_del.status_code, 403)
 
                 # Administrator user (role="Administrator") can replace & delete receipt
-                role_administrator, _ = Role.objects.get_or_create(role_name="Administrator")
+                role_administrator, _ = Role.objects.get_or_create(
+                    role_name="Administrator")
                 admin_role_user = User.objects.create_user(
                     username="main_admin_receipt",
                     password="pw",
@@ -876,13 +976,16 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
                     f"/api/finance/payments/delete-receipt/?bundle_id={bundle.claim_id}"
                 )
                 self.assertEqual(del_resp.status_code, 200, del_resp.data)
-                self.assertGreaterEqual(del_resp.data.get("deleted_count", 0), 1)
+                self.assertGreaterEqual(
+                    del_resp.data.get("deleted_count", 0), 1)
                 payment.refresh_from_db()
                 self.assertFalse(bool(payment.receipt_image))
 
-                after_del_resp = admin_client.get(f"/api/finance/ledgers/{ledger.ledger_id}/")
+                after_del_resp = admin_client.get(
+                    f"/api/finance/ledgers/{ledger.ledger_id}/")
                 self.assertEqual(after_del_resp.status_code, 200)
-                self.assertIsNone(after_del_resp.data["bundles"][0].get("payment_receipt_image"))
+                self.assertIsNone(after_del_resp.data["bundles"][0].get(
+                    "payment_receipt_image"))
         finally:
             shutil.rmtree(temp_media, ignore_errors=True)
 
@@ -928,11 +1031,13 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         self.assertTrue(b1.expenses.filter(is_paid=True).exists())
 
         # Non-admin users (including Cash Office / users with payment perms) receive 403 Forbidden
-        role_cash_office, _ = Role.objects.get_or_create(role_name="Cash Office")
+        role_cash_office, _ = Role.objects.get_or_create(
+            role_name="Cash Office")
         cash_office_user = User.objects.create_user(
             username="cash_office_test", password="password123", role=role_cash_office
         )
-        single_pay_perm = Permission.objects.filter(codename="single_payment_process").first()
+        single_pay_perm = Permission.objects.filter(
+            codename="single_payment_process").first()
         if single_pay_perm:
             cash_office_user.user_permissions.add(single_pay_perm)
 
@@ -984,14 +1089,17 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
 
         # If both b1 and b2 are paid individually (triggering ALL_BUNDLES_PAID on ledger & group),
         # reverting b1 via service also reverts ledger & group back to Approved / unpaid
-        PaymentService.process_payment(actor=self.admin_user, bundle_id=b1.claim_id)
-        PaymentService.process_payment(actor=self.admin_user, bundle_id=b2.claim_id)
+        PaymentService.process_payment(
+            actor=self.admin_user, bundle_id=b1.claim_id)
+        PaymentService.process_payment(
+            actor=self.admin_user, bundle_id=b2.claim_id)
         ledger.refresh_from_db()
         group.refresh_from_db()
         self.assertEqual(ledger.status, "Paid")
         self.assertTrue(group.is_paid)
 
-        PaymentService.revert_bundle_payment(b1.claim_id, actor=self.admin_user, reason="Revert to Waiting in CO")
+        PaymentService.revert_bundle_payment(
+            b1.claim_id, actor=self.admin_user, reason="Revert to Waiting in CO")
         b1.refresh_from_db()
         b2.refresh_from_db()
         ledger.refresh_from_db()
@@ -1004,7 +1112,8 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
 
         # Reverting a non-paid bundle raises ValidationError
         with self.assertRaises(ValidationError):
-            PaymentService.revert_bundle_payment(b1.claim_id, actor=self.admin_user)
+            PaymentService.revert_bundle_payment(
+                b1.claim_id, actor=self.admin_user)
 
     def test_revert_bundle_payment_blocks_bulk_ledger_settlement(self):
         b1 = self._make_approved_bundle(self.ticket1, "15.000")
@@ -1019,10 +1128,12 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         )[0]
         ledger.status = "Approved"
         ledger.save(update_fields=["status"])
-        PaymentService.pay_ledger_group(group.ledger_group_id, actor=self.admin_user)
+        PaymentService.pay_ledger_group(
+            group.ledger_group_id, actor=self.admin_user)
 
         with self.assertRaises(ValidationError):
-            PaymentService.revert_bundle_payment(b1.claim_id, actor=self.admin_user)
+            PaymentService.revert_bundle_payment(
+                b1.claim_id, actor=self.admin_user)
 
 
 class PaymentTransferOtpSignatureTestCase(TestCase):
@@ -1034,7 +1145,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         img = Image.new("RGB", (260, 90), (255, 255, 255))
         draw = ImageDraw.Draw(img)
-        draw.line([(20, 60), (80, 25), (140, 65), (220, 30)], fill=color, width=5)
+        draw.line([(20, 60), (80, 25), (140, 65),
+                  (220, 30)], fill=color, width=5)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return SimpleUploadedFile(filename, buf.getvalue(), content_type="image/png")
@@ -1047,7 +1159,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         img = Image.new("RGB", (260, 90), (255, 255, 255))
         draw = ImageDraw.Draw(img)
-        draw.line([(20, 60), (80, 25), (140, 65), (220, 30)], fill=color, width=5)
+        draw.line([(20, 60), (80, 25), (140, 65),
+                  (220, 30)], fill=color, width=5)
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1068,8 +1181,10 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         )
 
         self.dept = Department.objects.create(department_name="MEP Ops")
-        self.subdept = SubDepartment.objects.create(department=self.dept, sub_department_name="Electrical")
-        self.priority = Priority.objects.create(department=self.dept, priority_name="Normal", level=2)
+        self.subdept = SubDepartment.objects.create(
+            department=self.dept, sub_department_name="Electrical")
+        self.priority = Priority.objects.create(
+            department=self.dept, priority_name="Normal", level=2)
         self.status_open = Status.objects.create(status_name="Open")
         self.nature = WorkNature.objects.create(
             nature_name="Wiring", sub_department=self.subdept, default_priority=self.priority
@@ -1078,10 +1193,13 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
             department=self.dept, expense_name="Cable", required=False, approve_required=False
         )
 
-        self.role_admin, _ = Role.objects.get_or_create(role_name="Administrator")
-        self.role_office, _ = Role.objects.get_or_create(role_name="Office Administrator")
+        self.role_admin, _ = Role.objects.get_or_create(
+            role_name="Administrator")
+        self.role_office, _ = Role.objects.get_or_create(
+            role_name="Office Administrator")
         self.role_tech, _ = Role.objects.get_or_create(role_name="Technician")
-        self.role_cashier, _ = Role.objects.get_or_create(role_name="Cash Officer")
+        self.role_cashier, _ = Role.objects.get_or_create(
+            role_name="Cash Officer")
 
         self.admin_user = User.objects.create_superuser(
             username="super_admin_pay", email="admin@test.local", password="pw", role=self.role_admin
@@ -1231,10 +1349,12 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         self.worker1.active = True
         self.worker1.save(update_fields=["active"])
         self.worker1.accessible_stores.add(self.store_803)
-        NatureWorker.objects.get_or_create(worker=self.worker1, nature=self.nature)
+        NatureWorker.objects.get_or_create(
+            worker=self.worker1, nature=self.nature)
         EmployeeRate.objects.get_or_create(
             worker=self.worker1,
-            defaults={"hourly_rate": Decimal("3.00"), "effective_from": timezone.now().date()},
+            defaults={"hourly_rate": Decimal(
+                "3.00"), "effective_from": timezone.now().date()},
         )
         tech_client.patch(
             f"/api/accounts/customuser/{self.worker1.pk}/",
@@ -1260,8 +1380,10 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         from rest_framework.test import APIClient
         from apps.finance.models import BundleTransferLog
 
-        b_803 = self._create_bundle(self.worker1, amount="12.000", approve=True)
-        b_805 = self._create_bundle(self.worker2, amount="18.000", approve=True)
+        b_803 = self._create_bundle(
+            self.worker1, amount="12.000", approve=True)
+        b_805 = self._create_bundle(
+            self.worker2, amount="18.000", approve=True)
 
         co1_client = APIClient()
         co1_client.force_authenticate(user=self.co1)
@@ -1272,8 +1394,10 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         # Create a shared Approved Ledger containing both b_803 (KD 12) and b_805 (KD 18)
         from apps.finance.models import Ledger, LedgerGroup
-        shared_group = LedgerGroup.objects.create(group_name="Shared Cash Office Batch", created_by=self.office_admin, is_completed=True)
-        shared_ledger = Ledger.objects.create(ledger_group=shared_group, total_amount=Decimal("30.000"), status="Approved", created_by=self.office_admin)
+        shared_group = LedgerGroup.objects.create(
+            group_name="Shared Cash Office Batch", created_by=self.office_admin, is_completed=True)
+        shared_ledger = Ledger.objects.create(ledger_group=shared_group, total_amount=Decimal(
+            "30.000"), status="Approved", created_by=self.office_admin)
         shared_ledger.bundles.add(b_803, b_805)
 
         # In SHOW_DISABLED mode:
@@ -1289,9 +1413,11 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         co1_ledgers = co1_client.get("/api/finance/ledgers/?no_page=true")
         self.assertEqual(co1_ledgers.status_code, 200)
-        co1_ledger_row = next(l for l in co1_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
+        co1_ledger_row = next(
+            l for l in co1_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
         self.assertEqual(len(co1_ledger_row["bundles"]), 2)
-        self.assertEqual(Decimal(co1_ledger_row["total_amount"]), Decimal("30.000"))
+        self.assertEqual(
+            Decimal(co1_ledger_row["total_amount"]), Decimal("30.000"))
 
         # CO3 (807) has NO bundles allocated yet -> sees empty claims & empty ledgers even in SHOW_DISABLED mode
         co3_list = co3_client.get("/api/finance/claim/?no_page=true")
@@ -1299,7 +1425,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         self.assertEqual(len(co3_list.data), 0)
         co3_ledgers = co3_client.get("/api/finance/ledgers/?no_page=true")
         self.assertEqual(co3_ledgers.status_code, 200)
-        self.assertFalse(any(l["ledger_id"] == shared_ledger.ledger_id for l in co3_ledgers.data))
+        self.assertFalse(
+            any(l["ledger_id"] == shared_ledger.ledger_id for l in co3_ledgers.data))
 
         # CO2 (secondary store 805) sees ONLY b_805 (NOT b_803) and shared ledger scoped to KD 18.000
         co2_list = co2_client.get("/api/finance/claim/?no_page=true")
@@ -1310,9 +1437,12 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         co2_ledgers = co2_client.get("/api/finance/ledgers/?no_page=true")
         self.assertEqual(co2_ledgers.status_code, 200)
-        co2_ledger_row = next(l for l in co2_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
-        self.assertEqual([b["claim_id"] for b in co2_ledger_row["bundles"]], [b_805.claim_id])
-        self.assertEqual(Decimal(co2_ledger_row["total_amount"]), Decimal("18.000"))
+        co2_ledger_row = next(
+            l for l in co2_ledgers.data if l["ledger_id"] == shared_ledger.ledger_id)
+        self.assertEqual([b["claim_id"]
+                         for b in co2_ledger_row["bundles"]], [b_805.claim_id])
+        self.assertEqual(
+            Decimal(co2_ledger_row["total_amount"]), Decimal("18.000"))
 
         # Switch to ONLY_ASSIGNED mode:
         # - CO1 (Main Cash Office 803) still sees all Approved bundles when allow_main_cash_office_override=True
@@ -1334,22 +1464,28 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         self.assertEqual(len(co3_scoped.data), 0)
 
         # Default Cash Office (CO1 at 803) can also generate OTP for worker2 (secondary store 805)
-        otp_b805_from_default = co1_client.post(f"/api/finance/claim/{b_805.claim_id}/create-otp/", {}, format="json")
-        self.assertEqual(otp_b805_from_default.status_code, 201, otp_b805_from_default.data)
-        self.assertEqual(otp_b805_from_default.data["otp_status"]["cash_office"]["store_id"], "803")
+        otp_b805_from_default = co1_client.post(
+            f"/api/finance/claim/{b_805.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(otp_b805_from_default.status_code,
+                         201, otp_b805_from_default.data)
+        self.assertEqual(
+            otp_b805_from_default.data["otp_status"]["cash_office"]["store_id"], "803")
 
         # Switch back to SHOW_DISABLED and generate an OTP at CO1 before transfer
         self.pay_settings.cash_officer_visibility_mode = "SHOW_DISABLED"
         self.pay_settings.save(update_fields=["cash_officer_visibility_mode"])
-        otp_resp = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        otp_resp = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
         self.assertEqual(otp_resp.status_code, 201, otp_resp.data)
         self.assertNotIn("otp_code", otp_resp.data["otp_status"])
-        old_otp = BundlePaymentOTP.objects.get(pk=otp_resp.data["otp_status"]["otp_id"])
+        old_otp = BundlePaymentOTP.objects.get(
+            pk=otp_resp.data["otp_status"]["otp_id"])
 
         # CO1 transfers b_803 -> CO2 (805) -> cancels old OTP
         tr1 = co1_client.post(
             f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
-            {"to_cash_officer_id": self.co2.pk, "to_cash_office_id": "805", "reason": "Worker moved to Salmiya"},
+            {"to_cash_officer_id": self.co2.pk, "to_cash_office_id": "805",
+                "reason": "Worker moved to Salmiya"},
             format="json",
         )
         self.assertEqual(tr1.status_code, 200, tr1.data)
@@ -1370,32 +1506,40 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         # Main Cash Office (CO1 at 803) transfers onward to CO3 (807) (multiple hops allowed)
         tr2 = co1_client.post(
             f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
-            {"to_cash_officer_id": self.co3.pk, "to_cash_office_id": "807", "reason": "Second hop"},
+            {"to_cash_officer_id": self.co3.pk,
+                "to_cash_office_id": "807", "reason": "Second hop"},
             format="json",
         )
         self.assertEqual(tr2.status_code, 200, tr2.data)
         b_803.refresh_from_db()
         self.assertEqual(b_803.assigned_cash_officer_id, self.co3.pk)
         self.assertEqual(b_803.assigned_cash_office_id, "807")
-        self.assertEqual(BundleTransferLog.objects.filter(claim=b_803).count(), 2)
+        self.assertEqual(BundleTransferLog.objects.filter(
+            claim=b_803).count(), 2)
 
         # CO2 can no longer generate OTP after transfer to CO3
-        forbid_otp = co2_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        forbid_otp = co2_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
         self.assertEqual(forbid_otp.status_code, 400)
 
         # CO3 generates OTP cleanly
-        ok_otp_co3 = co3_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        ok_otp_co3 = co3_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
         self.assertEqual(ok_otp_co3.status_code, 201, ok_otp_co3.data)
 
         # Main Cash Office (803, CO1) CAN override transferred b_803 and generate OTP from 803
-        ok_otp_main_override = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
-        self.assertEqual(ok_otp_main_override.status_code, 201, ok_otp_main_override.data)
-        self.assertEqual(ok_otp_main_override.data["otp_status"]["cash_office"]["store_id"], "803")
+        ok_otp_main_override = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        self.assertEqual(ok_otp_main_override.status_code,
+                         201, ok_otp_main_override.data)
+        self.assertEqual(
+            ok_otp_main_override.data["otp_status"]["cash_office"]["store_id"], "803")
 
         # Main Cash Office (CO1) can also override by re-transferring back to 803
         tr_override = co1_client.post(
             f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
-            {"to_cash_officer_id": self.co1.pk, "to_cash_office_id": "803", "reason": "Main office override"},
+            {"to_cash_officer_id": self.co1.pk, "to_cash_office_id": "803",
+                "reason": "Main office override"},
             format="json",
         )
         self.assertEqual(tr_override.status_code, 200, tr_override.data)
@@ -1405,17 +1549,21 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         # If allow_main_cash_office_override is turned OFF, Main Cash Office can no longer override a transfer to CO3
         self.pay_settings.allow_main_cash_office_override = False
-        self.pay_settings.save(update_fields=["allow_main_cash_office_override"])
+        self.pay_settings.save(
+            update_fields=["allow_main_cash_office_override"])
         tr_to_co3 = co1_client.post(
             f"/api/finance/claim/{b_803.claim_id}/transfer-payment/",
-            {"to_cash_officer_id": self.co3.pk, "to_cash_office_id": "807", "reason": "Back to CO3"},
+            {"to_cash_officer_id": self.co3.pk,
+                "to_cash_office_id": "807", "reason": "Back to CO3"},
             format="json",
         )
         self.assertEqual(tr_to_co3.status_code, 200, tr_to_co3.data)
-        blocked_override = co1_client.post(f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
+        blocked_override = co1_client.post(
+            f"/api/finance/claim/{b_803.claim_id}/create-otp/", {}, format="json")
         self.assertEqual(blocked_override.status_code, 400)
         self.pay_settings.allow_main_cash_office_override = True
-        self.pay_settings.save(update_fields=["allow_main_cash_office_override"])
+        self.pay_settings.save(
+            update_fields=["allow_main_cash_office_override"])
 
     def test_worker_polling_banner_signatures_otp_and_auto_receipt(self):
         import shutil
@@ -1434,26 +1582,37 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 co1_client.force_authenticate(user=self.co1)
 
                 # Draft bundle MUST NOT appear in waiting_bundles banner list
-                b_draft = self._create_bundle(self.worker1, amount="10.000", approve=False)
-                wp_initial = worker_client.get("/api/finance/claim/worker-payments/")
+                b_draft = self._create_bundle(
+                    self.worker1, amount="10.000", approve=False)
+                wp_initial = worker_client.get(
+                    "/api/finance/claim/worker-payments/")
                 self.assertEqual(wp_initial.status_code, 200, wp_initial.data)
                 self.assertEqual(len(wp_initial.data["waiting_bundles"]), 0)
 
                 # Approved bundle (Waiting in CO) DOES appear
-                BundleService.submit_bundle(b_draft.claim_id, actor=self.worker1)
+                BundleService.submit_bundle(
+                    b_draft.claim_id, actor=self.worker1)
                 b_draft.refresh_from_db()
-                wp_approved = worker_client.get("/api/finance/claim/worker-payments/")
+                wp_approved = worker_client.get(
+                    "/api/finance/claim/worker-payments/")
                 self.assertEqual(len(wp_approved.data["waiting_bundles"]), 1)
-                self.assertEqual(wp_approved.data["waiting_bundles"][0]["status_label"], "Waiting in CO")
-                self.assertEqual(wp_approved.data["waiting_bundles"][0]["collecting_point"]["store_id"], "803")
-                self.assertIsNone(wp_approved.data["waiting_bundles"][0]["active_otp"])
+                self.assertEqual(
+                    wp_approved.data["waiting_bundles"][0]["status_label"], "Waiting in CO")
+                self.assertEqual(
+                    wp_approved.data["waiting_bundles"][0]["collecting_point"]["store_id"], "803")
+                self.assertIsNone(
+                    wp_approved.data["waiting_bundles"][0]["active_otp"])
 
                 # CO1 clicks Create OTP -> worker polling immediately sees OTP code!
-                create_otp_resp = co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
-                self.assertEqual(create_otp_resp.status_code, 201, create_otp_resp.data)
-                self.assertNotIn("otp_code", create_otp_resp.data["otp_status"])
+                create_otp_resp = co1_client.post(
+                    f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                self.assertEqual(create_otp_resp.status_code,
+                                 201, create_otp_resp.data)
+                self.assertNotIn(
+                    "otp_code", create_otp_resp.data["otp_status"])
 
-                wp_with_otp = worker_client.get("/api/finance/claim/worker-payments/")
+                wp_with_otp = worker_client.get(
+                    "/api/finance/claim/worker-payments/")
                 active_otp_payload = wp_with_otp.data["waiting_bundles"][0]["active_otp"]
                 self.assertIsNotNone(active_otp_payload)
                 code = active_otp_payload["otp_code"]
@@ -1462,39 +1621,48 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 # Wrong OTP twice locks OTP (max_otp_attempts=2) and persists failed_attempts
                 bad1 = co1_client.post(
                     "/api/finance/payments/process-payment/",
-                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": "000000" if code != "000000" else "999999"},
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000",
+                        "otp_code": "000000" if code != "000000" else "999999"},
                     format="json",
                 )
                 self.assertEqual(bad1.status_code, 400)
                 bad2 = co1_client.post(
                     "/api/finance/payments/process-payment/",
-                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": "000000" if code != "000000" else "999999"},
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000",
+                        "otp_code": "000000" if code != "000000" else "999999"},
                     format="json",
                 )
                 self.assertEqual(bad2.status_code, 400)
-                otp_db = BundlePaymentOTP.objects.get(pk=active_otp_payload["otp_id"])
+                otp_db = BundlePaymentOTP.objects.get(
+                    pk=active_otp_payload["otp_id"])
                 self.assertTrue(otp_db.is_cancelled)
                 self.assertEqual(otp_db.failed_attempts, 2)
 
                 # Expired OTP test
-                co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
-                exp_otp = BundlePaymentOTP.objects.filter(claim=b_draft, is_cancelled=False).first()
+                co1_client.post(
+                    f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                exp_otp = BundlePaymentOTP.objects.filter(
+                    claim=b_draft, is_cancelled=False).first()
                 exp_otp.expires_at = timezone.now() - timedelta(minutes=1)
                 exp_otp.save(update_fields=["expires_at"])
                 exp_try = co1_client.post(
                     "/api/finance/payments/process-payment/",
-                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": exp_otp.otp_code},
+                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000",
+                        "otp_code": exp_otp.otp_code},
                     format="json",
                 )
                 self.assertEqual(exp_try.status_code, 400)
 
                 # Generate fresh OTP, verify signature gate blocks before both signatures exist
-                co1_client.post(f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
-                fresh_code = worker_client.get("/api/finance/claim/worker-payments/").data["waiting_bundles"][0]["active_otp"]["otp_code"]
+                co1_client.post(
+                    f"/api/finance/claim/{b_draft.claim_id}/create-otp/", {}, format="json")
+                fresh_code = worker_client.get(
+                    "/api/finance/claim/worker-payments/").data["waiting_bundles"][0]["active_otp"]["otp_code"]
 
                 no_sig_try = co1_client.post(
                     "/api/finance/payments/process-payment/",
-                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": fresh_code},
+                    {"bundle_id": b_draft.claim_id,
+                        "amount_paid": "10.000", "otp_code": fresh_code},
                     format="json",
                 )
                 self.assertEqual(no_sig_try.status_code, 400)
@@ -1503,7 +1671,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 # Base64 digital canvas drawing must be rejected; image file upload is required
                 draw_try = worker_client.post(
                     "/api/accounts/profile/signature/",
-                    {"signature_data": self._make_signature_data_uri((15, 23, 42))},
+                    {"signature_data": self._make_signature_data_uri(
+                        (15, 23, 42))},
                     format="json",
                 )
                 self.assertEqual(draw_try.status_code, 400)
@@ -1511,17 +1680,20 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 # Worker & CO1 upload signature image files -> saved as pending_verification
                 w_sig = worker_client.post(
                     "/api/accounts/profile/signature/",
-                    {"signature": self._make_signature_image_file("worker_sig.png", (15, 23, 42))},
+                    {"signature": self._make_signature_image_file(
+                        "worker_sig.png", (15, 23, 42))},
                     format="multipart",
                 )
                 self.assertEqual(w_sig.status_code, 200, w_sig.data)
                 self.assertTrue(w_sig.data["has_signature"])
                 self.assertFalse(w_sig.data["signature_verified"])
-                self.assertEqual(w_sig.data["signature_status"], "pending_verification")
+                self.assertEqual(
+                    w_sig.data["signature_status"], "pending_verification")
 
                 c_sig = co1_client.post(
                     "/api/accounts/profile/signature/",
-                    {"signature": self._make_signature_image_file("co_sig.png", (180, 31, 36))},
+                    {"signature": self._make_signature_image_file(
+                        "co_sig.png", (180, 31, 36))},
                     format="multipart",
                 )
                 self.assertEqual(c_sig.status_code, 200, c_sig.data)
@@ -1531,7 +1703,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 # Settlement blocked until Administrator verifies both signatures
                 unverified_try = co1_client.post(
                     "/api/finance/payments/process-payment/",
-                    {"bundle_id": b_draft.claim_id, "amount_paid": "10.000", "otp_code": fresh_code},
+                    {"bundle_id": b_draft.claim_id,
+                        "amount_paid": "10.000", "otp_code": fresh_code},
                     format="json",
                 )
                 self.assertEqual(unverified_try.status_code, 400)
@@ -1592,11 +1765,14 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                     self.assertGreater(receipt_img.width, 1000)
 
                 # Worker dashboard & payment page now move bundle from waiting_bundles to paid_history
-                wp_after = worker_client.get("/api/finance/claim/worker-payments/")
+                wp_after = worker_client.get(
+                    "/api/finance/claim/worker-payments/")
                 self.assertEqual(len(wp_after.data["waiting_bundles"]), 0)
                 self.assertEqual(len(wp_after.data["paid_history"]), 1)
-                self.assertTrue(wp_after.data["paid_history"][0]["otp_verified"])
-                self.assertTrue(bool(wp_after.data["paid_history"][0]["receipt_image"]))
+                self.assertTrue(
+                    wp_after.data["paid_history"][0]["otp_verified"])
+                self.assertTrue(
+                    bool(wp_after.data["paid_history"][0]["receipt_image"]))
         finally:
             shutil.rmtree(temp_media, ignore_errors=True)
 
@@ -1607,7 +1783,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         from apps.finance.services import ApprovalService
 
         User = get_user_model()
-        store_main_new = Store.objects.create(store_id="809", store_name="New Main Cash Office 809", active=True)
+        store_main_new = Store.objects.create(
+            store_id="809", store_name="New Main Cash Office 809", active=True)
         co_new_main = User.objects.create_user(
             username="co_main_809", password="pw", role=self.role_cashier, full_name="CO Main 809"
         )
@@ -1622,15 +1799,18 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         self.worker1.preferred_collection_store = self.store_sec
         self.worker1.save(update_fields=["preferred_collection_store"])
 
-        # Create a bundle before changing Main Cash Office (untransferred -> Auto Selected)
-        b_worker1_default = self._create_bundle(self.worker1, amount="14.000", approve=True)
+        # Create a bundle before changing Main Cash Office (untransferred -> Auto)
+        b_worker1_default = self._create_bundle(
+            self.worker1, amount="14.000", approve=True)
         # Create a manually transferred bundle that must preserve its transfer across Main Cash Office migration
-        b_manual = self._create_bundle(self.worker1, amount="16.000", approve=True)
+        b_manual = self._create_bundle(
+            self.worker1, amount="16.000", approve=True)
         co1_client = APIClient()
         co1_client.force_authenticate(user=self.co1)
         tr_resp = co1_client.post(
             f"/api/finance/claim/{b_manual.claim_id}/transfer-payment/",
-            {"to_cash_office_id": "807", "to_cash_officer_id": self.co3.pk, "reason": "Manual route to Farwaniya"},
+            {"to_cash_office_id": "807", "to_cash_officer_id": self.co3.pk,
+                "reason": "Manual route to Farwaniya"},
             format="json",
         )
         self.assertEqual(tr_resp.status_code, 200, tr_resp.data)
@@ -1675,11 +1855,13 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
 
         # Create an Approved bundle lacking assigned_cash_office (simulating pre-ledger bundle) inside a Ledger,
         # and approve the Ledger -> ready-for-payment Ledger forces untransferred bundle to secondary store (807)
-        b_for_ledger = self._create_bundle(self.worker1, amount="22.000", approve=True)
+        b_for_ledger = self._create_bundle(
+            self.worker1, amount="22.000", approve=True)
         b_for_ledger.assigned_cash_office = None
         b_for_ledger.save(update_fields=["assigned_cash_office"])
 
-        grp = LedgerGroup.objects.create(group_name="Secondary Auto Select Group", created_by=self.office_admin)
+        grp = LedgerGroup.objects.create(
+            group_name="Secondary Auto Select Group", created_by=self.office_admin)
         ledger = Ledger.objects.create(
             ledger_group=grp,
             total_amount=Decimal("22.000"),
@@ -1693,24 +1875,30 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         self.assertEqual(ledger.status, "Approved")
         self.assertEqual(b_for_ledger.assigned_cash_office_id, "807")
 
-        # API serialization exposes Auto Selected vs Manual Transfer AND Main Cash Office can still pay 807
+        # API serialization exposes Auto vs Manual AND Main Cash Office can still pay 807
         main_client = APIClient()
         main_client.force_authenticate(user=co_new_main)
         claims_resp = main_client.get("/api/finance/claim/?no_page=true")
         self.assertEqual(claims_resp.status_code, 200)
         by_id = {row["claim_id"]: row for row in claims_resp.data}
 
-        self.assertEqual(by_id[b_for_ledger.claim_id]["assigned_cash_office"], "807")
-        self.assertEqual(by_id[b_for_ledger.claim_id]["cash_office_assignment_mode"], "auto_selected")
-        self.assertEqual(by_id[b_for_ledger.claim_id]["cash_office_assignment_label"], "Auto Selected")
+        self.assertEqual(by_id[b_for_ledger.claim_id]
+                         ["assigned_cash_office"], "807")
+        self.assertEqual(by_id[b_for_ledger.claim_id]
+                         ["cash_office_assignment_mode"], "auto_selected")
+        self.assertEqual(by_id[b_for_ledger.claim_id]
+                         ["cash_office_assignment_label"], "Auto")
         self.assertTrue(by_id[b_for_ledger.claim_id]["can_current_user_pay"])
 
-        self.assertEqual(by_id[b_manual.claim_id]["assigned_cash_office"], "807")
-        self.assertEqual(by_id[b_manual.claim_id]["cash_office_assignment_mode"], "manual_transfer")
-        self.assertEqual(by_id[b_manual.claim_id]["cash_office_assignment_label"], "Manual Transfer")
+        self.assertEqual(by_id[b_manual.claim_id]
+                         ["assigned_cash_office"], "807")
+        self.assertEqual(by_id[b_manual.claim_id]
+                         ["cash_office_assignment_mode"], "manual_transfer")
+        self.assertEqual(
+            by_id[b_manual.claim_id]["cash_office_assignment_label"], "Manual")
         self.assertTrue(by_id[b_manual.claim_id]["can_current_user_pay"])
 
-        # Main Cash Office (809) can generate OTP and settle an Auto Selected secondary (807) bundle directly
+        # Main Cash Office (809) can generate OTP and settle an Auto secondary (807) bundle directly
         cfg = PaymentSettings.get_settings()
         cfg.require_signatures_for_auto_receipt = False
         cfg.save(update_fields=["require_signatures_for_auto_receipt"])
@@ -1727,7 +1915,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         worker_client.force_authenticate(user=self.worker1)
         wp_resp = worker_client.get("/api/finance/claim/worker-payments/")
         self.assertEqual(wp_resp.status_code, 200)
-        otp_row = next(w for w in wp_resp.data["waiting_bundles"] if w["claim_id"] == b_for_ledger.claim_id)
+        otp_row = next(
+            w for w in wp_resp.data["waiting_bundles"] if w["claim_id"] == b_for_ledger.claim_id)
         otp_code = otp_row["active_otp"]["otp_code"]
 
         settle_resp = main_client.post(
@@ -1762,7 +1951,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         co_hawally_peer.accessible_stores.add(self.store_803, self.store_sec)
         co_hawally_peer.user_permissions.add(perm_pay)
 
-        bundle = self._create_bundle(self.worker1, amount="15.000", approve=True)
+        bundle = self._create_bundle(
+            self.worker1, amount="15.000", approve=True)
         co1_client = APIClient()
         co1_client.force_authenticate(user=self.co1)
 
@@ -1809,7 +1999,8 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
         from apps.finance.models import Payment
 
         other_dept = Department.objects.create(department_name="HVAC Ops")
-        other_subdept = SubDepartment.objects.create(department=other_dept, sub_department_name="Chillers")
+        other_subdept = SubDepartment.objects.create(
+            department=other_dept, sub_department_name="Chillers")
         perm_worker_pay = Permission.objects.get(
             codename="can_view_worker_payments", content_type__app_label="finance"
         )
@@ -1839,13 +2030,15 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 # Non-technician in same department must NOT be eligible
                 self.office_admin.sub_departments.add(self.subdept)
 
-                bundle = self._create_bundle(self.worker1, amount="25.000", approve=True)
+                bundle = self._create_bundle(
+                    self.worker1, amount="25.000", approve=True)
 
                 co1_client = APIClient()
                 co1_client.force_authenticate(user=self.co1)
 
                 # Eligible collectors endpoint returns only active same-dept technicians (not worker1, not other dept, not office_admin)
-                elig_resp = co1_client.get(f"/api/finance/claim/{bundle.claim_id}/eligible-collectors/")
+                elig_resp = co1_client.get(
+                    f"/api/finance/claim/{bundle.claim_id}/eligible-collectors/")
                 self.assertEqual(elig_resp.status_code, 200, elig_resp.data)
                 elig_ids = [r["user_id"] for r in elig_resp.data]
                 self.assertEqual(elig_ids, [tech_same.pk])
@@ -1873,15 +2066,19 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                     format="json",
                 )
                 self.assertEqual(ok_otp.status_code, 201, ok_otp.data)
-                self.assertTrue(ok_otp.data["otp_status"]["is_alternate_collector"])
-                self.assertEqual(ok_otp.data["otp_status"]["collector_id"], tech_same.pk)
+                self.assertTrue(
+                    ok_otp.data["otp_status"]["is_alternate_collector"])
+                self.assertEqual(
+                    ok_otp.data["otp_status"]["collector_id"], tech_same.pk)
 
                 # Original worker does NOT see the OTP generated for tech_same
                 orig_client = APIClient()
                 orig_client.force_authenticate(user=self.worker1)
-                orig_wp = orig_client.get("/api/finance/claim/worker-payments/")
+                orig_wp = orig_client.get(
+                    "/api/finance/claim/worker-payments/")
                 self.assertEqual(orig_wp.status_code, 200)
-                orig_wb = next(w for w in orig_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+                orig_wb = next(
+                    w for w in orig_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
                 self.assertIsNone(orig_wb["active_otp"])
 
                 # Receiving technician DOES see the OTP + original worker name
@@ -1889,9 +2086,11 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 col_client.force_authenticate(user=tech_same)
                 col_wp = col_client.get("/api/finance/claim/worker-payments/")
                 self.assertEqual(col_wp.status_code, 200)
-                col_wb = next(w for w in col_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+                col_wb = next(
+                    w for w in col_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
                 self.assertTrue(col_wb["is_alternate_collector"])
-                self.assertEqual(col_wb["original_worker_name"], "Worker Default 803")
+                self.assertEqual(
+                    col_wb["original_worker_name"], "Worker Default 803")
                 otp_code = col_wb["active_otp"]["otp_code"]
 
                 # Cannot settle without verified signature on receiving technician
@@ -1908,11 +2107,13 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 self.assertEqual(no_sig_pay.status_code, 400)
 
                 # Upload & verify signatures for receiving technician and CO1
-                tech_same.signature = self._make_signature_image_file("col_sig.png")
+                tech_same.signature = self._make_signature_image_file(
+                    "col_sig.png")
                 tech_same.has_signature = True
                 tech_same.signature_verified = True
                 tech_same.save()
-                self.co1.signature = self._make_signature_image_file("co_sig.png")
+                self.co1.signature = self._make_signature_image_file(
+                    "co_sig.png")
                 self.co1.has_signature = True
                 self.co1.signature_verified = True
                 self.co1.save()
@@ -1948,20 +2149,246 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 self.assertTrue(bool(payment.receipt_image))
 
                 # Receiving technician sees payment history with original worker name
-                col_after = col_client.get("/api/finance/claim/worker-payments/")
-                col_paid = next(p for p in col_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
+                col_after = col_client.get(
+                    "/api/finance/claim/worker-payments/")
+                col_paid = next(
+                    p for p in col_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
                 self.assertTrue(col_paid["is_collected_for_other"])
-                self.assertEqual(col_paid["original_worker_name"], "Worker Default 803")
+                self.assertEqual(
+                    col_paid["original_worker_name"], "Worker Default 803")
 
                 # Original worker sees payment history with received technician name
-                orig_after = orig_client.get("/api/finance/claim/worker-payments/")
-                orig_paid = next(p for p in orig_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
+                orig_after = orig_client.get(
+                    "/api/finance/claim/worker-payments/")
+                orig_paid = next(
+                    p for p in orig_after.data["paid_history"] if p["claim_id"] == bundle.claim_id)
                 self.assertTrue(orig_paid["is_collected_by_other"])
-                self.assertEqual(orig_paid["collected_by_name"], "Tech Same Dept")
+                self.assertEqual(
+                    orig_paid["collected_by_name"], "Tech Same Dept")
         finally:
             shutil.rmtree(temp_media, ignore_errors=True)
 
 
+class CreditBillMainCashOfficeTestCase(TestCase):
+    def setUp(self):
+        from apps.finance.models import LedgerBatch
 
+        self.dept = Department.objects.create(department_name="Maintenance")
+        self.sub_dept = SubDepartment.objects.create(
+            sub_department_name="Electrical", department=self.dept
+        )
+        self.batch = LedgerBatch.objects.create(
+            batch_name="Electrical Batch", active=True)
+        self.batch.sub_departments.add(self.sub_dept)
 
+        self.main_store, _ = Store.objects.get_or_create(
+            store_id="803", defaults={"store_name": "Main Cash Office", "type": "HYPER_MARKET", "active": True}
+        )
+        self.branch_store, _ = Store.objects.get_or_create(
+            store_id="807", defaults={"store_name": "Branch Cash Office", "type": "SUPER_MARKET", "active": True}
+        )
 
+        self.tech_role, _ = Role.objects.get_or_create(role_name="Technician")
+        self.office_admin_role, _ = Role.objects.get_or_create(
+            role_name="Office Administrator")
+        self.co_role, _ = Role.objects.get_or_create(role_name="Cash Officer")
+
+        self.worker = User.objects.create_user(
+            username="tech_credit_1",
+            password="password",
+            role=self.tech_role,
+            full_name="Tech Credit Worker",
+            preferred_collection_store=self.branch_store,
+        )
+        self.worker.sub_departments.add(self.sub_dept)
+
+        self.office_admin = User.objects.create_user(
+            username="office_admin_credit",
+            password="password",
+            role=self.office_admin_role,
+            full_name="Sarah Office Admin",
+        )
+        self.main_co = User.objects.create_user(
+            username="main_co_credit",
+            password="password",
+            role=self.co_role,
+            full_name="Main CO Officer",
+        )
+        self.main_co.accessible_stores.add(self.main_store)
+
+        self.branch_co = User.objects.create_user(
+            username="branch_co_credit",
+            password="password",
+            role=self.co_role,
+            full_name="Branch CO Officer",
+        )
+        self.branch_co.accessible_stores.add(self.branch_store)
+
+        self.cfg = PaymentSettings.get_settings()
+        self.cfg.default_collection_store = self.main_store
+        self.cfg.require_otp_for_single_payment = True
+        self.cfg.require_signatures_for_auto_receipt = False
+        self.cfg.save()
+
+        self.exp_type = ExpenseType.objects.create(
+            department=self.dept,
+            expense_name="Credit Materials",
+            required=False,
+            approve_required=True,
+        )
+        self.status_open, _ = Status.objects.get_or_create(status_name="Open")
+        self.priority, _ = Priority.objects.get_or_create(
+            department=self.dept, priority_name="Medium", defaults={"level": 2}
+        )
+        self.nature = WorkNature.objects.create(
+            nature_name="Lighting", sub_department=self.sub_dept, default_priority=self.priority
+        )
+        self.ticket = Ticket.objects.create(
+            work_order_no="WO-CR-101",
+            title="Credit Bill Ticket",
+            store=self.branch_store,
+            department=self.dept,
+            nature=self.nature,
+            status=self.status_open,
+            priority=self.priority,
+            created_by=self.worker,
+        )
+
+    def test_credit_bill_lifecycle_and_main_cash_office_only_settlement(self):
+        from rest_framework.test import APIClient
+
+        regular_exp = Expense.objects.create(
+            ticket=self.ticket,
+            worker=self.worker,
+            expense_type=self.exp_type,
+            amount=Decimal("10.000"),
+            expense_date=timezone.now().date(),
+            remarks="Regular taxi",
+            approved=True,
+        )
+        credit_exp = Expense.objects.create(
+            ticket=self.ticket,
+            worker=self.worker,
+            expense_type=self.exp_type,
+            amount=Decimal("45.000"),
+            expense_date=timezone.now().date(),
+            remarks="Supplier credit invoice",
+            approved=False,
+        )
+
+        office_client = APIClient()
+        office_client.force_authenticate(user=self.office_admin)
+
+        # 1. Approve credit_exp AND mark as credit in one step
+        act_resp = office_client.post(
+            f"/api/finance/expense/{credit_exp.expense_id}/action/",
+            {"action": "APPROVED", "mark_as_credit": True,
+                "comments": "Vendor credit bill"},
+            format="json",
+        )
+        self.assertEqual(act_resp.status_code, 200, act_resp.data)
+        credit_exp.refresh_from_db()
+        self.assertTrue(credit_exp.approved)
+        self.assertTrue(credit_exp.is_credit)
+        self.assertEqual(credit_exp.worker_id, self.worker.pk)
+        self.assertEqual(credit_exp.credit_assigned_to_id,
+                         self.office_admin.pk)
+
+        # 2. Unclaimed workers pool separates worker vs Office Admin credit pool
+        pool_resp = office_client.get("/api/finance/claim/unclaimed-workers/")
+        self.assertEqual(pool_resp.status_code, 200)
+        worker_pool = next(
+            w for w in pool_resp.data if w["id"] == self.worker.pk and not w["is_credit_payee"]
+        )
+        credit_pool = next(
+            w for w in pool_resp.data if w["id"] == self.office_admin.pk and w["is_credit_payee"]
+        )
+        self.assertEqual(worker_pool["unclaimed_count"], 1)
+        self.assertEqual(worker_pool["unclaimed_total"], 10.0)
+        self.assertEqual(credit_pool["unclaimed_count"], 1)
+        self.assertEqual(credit_pool["unclaimed_total"], 45.0)
+
+        # 3. Cannot mix regular + credit expenses in one bundle
+        mix_resp = office_client.post(
+            "/api/finance/claim/create-bundle/",
+            {
+                "worker_id": self.worker.pk,
+                "expense_ids": [regular_exp.expense_id, credit_exp.expense_id],
+                "remarks": "Mixed attempt",
+            },
+            format="json",
+        )
+        self.assertEqual(mix_resp.status_code, 400)
+
+        # 4. Create Credit Bundle -> locked to Main Cash Office (803)
+        bundle_resp = office_client.post(
+            "/api/finance/claim/create-bundle/",
+            {
+                "worker_id": self.office_admin.pk,
+                "expense_ids": [credit_exp.expense_id],
+                "remarks": "Credit Bill Settlement",
+            },
+            format="json",
+        )
+        self.assertEqual(bundle_resp.status_code, 201, bundle_resp.data)
+        bundle = WorkerClaim.objects.get(pk=bundle_resp.data["claim_id"])
+        self.assertTrue(bundle.is_credit_bundle)
+        self.assertEqual(bundle.worker_id, self.office_admin.pk)
+        self.assertEqual(bundle.assigned_cash_office_id,
+                         self.main_store.store_id)
+        bundle.status = "Approved"
+        bundle.save(update_fields=["status"])
+
+        # 5. Cannot transfer Credit Bundle away from Main Cash Office
+        main_co_client = APIClient()
+        main_co_client.force_authenticate(user=self.main_co)
+        xfer_resp = main_co_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/transfer-payment/",
+            {"to_cash_officer_id": self.branch_co.pk,
+                "to_cash_office_id": self.branch_store.store_id},
+            format="json",
+        )
+        self.assertEqual(xfer_resp.status_code, 400)
+
+        # 6. Branch Cash Officer (807) CANNOT generate OTP or settle Credit Bundle
+        branch_co_client = APIClient()
+        branch_co_client.force_authenticate(user=self.branch_co)
+        branch_otp_resp = branch_co_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/create-otp/", {}, format="json"
+        )
+        self.assertEqual(branch_otp_resp.status_code, 400)
+
+        # 7. Main Cash Officer (803) CAN generate OTP, Office Admin sees it, and Main CO settles it
+        main_otp_resp = main_co_client.post(
+            f"/api/finance/claim/{bundle.claim_id}/create-otp/", {}, format="json"
+        )
+        self.assertEqual(main_otp_resp.status_code, 201, main_otp_resp.data)
+
+        oa_payments = office_client.get("/api/finance/claim/worker-payments/")
+        self.assertEqual(oa_payments.status_code, 200)
+        waiting_row = next(
+            w for w in oa_payments.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+        self.assertTrue(waiting_row["is_credit_bundle"])
+        otp_code = waiting_row["active_otp"]["otp_code"]
+
+        pay_resp = main_co_client.post(
+            "/api/finance/payments/process-payment/",
+            {
+                "bundle_id": bundle.claim_id,
+                "amount_paid": "45.000",
+                "otp_code": otp_code,
+            },
+            format="json",
+        )
+        self.assertEqual(pay_resp.status_code, 201, pay_resp.data)
+        payment = Payment.objects.get(pk=pay_resp.data["payment_id"])
+        self.assertEqual(payment.cash_office_id, self.main_store.store_id)
+        self.assertEqual(payment.collected_by_id, self.office_admin.pk)
+
+        # 8. Cannot unmark credit once claimed/paid
+        unmark_resp = office_client.post(
+            f"/api/finance/expense/{credit_exp.expense_id}/mark-credit/",
+            {"is_credit": False},
+            format="json",
+        )
+        self.assertEqual(unmark_resp.status_code, 400)

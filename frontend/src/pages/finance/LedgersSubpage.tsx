@@ -7,7 +7,8 @@ import {
   ChevronsUp, Check, RotateCcw, User, Calendar, Users, Receipt,
   FileText, ExternalLink, Eye, EyeOff, Clock, FolderKanban, Lock, CheckCircle, Package,
   RefreshCw, Plus, GitCommit, Send, CreditCard, Banknote, Search,
-  ArrowUpDown, ArrowUp, ArrowDown, Printer, ArrowRightLeft, MapPin
+  ArrowUpDown, ArrowUp, ArrowDown, Printer, ArrowRightLeft, MapPin,
+  Wallet
 } from 'lucide-react';
 import { getUserId, isCashOfficeRoleUser, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem, type PaymentSettingsItem } from './types';
 import { Pagination } from './Pagination';
@@ -2000,7 +2001,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
         Boolean(baseBundle?.transfer_history && baseBundle.transfer_history.length > 0);
       const assignmentModeLabel =
         baseBundle?.cash_office_assignment_label ||
-        (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
+        (isManualTransfer ? 'Manual' : 'Auto');
 
       return (
         <>
@@ -3292,7 +3293,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       </div>
                     </th>
                     {/* <Can permission='finance.change_ledger'> */}
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3 text-right">Actions </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -3509,7 +3510,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
 
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <div className="flex  items-end justify-end gap-1.5 flex-wrap">
                               {/* Add Bundle to Group Button (If in review or approved, requires super_permission) */}
                               {(() => {
                                 const isGroupApproved = groupStatus === 'Approved' || cluster.allApproved || cluster.isCompleted;
@@ -3527,11 +3528,11 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => openAddBundleModal(cluster)}
-                                    className="px-2.5 py-1 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer text-[11px] font-semibold inline-flex items-center gap-1 shadow-xs shrink-0"
+                                    className="px-2.5 w-20 py-1 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer text-[11px] font-semibold inline-flex items-center gap-1 shadow-xs shrink-0"
                                     title={`Add an approved bundle into ${cluster.groupName}`}
                                   >
                                     <PlusCircle className="w-3.5 h-3.5" />
-                                    <span>Add Bundle</span>
+                                    <span>Bundle</span>
                                   </button>
                                 );
 
@@ -3610,7 +3611,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       setPayingGroupError(null);
                                     }}
                                     disabled={payingGroupId === cluster.groupId}
-                                    className="px-2.5 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer disabled:opacity-50 shrink-0"
+                                    className="px-2.5 w-20 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer disabled:opacity-50 shrink-0"
                                     title="Perform Cash Settlement / Mark as Paid for this completed Ledger"
                                   >
                                     {payingGroupId === cluster.groupId ? (
@@ -3620,8 +3621,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       </>
                                     ) : (
                                       <>
-                                        <Banknote className="w-3.5 h-3.5" />
-                                        <span>Cash Settlement</span>
+                                        <Banknote className="w-3.5 h-3.5 " />
+                                        <span>Cash</span>
                                       </>
                                     )}
                                   </button>
@@ -3669,7 +3670,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       setLastActiveRowKey(`group_${cluster.groupId}`);
                                       setSelectedGroupForReport(cluster);
                                     }}
-                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer shrink-0"
+                                    className="px-2.5 w-20 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer shrink-0"
                                     title="Open comprehensive group financial settlement report"
                                   >
                                     <FileText className="w-3.5 h-3.5" />
@@ -3812,7 +3813,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                 title="Sort by Claim Bundle"
                               >
                                 <div className="inline-flex items-center gap-1">
-                                  <span>Claim Bundle</span>
+                                  <span>Bundle type</span>
                                   {renderSortIndicator(bundleSortField, 'claim_bundle', bundleSortDirection)}
                                 </div>
                               </th>
@@ -3894,10 +3895,20 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       {bundleItem.bundleId}
                                     </td>
                                     <td className="px-4 py-2.5">
-                                      <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20">
+                                      {/* <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20">
                                         <Package className="w-3 h-3 shrink-0" />
                                         <span>Bundle {bundleItem.bundleId}</span>
-                                      </span>
+                                      </span> */}
+                                      {bundleItem.bundleObj.is_credit_bundle ? (
+                                        <span className="inline-flex w-[125px] items-center justify-center gap-1 px-1.5 py-1 rounded text-[10px] font-bold bg-indigo-800 text-white whitespace-nowrap">
+                                          <CreditCard className="w-2.5 h-2.5" />
+                                          CREDIT BILLS
+                                        </span>
+                                      ) : (
+                                        <span className="inline-flex w-[125px] items-center justify-center gap-1 px-1.5 py-1 rounded text-[10px] font-bold bg-emerald-800 text-white whitespace-nowrap">
+                                          EXPENSE BILLS
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="px-4 py-2.5">
                                       <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-on-surface font-medium border border-outline-variant/60" title={bundleItem.ledgerBatches.map(b => b.batchName).join(', ')}>
@@ -3988,7 +3999,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                               ) : (
                                                 <>
                                                   <Trash2 className="w-3.5 h-3.5" />
-                                                  <span>Remove Bundle</span>
+                                                  {/* <span>Remove Bundle</span> */}
                                                 </>
                                               )}
                                             </button>

@@ -353,6 +353,9 @@ class ExpenseSerializer(serializers.ModelSerializer):
     ticket_details = serializers.SerializerMethodField()
     worker_detail = serializers.SerializerMethodField()
     added_by_detail = serializers.SerializerMethodField()
+    credit_assigned_to_detail = serializers.SerializerMethodField()
+    credit_marked_by_detail = serializers.SerializerMethodField()
+    effective_payee_detail = serializers.SerializerMethodField()
     expense_type_detail = serializers.SerializerMethodField()
     sub_department_id = serializers.SerializerMethodField()
     sub_department_name = serializers.SerializerMethodField()
@@ -526,6 +529,15 @@ class ExpenseSerializer(serializers.ModelSerializer):
     def get_added_by_detail(self, obj):
         return serialize_user_summary(obj.added_by)
 
+    def get_credit_assigned_to_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'credit_assigned_to', None))
+
+    def get_credit_marked_by_detail(self, obj):
+        return serialize_user_summary(getattr(obj, 'credit_marked_by', None))
+
+    def get_effective_payee_detail(self, obj):
+        return serialize_user_summary(obj.effective_payee)
+
     def get_expense_type_detail(self, obj):
         if obj.expense_type:
             parent = obj.expense_type.parent
@@ -611,7 +623,11 @@ def serialize_claim_expense_summary(exp):
             'expense_name': exp_type.expense_name
         } if exp_type else None,
         'is_claimed': exp.is_claimed,
-        'approved': exp.approved
+        'approved': exp.approved,
+        'is_credit': bool(getattr(exp, 'is_credit', False)),
+        'credit_assigned_to': getattr(exp, 'credit_assigned_to_id', None),
+        'credit_assigned_to_detail': serialize_user_summary(getattr(exp, 'credit_assigned_to', None)),
+        'credit_marked_at': exp.credit_marked_at.isoformat() if getattr(exp, 'credit_marked_at', None) else None,
     }
 
 
@@ -676,6 +692,10 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         return can_user_transfer_bundle(user, obj, pay_settings=self._get_pay_settings())
 
     def get_assigned_cash_office_detail(self, obj):
+        if getattr(obj, 'is_credit_bundle', False):
+            pay_settings = self._get_pay_settings()
+            store = pay_settings.default_collection_store or obj.assigned_cash_office
+            return serialize_store_summary(store)
         store = obj.assigned_cash_office
         if store is None and obj.worker:
             from .services import resolve_worker_collection_store
@@ -684,18 +704,21 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         return serialize_store_summary(store)
 
     def get_assigned_cash_officer_detail(self, obj):
+        if getattr(obj, 'is_credit_bundle', False):
+            return None
         return serialize_user_summary(getattr(obj, 'assigned_cash_officer', None))
 
     def get_cash_office_assignment_mode(self, obj):
+        if getattr(obj, 'is_credit_bundle', False):
+            return 'main_cash_office_only'
         from .services import is_bundle_manually_transferred
         return 'manual_transfer' if is_bundle_manually_transferred(obj) else 'auto_selected'
 
     def get_cash_office_assignment_label(self, obj):
-        return (
-            'Manual'
-            if self.get_cash_office_assignment_mode(obj) == 'manual_transfer'
-            else 'Auto'
-        )
+        mode = self.get_cash_office_assignment_mode(obj)
+        if mode == 'main_cash_office_only':
+            return 'Main CO Only'
+        return 'Manual' if mode == 'manual_transfer' else 'Auto'
 
     def get_last_transferred_by_detail(self, obj):
         return serialize_user_summary(getattr(obj, 'last_transferred_by', None))
@@ -736,7 +759,8 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
                 break
         if not active:
             return {'has_active_otp': False}
-        collector_user = getattr(active, 'collector', None) or getattr(obj, 'worker', None)
+        collector_user = getattr(
+            active, 'collector', None) or getattr(obj, 'worker', None)
         return {
             'has_active_otp': True,
             'otp_id': active.otp_id,
@@ -754,7 +778,8 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
                 if collector_user else None
             ),
             'is_alternate_collector': bool(
-                collector_user and getattr(obj, 'worker_id', None) and collector_user.pk != obj.worker_id
+                collector_user and getattr(
+                    obj, 'worker_id', None) and collector_user.pk != obj.worker_id
             ),
             'failed_attempts': active.failed_attempts,
             'created_at': active.created_at.isoformat() if active.created_at else None,
@@ -764,14 +789,17 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         payments = list(obj.payments.all()) if hasattr(obj, 'payments') else []
         if not payments:
             return None
-        payments.sort(key=lambda p: (p.paid_at or timezone.now(), p.payment_id), reverse=True)
+        payments.sort(key=lambda p: (
+            p.paid_at or timezone.now(), p.payment_id), reverse=True)
         latest = payments[0]
         return serialize_user_summary(getattr(latest, 'collected_by', None))
 
     def _get_latest_payment(self, obj):
-        payment = obj.payments.select_related('paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
+        payment = obj.payments.select_related(
+            'paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
         if not payment and getattr(obj, 'ledger_id', None):
-            payment = obj.ledger.payments.select_related('paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
+            payment = obj.ledger.payments.select_related(
+                'paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
         return payment
 
     def get_paid_by_detail(self, obj):

@@ -74,18 +74,18 @@ export const TransferPaymentModal: React.FC<TransferPaymentModalProps> = ({
       .trim();
     return Boolean(
       activeUser.is_superuser ||
-        activeUser.is_staff ||
-        [
-          'administrator',
-          'admin',
-          'office administrator',
-          'management',
-          'management team',
-          'finance',
-          'accountant',
-          'accounts',
-          'auditor',
-        ].includes(roleName)
+      activeUser.is_staff ||
+      [
+        'administrator',
+        'admin',
+        'office administrator',
+        'management',
+        'management team',
+        'finance',
+        'accountant',
+        'accounts',
+        'auditor',
+      ].includes(roleName)
     );
   }, [activeUser]);
 
@@ -218,13 +218,13 @@ export const TransferPaymentModal: React.FC<TransferPaymentModalProps> = ({
 
   const isTargetDisallowed = Boolean(
     !selectedOfficer ||
-      !selectedStoreId ||
-      (isCashOfficer && currentUserId !== null && Number(selectedOfficer.user_id) === currentUserId) ||
-      (isCashOfficer && currentOfficerStoreIds.has(String(selectedStoreId))) ||
-      (bundleCurrentOfficerId !== null &&
-        bundleCurrentOfficeId !== null &&
-        Number(selectedOfficer.user_id) === Number(bundleCurrentOfficerId) &&
-        String(selectedStoreId) === String(bundleCurrentOfficeId))
+    !selectedStoreId ||
+    (isCashOfficer && currentUserId !== null && Number(selectedOfficer.user_id) === currentUserId) ||
+    (isCashOfficer && currentOfficerStoreIds.has(String(selectedStoreId))) ||
+    (bundleCurrentOfficerId !== null &&
+      bundleCurrentOfficeId !== null &&
+      Number(selectedOfficer.user_id) === Number(bundleCurrentOfficerId) &&
+      String(selectedStoreId) === String(bundleCurrentOfficeId))
   );
 
   const handleFormSubmit = async (e: React.FormEvent) => {
@@ -277,7 +277,7 @@ export const TransferPaymentModal: React.FC<TransferPaymentModalProps> = ({
     transferHistory.length > 0;
   const assignmentLabel =
     bundle.cash_office_assignment_label ||
-    (isManualTransfer ? 'Manual Transfer' : 'Auto Selected');
+    (isManualTransfer ? 'Manual' : 'Auto');
 
   return (
     <div
@@ -326,11 +326,10 @@ export const TransferPaymentModal: React.FC<TransferPaymentModalProps> = ({
                     : 'Main Cash Office'}
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border shrink-0 ${
-                    isManualTransfer
-                      ? 'bg-primary/10 text-primary border-primary/25'
-                      : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
-                  }`}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border shrink-0 ${isManualTransfer
+                    ? 'bg-primary/10 text-primary border-primary/25'
+                    : 'bg-surface-container-high text-on-surface-variant border-outline-variant'
+                    }`}
                 >
                   {assignmentLabel}
                 </span>

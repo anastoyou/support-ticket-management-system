@@ -122,6 +122,10 @@ class WorkerClaim(models.Model):
     last_transferred_at = models.DateTimeField(null=True, blank=True)
     last_transferred_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='transferred_cash_bundles')
+    is_credit_bundle = models.BooleanField(
+        default=False,
+        help_text='True when this bundle settles Credit Bills payable to an Office Administrator at the Main Cash Office only.',
+    )
 
     class Meta:
         permissions = [
@@ -182,12 +186,45 @@ class Expense(models.Model):
     paid_at = models.DateTimeField(null=True, blank=True)
     paid_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='paid_expenses')
+    is_credit = models.BooleanField(
+        default=False,
+        help_text='Marked as Credit Bill by Office Administrator; cash payout goes to credit_assigned_to at Main Cash Office.',
+    )
+    credit_assigned_to = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='credit_expenses',
+        help_text='Office Administrator linked to collect this credit bill amount from the Main Cash Office.',
+    )
+    credit_marked_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='marked_credit_expenses',
+    )
+    credit_marked_at = models.DateTimeField(null=True, blank=True)
+
+    @property
+    def effective_payee_id(self):
+        if self.is_credit and self.credit_assigned_to_id:
+            return self.credit_assigned_to_id
+        return self.worker_id
+
+    @property
+    def effective_payee(self):
+        if self.is_credit and self.credit_assigned_to_id:
+            return self.credit_assigned_to
+        return self.worker
 
     class Meta:
         permissions = [
             ('can_view_expenses', 'Can view expenses'),
             ('approve_expense', 'Can approve expense'),
             ('reject_expense', 'Can reject expense'),
+            ('mark_credit_expense', 'Can mark approved expense as credit bill for office staff collection'),
             ('view_ticket', 'Can view ticket'),
             ('change_ticket', 'Can change ticket'),
             ('view_worker', 'Can view worker'),

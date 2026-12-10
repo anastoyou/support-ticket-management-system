@@ -14,7 +14,9 @@ import {
   Sparkles,
   Receipt,
   Maximize2,
-  FileText
+  FileText,
+  CreditCard,
+  Building2
 } from 'lucide-react';
 import type { ExpenseItem, MediaFileItem } from './types';
 import { formatDateDMY } from './types';
@@ -164,6 +166,27 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
   const generateDynamicRemarks = (expenses: ExpenseItem[]): string => {
     if (!expenses || expenses.length === 0) return '';
 
+    const formatDate = (date: string) => {
+      const d = new Date(date);
+      return `${String(d.getDate()).padStart(2, '0')}/${String(
+        d.getMonth() + 1
+      ).padStart(2, '0')}/${d.getFullYear()}`;
+    };
+
+    // Get date range
+    const dates = expenses
+      .map(exp => new Date(exp.expense_date))
+      .filter(date => !isNaN(date.getTime()))
+      .sort((a, b) => a.getTime() - b.getTime());
+
+    const datePrefix = dates.length
+      ? `${formatDate(dates[0].toISOString())} -> ${formatDate(
+        dates[dates.length - 1].toISOString()
+      )} - `
+      : '';
+
+    const creditPrefix = worker?.is_credit_payee ? 'Credit Bill Settlement — ' : '';
+
     // Collect distinct activity categories
     const categories: string[] = [];
     expenses.forEach(exp => {
@@ -173,7 +196,7 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
       }
     });
 
-    // Check if single expense
+    // Single expense
     if (expenses.length === 1) {
       const exp = expenses[0];
       const cat = exp.expense_type_detail?.expense_name || exp.expense_type?.expense_name || '';
@@ -186,10 +209,10 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
       if (cat) parts.push(cat);
       if (cleanRem && cleanRem.toLowerCase() !== cat.toLowerCase()) parts.push(cleanRem);
 
-      return parts.length > 0 ? parts.join(' - ') : (cat || 'Expense claim');
+      return datePrefix + creditPrefix + (parts.length > 0 ? parts.join(' - ') : (cat || 'Expense claim'));
     }
 
-    // Multiple expenses: check for common work order
+    // Multiple expenses
     const workOrders: string[] = [];
     expenses.forEach(exp => {
       const ticketObj = (exp as any).ticket_details || (exp as any).ticket;
@@ -211,10 +234,10 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
     }
 
     if (workOrders.length === 1) {
-      return `WO#${workOrders[0]} - ${activityStr}`;
+      return datePrefix + `${creditPrefix}WO#${workOrders[0]} - ${activityStr}`;
     }
 
-    return activityStr;
+    return datePrefix + `${creditPrefix}${activityStr}`;
   };
 
   // Sync bundle remarks dynamically based on activity
@@ -275,6 +298,29 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
       setSelectedExpenseIds([...selectedExpenseIds, exp.expense_id]);
     }
   };
+
+  const { latestExpense, oldestExpense } = useMemo(() => {
+    const validExpenses = filteredSelected
+      .filter(
+        (expense) =>
+          expense.expense_date &&
+          !isNaN(new Date(expense.expense_date).getTime())
+      )
+      .sort(
+        (a, b) =>
+          new Date(a.expense_date).getTime() -
+          new Date(b.expense_date).getTime()
+      );
+
+    return {
+      oldestExpense: validExpenses[0] ?? null,
+      latestExpense: validExpenses[validExpenses.length - 1] ?? null,
+    };
+  }, [filteredSelected]);
+
+
+  console.log("Most recent:", latestExpense?.expense_date);
+  console.log("Oldest:", oldestExpense?.expense_date);
 
   const handleAddAllAvailable = async () => {
 
@@ -599,6 +645,9 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
             {exp.ticket_details?.work_order_no && (
               <span>• WO: <strong className="text-on-surface">{exp.ticket_details.work_order_no}</strong></span>
             )}
+            {exp.is_credit && exp.worker_detail && (
+              <span>• Tech: <strong className="text-on-surface">{exp.worker_detail.full_name || exp.worker_detail.username}</strong></span>
+            )}
             {cleanRemarks && (
               <span className="truncate" title={cleanRemarks}>• {cleanRemarks}</span>
             )}
@@ -735,9 +784,17 @@ export const CreateWorkerBundleModal: React.FC<CreateWorkerBundleModalProps> = (
               size="sm"
             />
             <div className="min-w-0">
-              <h3 className="text-sm sm:text-base font-bold text-on-surface tracking-tight truncate">
-                Create Claim Bundle
-              </h3>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm sm:text-base font-bold text-on-surface tracking-tight truncate">
+                  {worker?.is_credit_payee ? 'Create Credit Bill Bundle' : 'Create Claim Bundle'}
+                </h3>
+                {worker?.is_credit_payee && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1">
+                    <CreditCard className="w-3 h-3" />
+                    <span>Credit Bills</span>
+                  </span>
+                )}
+              </div>
               <div className="text-xs text-on-surface-variant truncate">
                 <span>{workerName}</span>
                 <span className="mx-1.5">•</span>

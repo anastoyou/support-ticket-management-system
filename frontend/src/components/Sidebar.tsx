@@ -41,14 +41,17 @@ export const isWorkerUserAccount = (user: any, permissions: string[] = []): bool
       : (user.role?.role_name || '')
   ).toLowerCase().trim();
   const excludedRoles = [
-    'administrator', 'admin', 'office admin', 'office administrator',
     'cash officer', 'cash office', 'cashier',
     'management', 'store manager', 'area manager', 'account', 'audit'
   ];
   if (excludedRoles.some((r) => rawRole.includes(r))) {
     return false;
   }
-  if (rawRole.includes('technician') || rawRole.includes('worker')) {
+  if (
+    rawRole.includes('technician') ||
+    rawRole.includes('worker') ||
+    rawRole.includes('office admin')
+  ) {
     return true;
   }
   return permissions.some((p) => p.toLowerCase().endsWith('can_view_worker_payments'));

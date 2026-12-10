@@ -46,6 +46,36 @@ export interface ExpenseItem {
   is_paid?: boolean;
   paid_at?: string;
   paid_by?: any;
+  is_credit?: boolean;
+  credit_assigned_to?: any;
+  credit_assigned_to_detail?: {
+    id: number;
+    user_id?: number;
+    username: string;
+    full_name?: string;
+    employee_no?: string;
+    role?: string;
+    profile_image?: string | null;
+    phone?: string | null;
+    whatsapp_number?: string | null;
+  } | null;
+  credit_marked_by?: any;
+  credit_marked_by_detail?: {
+    id: number;
+    username: string;
+    full_name?: string;
+    role?: string;
+  } | null;
+  credit_marked_at?: string | null;
+  effective_payee_detail?: {
+    id: number;
+    user_id?: number;
+    username: string;
+    full_name?: string;
+    employee_no?: string;
+    role?: string;
+    profile_image?: string | null;
+  } | null;
 }
 
 export interface ApprovalStepInfo {
@@ -256,6 +286,7 @@ export interface CashOfficerOption {
 
 export interface WorkerWaitingBundle {
   claim_id: number;
+  is_credit_bundle?: boolean;
   status: string;
   status_label: string;
   total_claimed_amount: string;
@@ -297,6 +328,7 @@ export interface WorkerWaitingBundle {
 
 export interface WorkerPaidHistoryItem {
   claim_id: number;
+  is_credit_bundle?: boolean;
   payment_id?: number | null;
   status: string;
   total_claimed_amount: string;
@@ -342,6 +374,7 @@ export interface WorkerPaymentsPayload {
 
 export interface WorkerClaimItem {
   claim_id: number;
+  is_credit_bundle?: boolean;
   ledger_id?: number;
   worker?: number;
   worker_detail?: {
@@ -389,7 +422,7 @@ export interface WorkerClaimItem {
   assigned_cash_office_detail?: StoreBriefItem | null;
   assigned_cash_officer?: number | null;
   assigned_cash_officer_detail?: { id: number; username: string; full_name?: string; has_signature?: boolean } | null;
-  cash_office_assignment_mode?: 'auto_selected' | 'manual_transfer';
+  cash_office_assignment_mode?: 'auto_selected' | 'manual_transfer' | 'main_cash_office_only';
   cash_office_assignment_label?: string;
   last_transferred_at?: string | null;
   last_transferred_by_detail?: { id: number; username: string; full_name?: string } | null;
@@ -553,6 +586,24 @@ export const isCashOfficeRoleUser = (user: any): boolean => {
     .toLowerCase()
     .trim();
   return roleName === 'cash office' || roleName === 'cash officer' || roleName === 'cashier';
+};
+
+export const isOfficeAdminOrAdminUser = (user: any): boolean => {
+  if (!user) return false;
+  if (user.is_superuser) return true;
+  const roleName = (
+    (typeof user.role === 'string' ? user.role : user.role?.role_name) ||
+    user.role_name ||
+    ''
+  )
+    .toLowerCase()
+    .trim();
+  return (
+    roleName === 'administrator' ||
+    roleName === 'admin' ||
+    roleName === 'office administrator' ||
+    roleName === 'office admin'
+  );
 };
 
 

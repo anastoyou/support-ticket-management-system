@@ -68,6 +68,146 @@ def _is_cash_officer_capable(user):
     return role_name in ('cash office', 'cash officer', 'cashier')
 
 
+def _is_office_admin_or_finance_admin(user):
+    if not user or getattr(user, 'is_anonymous', True):
+        return False
+    if _is_finance_admin(user):
+        return True
+    if user.has_perm('finance.mark_credit_expense'):
+        return True
+    role_obj = getattr(user, 'role', None)
+    role_name = (
+        role_obj.role_name.lower().strip()
+        if role_obj and getattr(role_obj, 'role_name', None)
+        else ''
+    )
+    if role_name in ('office administrator', 'office admin'):
+        return True
+    try:
+        return any(
+            g.lower().strip() in ('office administrator', 'office admin')
+            for g in user.groups.values_list('name', flat=True)
+        )
+    except Exception:
+        return False
+
+
+def is_credit_claim(bundle):
+    """
+    Returns True if `bundle` is an Office Administrator Credit Bill bundle.
+    Credit Bill bundles can ONLY be settled at the Main Cash Office (`default_collection_store`).
+    """
+    if not bundle:
+        return False
+    return bool(getattr(bundle, 'is_credit_bundle', False))
+
+
+def apply_expense_credit_mark(
+    expense,
+    actor,
+    is_credit=True,
+    credit_assigned_to=None,
+    ip_address=None,
+    create_audit=True,
+):
+    """
+    Marks or unmarks an Expense as a Credit Bill and links the responsible Office Administrator
+    who will collect the cash from the Main Cash Office. Preserves `expense.worker` as the
+    original technician on the ticket.
+    """
+    if not expense:
+        raise ValidationError("Expense not found.")
+    if not actor or getattr(actor, 'is_anonymous', True):
+        raise ValidationError("Authentication is required.")
+
+    can_mark = (
+        _is_office_admin_or_finance_admin(actor)
+        or actor.has_perm('finance.approve_expense')
+        or actor.has_perm('finance.approve_expense', expense)
+    )
+    if not can_mark:
+        raise ValidationError(
+            "Only Office Administrators or authorized expense approvers can mark an expense as Credit."
+        )
+
+    if getattr(expense, 'is_paid', False):
+        raise ValidationError(
+            f"Expense #{expense.expense_id} is already Paid and its credit status cannot be modified."
+        )
+    if getattr(expense, 'is_claimed', False) or getattr(expense, 'claim_id', None) is not None:
+        raise ValidationError(
+            f"Expense #{expense.expense_id} is already attached to Bundle #{expense.claim_id}. Remove it from the bundle before changing credit status."
+        )
+
+    now = timezone.now()
+    if is_credit:
+        target_user = actor
+        if credit_assigned_to not in (None, '', 'null'):
+            if isinstance(credit_assigned_to, CustomUser):
+                target_user = credit_assigned_to
+            else:
+                try:
+                    parsed_uid = int(credit_assigned_to)
+                except (TypeError, ValueError):
+                    raise ValidationError("Invalid Office Staff user selected for credit assignment.")
+                target_user = CustomUser.objects.filter(pk=parsed_uid, is_active=True).first()
+                if not target_user:
+                    raise ValidationError("Selected Office Staff user does not exist or is inactive.")
+
+        expense.is_credit = True
+        expense.credit_assigned_to = target_user
+        expense.credit_marked_by = actor
+        expense.credit_marked_at = now
+        expense.save(update_fields=[
+            'is_credit',
+            'credit_assigned_to',
+            'credit_marked_by',
+            'credit_marked_at',
+        ])
+        if create_audit:
+            create_audit_event(
+                'Expense',
+                expense.expense_id,
+                'EXPENSE_MARKED_CREDIT',
+                actor=actor,
+                payload={
+                    'is_credit': True,
+                    'credit_assigned_to_id': target_user.pk,
+                    'credit_assigned_to_name': target_user.full_name or target_user.username,
+                    'original_worker_id': expense.worker_id,
+                    'amount': str(expense.amount),
+                },
+                ip_address=ip_address,
+            )
+    else:
+        prev_assignee_id = expense.credit_assigned_to_id
+        expense.is_credit = False
+        expense.credit_assigned_to = None
+        expense.credit_marked_by = None
+        expense.credit_marked_at = None
+        expense.save(update_fields=[
+            'is_credit',
+            'credit_assigned_to',
+            'credit_marked_by',
+            'credit_marked_at',
+        ])
+        if create_audit:
+            create_audit_event(
+                'Expense',
+                expense.expense_id,
+                'EXPENSE_UNMARKED_CREDIT',
+                actor=actor,
+                payload={
+                    'is_credit': False,
+                    'previous_credit_assigned_to_id': prev_assignee_id,
+                    'original_worker_id': expense.worker_id,
+                    'amount': str(expense.amount),
+                },
+                ip_address=ip_address,
+            )
+    return expense
+
+
 def resolve_worker_collection_store(worker, pay_settings=None):
     """
     Resolves a worker's effective cash collection Store:
@@ -104,11 +244,31 @@ def assign_default_cash_office_on_approval(
     """
     Assigns the worker's effective cash collection Store (secondary store first, then
     Main Cash Office) to a ready-for-payment WorkerClaim. Preserves any manual transfer.
+    For Credit Bill bundles (`is_credit_bundle=True`), strictly forces Main Cash Office.
     """
     if not bundle or not isinstance(bundle, WorkerClaim):
         return None
     if getattr(bundle, 'status', None) == 'Paid':
         return bundle.assigned_cash_office
+    pay_settings = pay_settings or PaymentSettings.get_settings()
+    if is_credit_claim(bundle):
+        main_store = pay_settings.default_collection_store
+        update_fields = []
+        if main_store is not None and bundle.assigned_cash_office_id != main_store.store_id:
+            bundle.assigned_cash_office = main_store
+            update_fields.append('assigned_cash_office')
+        if bundle.assigned_cash_officer_id is not None:
+            bundle.assigned_cash_officer = None
+            update_fields.append('assigned_cash_officer')
+        if bundle.last_transferred_at is not None:
+            bundle.last_transferred_at = None
+            update_fields.append('last_transferred_at')
+        if bundle.last_transferred_by_id is not None:
+            bundle.last_transferred_by = None
+            update_fields.append('last_transferred_by')
+        if save and bundle.pk and update_fields:
+            bundle.save(update_fields=update_fields)
+        return bundle.assigned_cash_office or main_store
     if not force_sync_untransferred and bundle.assigned_cash_office_id is not None:
         return bundle.assigned_cash_office
     if is_bundle_manually_transferred(bundle):
@@ -322,12 +482,21 @@ def get_cash_officer_allocated_claim_q(user, user_store_ids):
     Returns a Q filter matching bundles currently allocated to `user` or their
     accessible Cash Office stores (plus untransferred default/secondary worker claims
     matching their stores, and claims already settled by/at their Cash Office).
+    Credit Bill bundles are strictly restricted to Main Cash Office only.
     """
-    q_co = Q(assigned_cash_officer=user) | Q(payments__paid_by=user)
+    q_co = (Q(assigned_cash_officer=user, is_credit_bundle=False) | Q(payments__paid_by=user))
     if user_store_ids:
         q_co |= Q(payments__cash_office_id__in=user_store_ids)
-        q_co |= Q(assigned_cash_officer__isnull=True, assigned_cash_office_id__in=user_store_ids)
-        untransferred_q = Q(assigned_cash_officer__isnull=True, last_transferred_at__isnull=True)
+        q_co |= Q(
+            assigned_cash_officer__isnull=True,
+            assigned_cash_office_id__in=user_store_ids,
+            is_credit_bundle=False,
+        )
+        untransferred_q = Q(
+            assigned_cash_officer__isnull=True,
+            last_transferred_at__isnull=True,
+            is_credit_bundle=False,
+        )
         q_co |= (
             untransferred_q & (
                 Q(worker__secondary_collection_store_id__in=user_store_ids) |
@@ -348,6 +517,8 @@ def get_cash_officer_allocated_claims_qs(user, user_store_ids):
 def get_bundle_eligible_cash_offices(bundle, pay_settings=None):
     """
     Returns ordered distinct Store objects authorized to settle/transfer `bundle`:
+    - Credit Bill bundles (`is_credit_bundle=True`) can ONLY be settled at the Main Cash Office
+      (`PaymentSettings.default_collection_store`).
     - Once explicitly transferred to a specific Cash Officer/Office (`assigned_cash_officer` or
       `last_transferred_at`), `bundle.assigned_cash_office` is the direct destination store.
     - Before transfer, BOTH the worker's configured cash offices (`assigned_cash_office`,
@@ -357,6 +528,13 @@ def get_bundle_eligible_cash_offices(bundle, pay_settings=None):
     if not bundle:
         return []
     pay_settings = pay_settings or PaymentSettings.get_settings()
+
+    if is_credit_claim(bundle):
+        return (
+            [pay_settings.default_collection_store]
+            if getattr(pay_settings, 'default_collection_store_id', None)
+            else []
+        )
 
     if getattr(bundle, 'assigned_cash_officer_id', None) or getattr(bundle, 'last_transferred_at', None):
         return [bundle.assigned_cash_office] if getattr(bundle, 'assigned_cash_office', None) else []
@@ -387,8 +565,11 @@ def resolve_actor_cash_office_for_bundle(actor, bundle, pay_settings=None):
     Resolves which Store should be recorded on OTP/Payment when `actor` serves `bundle`.
     Prefers an eligible cash office present in `actor.accessible_stores`; if Main Cash Office
     overrides a transferred bundle, records `pay_settings.default_collection_store`.
+    Credit Bill bundles strictly record `pay_settings.default_collection_store`.
     """
     pay_settings = pay_settings or PaymentSettings.get_settings()
+    if is_credit_claim(bundle):
+        return pay_settings.default_collection_store
     eligible = get_bundle_eligible_cash_offices(bundle, pay_settings=pay_settings)
     actor_store_ids = _get_user_accessible_store_ids(actor)
     if actor_store_ids and eligible:
@@ -418,13 +599,33 @@ def can_user_handle_bundle_payment(user, bundle, pay_settings=None):
     if bundle.status != 'Approved':
         return False, f"Bundle status is '{bundle.status}' (must be 'Approved' / Waiting in CO)."
 
+    pay_settings = pay_settings or PaymentSettings.get_settings()
+
+    if is_credit_claim(bundle):
+        main_store = getattr(pay_settings, 'default_collection_store', None)
+        if not main_store:
+            return (
+                False,
+                "Main Cash Office (Default Collection Store) is not configured in Payment Settings. Credit Bill bundles can only be collected from the Main Cash Office.",
+            )
+        if _is_finance_admin(user):
+            return True, ""
+        if not _is_cash_officer_capable(user):
+            return False, "Only Main Cash Office Officers with payment permission can settle Credit Bill bundles."
+        user_store_ids = _get_user_accessible_store_ids(user)
+        if main_store.store_id not in user_store_ids:
+            return (
+                False,
+                f"Credit Bill bundles can only be collected from Main Cash Office ({main_store.store_id} — {main_store.store_name}).",
+            )
+        return True, ""
+
     if _is_finance_admin(user):
         return True, ""
 
     if not _is_cash_officer_capable(user):
         return False, "Only Cash Officers with payment permission can settle bundles."
 
-    pay_settings = pay_settings or PaymentSettings.get_settings()
     if not pay_settings.strict_cash_officer_assignment:
         return True, ""
 
@@ -469,11 +670,14 @@ def can_user_transfer_bundle(user, bundle, pay_settings=None):
     Determines whether `user` may transfer an approved unpaid bundle to another Cash Officer.
     Only Administrators or Cash Officers assigned to the Main Cash Office
     (`PaymentSettings.default_collection_store`) may transfer bundle payments.
+    Credit Bill bundles are strictly locked to Main Cash Office and cannot be transferred.
     """
     if not user or getattr(user, 'is_anonymous', True):
         return False, "Authentication is required."
     if not bundle:
         return False, "Bundle not found."
+    if is_credit_claim(bundle):
+        return False, "Credit Bill bundles can only be collected from the Main Cash Office and cannot be transferred."
     if bundle.status != 'Approved':
         return False, f"Only Approved bundles waiting in Cash Office can be transferred (current status: {bundle.status})."
 
@@ -522,7 +726,25 @@ def get_eligible_bundle_collectors(bundle, actor=None):
     """
     Returns active Technicians in the same department(s) as `bundle.worker`
     who are eligible to collect payment on the worker's behalf.
+    For Credit Bill bundles, only active Office Administrators are eligible alternate collectors.
     """
+    if is_credit_claim(bundle):
+        qs = (
+            CustomUser.objects.filter(
+                is_active=True,
+                role__role_name__icontains='office admin',
+            )
+            .exclude(pk=getattr(bundle, 'worker_id', None))
+        )
+        if actor is not None and getattr(actor, 'pk', None):
+            qs = qs.exclude(pk=actor.pk)
+        return list(
+            qs.select_related('role')
+            .prefetch_related('sub_departments__department')
+            .distinct()
+            .order_by('full_name', 'username')
+        )
+
     dept_ids = get_bundle_department_ids(bundle)
     if not dept_ids:
         return []
@@ -546,7 +768,7 @@ def get_eligible_bundle_collectors(bundle, actor=None):
 
 def resolve_bundle_collector(bundle, collector_id=None, actor=None):
     """
-    Validates and resolves the receiving technician for `bundle`.
+    Validates and resolves the receiving technician (or Office Administrator for credit bundles) for `bundle`.
     Returns `(collector_user, is_alternate_collector: bool)`.
     """
     if not bundle or not getattr(bundle, 'worker', None):
@@ -558,7 +780,7 @@ def resolve_bundle_collector(bundle, collector_id=None, actor=None):
     try:
         parsed_id = int(collector_id)
     except (TypeError, ValueError):
-        raise ValidationError("Invalid receiving technician selected.")
+        raise ValidationError("Invalid receiving staff selected.")
 
     if parsed_id == bundle.worker_id:
         return bundle.worker, False
@@ -570,20 +792,28 @@ def resolve_bundle_collector(bundle, collector_id=None, actor=None):
         .first()
     )
     if not collector:
-        raise ValidationError("Selected receiving technician does not exist or is inactive.")
+        raise ValidationError("Selected receiving staff does not exist or is inactive.")
+
+    if actor is not None and getattr(actor, 'pk', None) == collector.pk:
+        raise ValidationError("Cash Officer cannot receive payment on behalf of the payee.")
 
     role_name = (
         collector.role.role_name.lower().strip()
         if getattr(collector, 'role', None) and getattr(collector.role, 'role_name', None)
         else ''
     )
+
+    if is_credit_claim(bundle):
+        if 'office admin' not in role_name and not _is_finance_admin(collector):
+            raise ValidationError(
+                "Credit Bill bundles can only be collected by the assigned Office Administrator (or an authorized Office Administrator)."
+            )
+        return collector, True
+
     if 'technician' not in role_name:
         raise ValidationError(
             "Only active Technicians under the same department can receive payment on behalf of the worker."
         )
-
-    if actor is not None and getattr(actor, 'pk', None) == collector.pk:
-        raise ValidationError("Cash Officer cannot receive payment on behalf of a technician.")
 
     worker_dept_ids = get_bundle_department_ids(bundle)
     collector_dept_ids = {
@@ -750,7 +980,18 @@ class ApprovalService:
         return False
 
     @ classmethod
-    def action_step(cls, instance_id, actor, action, comments=None, ledger_group_id=None, new_group_name=None, ip_address=None):
+    def action_step(
+        cls,
+        instance_id,
+        actor,
+        action,
+        comments=None,
+        ledger_group_id=None,
+        new_group_name=None,
+        mark_as_credit=None,
+        credit_assigned_to=None,
+        ip_address=None,
+    ):
         """
         Processes an approval action ('APPROVED', 'REJECTED', 'REWORK') for an ApprovalInstance.
         """
@@ -792,6 +1033,16 @@ class ApprovalService:
             if action == 'APPROVED':
                 instance.status='Approved'
                 instance.save()
+
+                if instance.expense and mark_as_credit is not None:
+                    apply_expense_credit_mark(
+                        instance.expense,
+                        actor=actor,
+                        is_credit=bool(mark_as_credit),
+                        credit_assigned_to=credit_assigned_to,
+                        ip_address=ip_address,
+                        create_audit=True,
+                    )
 
                 # Check if there is a next step
                 workflow=step.workflow
@@ -959,38 +1210,87 @@ class BundleService:
                 "Bundle remarks are required for creating a bundle.")
 
         with transaction.atomic():
-            expenses=Expense.objects.select_for_update().filter(expense_id__in=expense_ids)
+            expenses = list(
+                Expense.objects.select_for_update()
+                .select_related('worker', 'credit_assigned_to', 'expense_type')
+                .filter(expense_id__in=expense_ids)
+            )
 
             if len(expenses) != len(expense_ids):
                 raise ValidationError("One or more expense IDs do not exist.")
 
-            if not worker:
-                worker=expenses.first().worker
+            credit_flags = {bool(exp.is_credit) for exp in expenses}
+            if len(credit_flags) > 1:
+                raise ValidationError(
+                    "Cannot mix regular worker expenses and Office Credit Bills in the same bundle. Please create separate bundles for worker expenses and credit bills."
+                )
 
-            for exp in expenses:
-                if exp.worker_id != worker.pk:
-                    worker_name=exp.worker.full_name or exp.worker.username if exp.worker else 'another technician'
-                    target_name=worker.full_name or worker.username
-                    raise ValidationError(
-                        f"Expense #{exp.expense_id} belongs to '{worker_name}', but this bundle is for '{target_name}'. A bundle must contain expenses for a single technician.")
-                if exp.is_claimed or exp.claim_id is not None:
-                    raise ValidationError(
-                        f"Expense #{exp.expense_id} is already claimed in Bundle {exp.claim_id}.")
-                if not exp.approved and not (exp.expense_type and not exp.expense_type.approve_required):
-                    raise ValidationError(
-                        f"Expense #{exp.expense_id} is pending approval and cannot be included in a bundle until approved.")
+            is_credit_bundle = True in credit_flags
 
-            total_amount=sum(exp.amount for exp in expenses)
+            if is_credit_bundle:
+                for exp in expenses:
+                    if not exp.credit_assigned_to_id:
+                        raise ValidationError(
+                            f"Credit Expense #{exp.expense_id} does not have an assigned Office Administrator."
+                        )
+                if not worker:
+                    worker = expenses[0].credit_assigned_to
+                for exp in expenses:
+                    if exp.credit_assigned_to_id != worker.pk:
+                        assignee_name = (
+                            (exp.credit_assigned_to.full_name or exp.credit_assigned_to.username)
+                            if exp.credit_assigned_to else 'another Office Administrator'
+                        )
+                        target_name = worker.full_name or worker.username
+                        raise ValidationError(
+                            f"Credit Expense #{exp.expense_id} is assigned to '{assignee_name}', but this Credit Bundle is for '{target_name}'."
+                        )
+                    if exp.is_claimed or exp.claim_id is not None:
+                        raise ValidationError(
+                            f"Expense #{exp.expense_id} is already claimed in Bundle {exp.claim_id}."
+                        )
+                    if not exp.approved and not (exp.expense_type and not exp.expense_type.approve_required):
+                        raise ValidationError(
+                            f"Expense #{exp.expense_id} is pending approval and cannot be included in a bundle until approved."
+                        )
+            else:
+                if not worker:
+                    worker = expenses[0].worker
 
-            expense_dates=[
+                for exp in expenses:
+                    if exp.worker_id != worker.pk:
+                        worker_name = exp.worker.full_name or exp.worker.username if exp.worker else 'another technician'
+                        target_name = worker.full_name or worker.username
+                        raise ValidationError(
+                            f"Expense #{exp.expense_id} belongs to '{worker_name}', but this bundle is for '{target_name}'. A bundle must contain expenses for a single technician."
+                        )
+                    if exp.is_claimed or exp.claim_id is not None:
+                        raise ValidationError(
+                            f"Expense #{exp.expense_id} is already claimed in Bundle {exp.claim_id}."
+                        )
+                    if not exp.approved and not (exp.expense_type and not exp.expense_type.approve_required):
+                        raise ValidationError(
+                            f"Expense #{exp.expense_id} is pending approval and cannot be included in a bundle until approved."
+                        )
+
+            total_amount = sum(exp.amount for exp in expenses)
+
+            expense_dates = [
                 exp.expense_date for exp in expenses if exp.expense_date]
-            derived_from=min(
+            derived_from = min(
                 expense_dates) if expense_dates else timezone.now().date()
-            derived_to=max(
+            derived_to = max(
                 expense_dates) if expense_dates else timezone.now().date()
 
-            bundle=WorkerClaim.objects.create(
+            main_cash_office = (
+                PaymentSettings.get_settings().default_collection_store
+                if is_credit_bundle else None
+            )
+
+            bundle = WorkerClaim.objects.create(
                 worker=worker,
+                is_credit_bundle=is_credit_bundle,
+                assigned_cash_office=main_cash_office,
                 total_claimed_amount=total_amount,
                 status='Draft',
                 period_from=period_from if period_from else derived_from,
@@ -999,12 +1299,17 @@ class BundleService:
                 submitted_by=created_by
             )
 
-            expenses.update(is_claimed=True, claim=bundle)
+            Expense.objects.filter(expense_id__in=[e.expense_id for e in expenses]).update(
+                is_claimed=True, claim=bundle
+            )
 
             create_audit_event(
                 'WorkerClaim', bundle.claim_id, 'BUNDLE_CREATED', actor=created_by,
-                payload={'expense_ids': list(
-                    expense_ids), 'total_amount': str(total_amount)},
+                payload={
+                    'expense_ids': list(expense_ids),
+                    'total_amount': str(total_amount),
+                    'is_credit_bundle': is_credit_bundle,
+                },
                 ip_address=ip_address
             )
 
@@ -1056,13 +1361,35 @@ class BundleService:
 
                 # Add new expenses that are selected
                 if to_add_ids:
-                    new_expenses=Expense.objects.select_for_update().filter(expense_id__in=to_add_ids)
+                    new_expenses = Expense.objects.select_for_update().select_related(
+                        'worker', 'credit_assigned_to', 'expense_type'
+                    ).filter(expense_id__in=to_add_ids)
                     for exp in new_expenses:
-                        if exp.worker_id != bundle.worker_id:
-                            worker_name=exp.worker.full_name or exp.worker.username if exp.worker else 'another technician'
-                            target_name=bundle.worker.full_name or bundle.worker.username if bundle.worker else 'technician'
-                            raise ValidationError(
-                                f"Expense #{exp.expense_id} belongs to '{worker_name}', but this bundle is for '{target_name}'.")
+                        if bundle.is_credit_bundle:
+                            if not exp.is_credit:
+                                raise ValidationError(
+                                    f"Expense #{exp.expense_id} is a regular worker expense and cannot be added to an Office Credit Bundle."
+                                )
+                            if exp.credit_assigned_to_id != bundle.worker_id:
+                                assignee_name = (
+                                    (exp.credit_assigned_to.full_name or exp.credit_assigned_to.username)
+                                    if exp.credit_assigned_to else 'another Office Administrator'
+                                )
+                                target_name = bundle.worker.full_name or bundle.worker.username if bundle.worker else 'Office Administrator'
+                                raise ValidationError(
+                                    f"Credit Expense #{exp.expense_id} is assigned to '{assignee_name}', but this Credit Bundle is for '{target_name}'."
+                                )
+                        else:
+                            if exp.is_credit:
+                                raise ValidationError(
+                                    f"Expense #{exp.expense_id} is marked as an Office Credit Bill and cannot be added to a regular worker reimbursement bundle."
+                                )
+                            if exp.worker_id != bundle.worker_id:
+                                worker_name = exp.worker.full_name or exp.worker.username if exp.worker else 'another technician'
+                                target_name = bundle.worker.full_name or bundle.worker.username if bundle.worker else 'technician'
+                                raise ValidationError(
+                                    f"Expense #{exp.expense_id} belongs to '{worker_name}', but this bundle is for '{target_name}'."
+                                )
                         if exp.is_claimed and exp.claim_id != bundle.claim_id:
                             raise ValidationError(
                                 f"Expense #{exp.expense_id} is already claimed in Bundle {exp.claim_id}.")
@@ -2576,13 +2903,18 @@ class PaymentService:
                 if not receipt_image and pay_settings.auto_generate_receipt:
                     receiving_user = collected_by_user or bundle.worker
                     if pay_settings.require_signatures_for_auto_receipt:
+                        receiver_label = (
+                            'Receiving Office Staff'
+                            if is_credit_claim(bundle)
+                            else ('Receiving technician' if is_alternate_collector else 'Worker')
+                        )
                         if not receiving_user or not getattr(receiving_user, 'has_signature', False) or not getattr(receiving_user, 'signature', None):
                             raise ValidationError(
-                                f"{'Receiving technician' if is_alternate_collector else 'Worker'} signature image is required before settlement. Please upload signature first."
+                                f"{receiver_label} signature image is required before settlement. Please upload signature first."
                             )
-                        if not getattr(receiving_user, 'signature_verified', False):
+                        if not _is_finance_admin(receiving_user) and not getattr(receiving_user, 'signature_verified', False):
                             raise ValidationError(
-                                f"{'Receiving technician' if is_alternate_collector else 'Worker'} signature awaiting Administrator verification in Workforce. Please Contact Office."
+                                f"{receiver_label} signature awaiting Administrator verification in Workforce. Please Contact Office."
                             )
                         if not actor or not getattr(actor, 'has_signature', False) or not getattr(actor, 'signature', None):
                             raise ValidationError(

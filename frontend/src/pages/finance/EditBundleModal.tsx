@@ -12,7 +12,8 @@ import {
   Lock,
   Plus,
   Minus,
-  GripHorizontal
+  GripHorizontal,
+  CreditCard
 } from 'lucide-react';
 import type { WorkerClaimItem, ExpenseItem } from './types';
 import { getUserId, formatDateDMY } from './types';
@@ -86,18 +87,25 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
   }, [isDragging]);
 
   const currentExpenses = selectedBundleForEdit?.expenses || [];
+  const isCreditBundle = Boolean(selectedBundleForEdit?.is_credit_bundle);
   const targetWorkerId = selectedBundleForEdit
     ? (getUserId((selectedBundleForEdit as any).worker) ?? getUserId(selectedBundleForEdit.worker_detail))
     : null;
 
-  // Combine current expenses in bundle with unclaimed expenses of this worker
+  // Combine current expenses in bundle with matching unclaimed expenses (strictly separating credit vs worker expenses)
   const availableForWorker = useMemo(() => {
     if (!targetWorkerId) return [];
     return unclaimedExpenses.filter(e => {
+      if (isCreditBundle) {
+        if (!e.is_credit) return false;
+        const creditPayeeId = getUserId(e.credit_assigned_to) ?? getUserId(e.credit_assigned_to_detail);
+        return creditPayeeId !== null && targetWorkerId === creditPayeeId;
+      }
+      if (e.is_credit) return false;
       const expWorkerId = getUserId(e.worker) ?? getUserId(e.worker_detail);
-      return targetWorkerId !== null && expWorkerId !== null && targetWorkerId === expWorkerId;
+      return expWorkerId !== null && targetWorkerId === expWorkerId;
     });
-  }, [unclaimedExpenses, targetWorkerId]);
+  }, [unclaimedExpenses, targetWorkerId, isCreditBundle]);
 
   const combinedExpenses = useMemo(() => {
     return Array.from(
@@ -340,10 +348,15 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
               <Layers className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="text-sm sm:text-base font-bold text-on-surface tracking-tight">
                   Edit Bundle #{selectedBundleForEdit.claim_id}
                 </h3>
+                {isCreditBundle && (
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-bold border border-indigo-500/30 inline-flex items-center gap-1">
+                    <CreditCard className="w-2.5 h-2.5" /> Credit Bill
+                  </span>
+                )}
                 {isConnectedToLedger && (
                   <span className="text-[10px] px-2 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-400 font-semibold border border-purple-500/20 inline-flex items-center gap-1">
                     <Lock className="w-2.5 h-2.5" /> Ledger Linked
@@ -351,7 +364,7 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
                 )}
               </div>
               <div className="text-xs text-on-surface-variant font-normal flex items-center gap-2 flex-wrap">
-                <span>Technician: <strong className="text-on-surface font-semibold">{selectedBundleForEdit.worker_detail?.full_name || selectedBundleForEdit.worker_detail?.username || 'Technician'}</strong></span>
+                <span>{isCreditBundle ? 'Office Staff:' : 'Technician:'} <strong className="text-on-surface font-semibold">{selectedBundleForEdit.worker_detail?.full_name || selectedBundleForEdit.worker_detail?.username || (isCreditBundle ? 'Office Admin' : 'Technician')}</strong></span>
                 {selectedBundleForEdit.claim_date && (
                   <span>• Date: <strong className="text-on-surface font-medium">{formatDateDMY(selectedBundleForEdit.claim_date)}</strong></span>
                 )}
@@ -552,8 +565,8 @@ export const EditBundleModal: React.FC<EditBundleModalProps> = ({
                 />
                 <div
                   className={`absolute px-2.5 py-0.5 rounded-full border text-[10px] flex items-center gap-1 shadow-xs transition-all pointer-events-none ${isDragging
-                      ? 'bg-primary text-on-primary border-primary scale-110 shadow-md'
-                      : 'bg-surface-container-high text-on-surface-variant border-outline-variant group-hover:border-primary/50 group-hover:text-primary'
+                    ? 'bg-primary text-on-primary border-primary scale-110 shadow-md'
+                    : 'bg-surface-container-high text-on-surface-variant border-outline-variant group-hover:border-primary/50 group-hover:text-primary'
                     }`}
                 >
                   <GripHorizontal className="w-3.5 h-3.5" />

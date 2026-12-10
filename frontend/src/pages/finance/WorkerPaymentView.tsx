@@ -129,7 +129,7 @@ export const WorkerPaymentView: React.FC = () => {
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-primary">
                     <KeyRound className="w-4 h-4 shrink-0" />
-                    <span>Cash Payment OTP</span>
+                    <span>{bundle.is_credit_bundle ? 'Credit Bill Cash Payment OTP' : 'Cash Payment OTP'}</span>
                   </div>
                   <span className="font-mono font-bold text-on-surface-variant tabular-nums">
                     {countdown}

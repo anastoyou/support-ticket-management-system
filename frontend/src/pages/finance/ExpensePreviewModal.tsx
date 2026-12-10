@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
   Check,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   FileText,
   Maximize2,
   Paperclip,
@@ -145,70 +147,70 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
   const ticketInfo =
     typeof rawTicket === 'object' && rawTicket !== null
       ? {
-          id: rawTicket.ticket_id || rawTicket.id || null,
-          workOrderNo: String(rawTicket.work_order_no || rawTicket.wo_no || ''),
-          title:
-            typeof rawTicket.title === 'string'
-              ? rawTicket.title
-              : rawTicket.title
-                ? String(rawTicket.title)
-                : '',
-          description:
-            typeof rawTicket.description === 'string'
-              ? rawTicket.description
-              : rawTicket.description
-                ? String(rawTicket.description)
-                : '',
-          status:
-            typeof rawTicket.status === 'object'
-              ? rawTicket.status?.status_name || ''
-              : rawTicket.status
-                ? String(rawTicket.status)
-                : '',
-          priority:
-            typeof rawTicket.priority === 'object'
-              ? rawTicket.priority?.priority_name || ''
-              : rawTicket.priority
-                ? String(rawTicket.priority)
-                : '',
-          createdDate: rawTicket.created_date
-            ? new Date(rawTicket.created_date).toLocaleDateString()
-            : '',
-          department:
-            typeof rawTicket.department === 'object'
-              ? rawTicket.department?.department_name || ''
-              : rawTicket.department || rawTicket.department_name || '',
-          location:
-            typeof rawTicket.location === 'object'
-              ? rawTicket.location?.location_name || ''
-              : rawTicket.location || rawTicket.location_name || '',
-          store:
-            typeof rawTicket.store === 'object'
-              ? rawTicket.store?.store_name || ''
-              : rawTicket.store || rawTicket.store_name || '',
-        }
+        id: rawTicket.ticket_id || rawTicket.id || null,
+        workOrderNo: String(rawTicket.work_order_no || rawTicket.wo_no || ''),
+        title:
+          typeof rawTicket.title === 'string'
+            ? rawTicket.title
+            : rawTicket.title
+              ? String(rawTicket.title)
+              : '',
+        description:
+          typeof rawTicket.description === 'string'
+            ? rawTicket.description
+            : rawTicket.description
+              ? String(rawTicket.description)
+              : '',
+        status:
+          typeof rawTicket.status === 'object'
+            ? rawTicket.status?.status_name || ''
+            : rawTicket.status
+              ? String(rawTicket.status)
+              : '',
+        priority:
+          typeof rawTicket.priority === 'object'
+            ? rawTicket.priority?.priority_name || ''
+            : rawTicket.priority
+              ? String(rawTicket.priority)
+              : '',
+        createdDate: rawTicket.created_date
+          ? new Date(rawTicket.created_date).toLocaleDateString()
+          : '',
+        department:
+          typeof rawTicket.department === 'object'
+            ? rawTicket.department?.department_name || ''
+            : rawTicket.department || rawTicket.department_name || '',
+        location:
+          typeof rawTicket.location === 'object'
+            ? rawTicket.location?.location_name || ''
+            : rawTicket.location || rawTicket.location_name || '',
+        store:
+          typeof rawTicket.store === 'object'
+            ? rawTicket.store?.store_name || ''
+            : rawTicket.store || rawTicket.store_name || '',
+      }
       : typeof rawTicket === 'number' || typeof rawTicket === 'string'
         ? {
-            id: rawTicket,
-            workOrderNo: '',
-            title: '',
-            description: '',
-            status: '',
-            priority: '',
-            createdDate: '',
-            department: '',
-            location: '',
-            store: '',
-          }
+          id: rawTicket,
+          workOrderNo: '',
+          title: '',
+          description: '',
+          status: '',
+          priority: '',
+          createdDate: '',
+          department: '',
+          location: '',
+          store: '',
+        }
         : null;
 
   const workerObj = expense.worker_detail || expense.worker || fallbackWorker;
   const workerDisplayName =
     typeof workerObj === 'object' && workerObj !== null
       ? workerObj.name ||
-        workerObj.full_name ||
-        workerObj.username ||
-        (workerObj.id ? `Worker ${workerObj.id}` : 'Technician')
+      workerObj.full_name ||
+      workerObj.username ||
+      (workerObj.id ? `Worker ${workerObj.id}` : 'Technician')
       : typeof workerObj === 'number' || typeof workerObj === 'string'
         ? `Worker ${workerObj}`
         : 'Technician';
@@ -235,6 +237,17 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
     (expTypeObj && typeof expTypeObj === 'object' && (expTypeObj as any).approve_required === false);
 
   const remarksText = cleanRemarksText(expense.remarks);
+  const isCreditBill = Boolean(expense.is_credit);
+  const creditStaffObj =
+    expense.credit_assigned_to_detail ||
+    (typeof expense.credit_assigned_to === 'object' ? expense.credit_assigned_to : null);
+  const creditStaffName = creditStaffObj
+    ? creditStaffObj.full_name || creditStaffObj.username || `Office Staff #${creditStaffObj.id}`
+    : expense.credit_assigned_to
+      ? `Office Staff #${expense.credit_assigned_to}`
+      : 'Office Administrator';
+  const creditStaffRole = creditStaffObj?.role || 'Office Administrator';
+  const creditStaffEmpNo = creditStaffObj?.employee_no || '';
 
   return (
     <div
@@ -264,14 +277,19 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
                   {expTypeName}
                 </span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                    isApproved
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
-                      : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
-                  }`}
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${isApproved
+                    ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/25'
+                    : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25'
+                    }`}
                 >
                   {isApproved ? 'Approved' : 'Pending Approval'}
                 </span>
+                {isCreditBill && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1">
+                    <CreditCard className="w-3 h-3" />
+                    <span>Credit Bill</span>
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-on-surface-variant mt-0.5 truncate">
                 Submitted by <strong className="text-on-surface">{workerDisplayName}</strong> on{' '}
@@ -414,11 +432,10 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
                             setActiveIndex(idx);
                             setRotation(0);
                           }}
-                          className={`relative w-16 h-16 rounded border-2 overflow-hidden cursor-pointer transition-all shrink-0 bg-black/20 ${
-                            idx === safeIndex
-                              ? 'border-primary ring-2 ring-primary/30'
-                              : 'border-outline-variant opacity-70 hover:opacity-100'
-                          }`}
+                          className={`relative w-16 h-16 rounded border-2 overflow-hidden cursor-pointer transition-all shrink-0 bg-black/20 ${idx === safeIndex
+                            ? 'border-primary ring-2 ring-primary/30'
+                            : 'border-outline-variant opacity-70 hover:opacity-100'
+                            }`}
                         >
                           <img
                             src={thumbUrl}
@@ -490,6 +507,26 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
                     {storeDisplayName}
                   </span>
                 </div>
+                {isCreditBill && (
+                  <div className="col-span-2 pt-2 border-t border-indigo-500/20">
+                    <div className="p-2.5 rounded bg-indigo-500/10 border border-indigo-500/25 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                          <CreditCard className="w-3 h-3" />
+                          <span>Linked Office Staff</span>
+                        </span>
+
+                      </div>
+                      <div className="text-xs font-bold text-on-surface">
+                        {creditStaffName}
+                        {creditStaffEmpNo ? ` (${creditStaffEmpNo})` : ''}
+                        <span className="text-[11px] font-normal text-on-surface-variant">
+                          {' '}• {creditStaffRole}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

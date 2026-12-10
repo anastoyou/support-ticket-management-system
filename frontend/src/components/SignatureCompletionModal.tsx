@@ -61,6 +61,7 @@ export const SignatureCompletionModal: React.FC = () => {
   const isWorkerRole =
     rawRole.includes('technician') ||
     rawRole.includes('worker') ||
+    rawRole.includes('office admin') ||
     permissions.some((p) => p.toLowerCase().endsWith('can_view_worker_payments'));
 
   const isCashOfficerRole =

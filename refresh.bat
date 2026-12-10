@@ -14,7 +14,7 @@ echo Running refresh2.0.bat on remote server...
 echo ==========================================
 echo.
 
-ssh -t %SERVER% "cd /d %REMOTE_PATH% && call refresh2.0.bat"
+echo. | ssh %SERVER% "cd /d %REMOTE_PATH% && call refresh2.0.bat"
 
 if errorlevel 1 (
     echo.
