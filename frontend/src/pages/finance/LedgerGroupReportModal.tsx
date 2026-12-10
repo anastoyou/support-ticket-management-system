@@ -34,7 +34,6 @@ export interface LedgerGroupCluster {
   allApproved: boolean;
   approvedCount: number;
   totalCount: number;
-  is_credit_bundle: boolean
 }
 
 interface LedgerGroupReportModalProps {
