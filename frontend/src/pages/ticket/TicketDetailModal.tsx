@@ -4361,21 +4361,31 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                             </div>
                                         );
                                     })()}
+
                                     {(() => {
-                                        const selectedExpTypeObj = expenseTypes.find(et => String(et.expense_type_id) === String(selectedExpenseTypeId));
-                                        const isRemarksRequiredForType = selectedExpTypeObj ? selectedExpTypeObj.required !== false : false;
+                                        const selectedExpTypeObj = expenseTypes.find(
+                                            et => String(et.expense_type_id) === String(selectedExpenseTypeId)
+                                        );
+
+                                        const isRemarksRequiredForType = selectedExpTypeObj
+                                            ? selectedExpTypeObj.required !== false
+                                            : false;
 
                                         return (
                                             <div>
                                                 <div className="flex items-center justify-between mb-1.5">
                                                     <label className="block text-xs font-semibold text-outline">
                                                         Remarks
+
                                                         {isRemarksRequiredForType ? (
                                                             <span className="text-red-500 font-bold ml-1">*</span>
                                                         ) : (
-                                                            <span className="text-[10px] text-outline font-normal ml-1.5">(optional)</span>
+                                                            <span className="text-[10px] text-outline font-normal ml-1.5">
+                                                                (optional)
+                                                            </span>
                                                         )}
                                                     </label>
+
                                                     {isRemarksRequiredForType && (
                                                         <span className="text-[10px] font-semibold text-red-500 bg-red-500/10 px-1.5 py-0.5 rounded border border-red-500/20">
                                                             Required
@@ -4386,28 +4396,62 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                 <input
                                                     name="remarks"
                                                     type="text"
-                                                    required={isRemarksRequiredForType}
+                                                    required={true}
+                                                    minLength={5}
                                                     value={addExpenseRemarks}
                                                     onChange={e => {
-                                                        setAddExpenseRemarks(e.target.value);
-                                                        if (addExpenseRemarksError) setAddExpenseRemarksError(null);
-                                                        if (addExpenseError) setAddExpenseError(null);
+                                                        const value = e.target.value;
+
+                                                        setAddExpenseRemarks(value);
+
+                                                        if (addExpenseRemarksError) {
+                                                            setAddExpenseRemarksError(null);
+                                                        }
+
+                                                        if (addExpenseError) {
+                                                            setAddExpenseError(null);
+                                                        }
                                                     }}
-                                                    placeholder={isRemarksRequiredForType ? "Remarks / Description (required)" : "Remarks (optional)"}
+                                                    onBlur={() => {
+                                                        const trimmedRemarks = addExpenseRemarks.trim();
+
+                                                        if (
+                                                            (isRemarksRequiredForType || trimmedRemarks.length > 0) &&
+                                                            trimmedRemarks.length < 7
+                                                        ) {
+                                                            setAddExpenseRemarksError(
+                                                                "Remarks must contain at least 7 characters."
+                                                            );
+                                                        }
+                                                    }}
+                                                    placeholder={
+                                                        isRemarksRequiredForType
+                                                            ? "Remarks (mention location if applicable)"
+                                                            : "Enter From Location → To Location"
+                                                    }
                                                     disabled={actionLoading}
                                                     className={`w-full text-xs sm:text-sm bg-surface dark:bg-dark-surface border rounded p-3 min-h-[15px] text-on-surface dark:text-dark-on-surface transition-colors ${addExpenseRemarksError
                                                         ? 'border-red-500 focus:border-red-500 focus:ring-2 focus:ring-red-500/30'
                                                         : 'border-outline-variant dark:border-dark-outline-variant focus:ring-2 focus:ring-primary/30'
                                                         }`}
                                                 />
+
                                                 {addExpenseRemarksError && (
                                                     <p className="text-xs text-red-500 mt-1 font-medium flex items-center gap-1">
-                                                        <span>⚠️</span> {addExpenseRemarksError}
+                                                        <span>⚠️</span>
+                                                        {addExpenseRemarksError}
+                                                    </p>
+                                                )}
+
+                                                {!addExpenseRemarksError && (
+                                                    <p className="text-[10px] text-outline mt-1">
+                                                        Minimum 5 characters
                                                     </p>
                                                 )}
                                             </div>
                                         );
                                     })()}
+
                                     <div className="flex justify-end gap-2 pt-2">
                                         <button
                                             type="button"
@@ -4709,6 +4753,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                                         </span>
                                                                     )}
                                                                 </div>
+
                                                                 <input
                                                                     type="text"
                                                                     required={isRemarksRequiredInEdit}

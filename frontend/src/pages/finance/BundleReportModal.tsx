@@ -381,6 +381,8 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
     };
   }, [loadedExpenses, bundle, fetchedBatches]);
 
+
+
   // Professional Print Document Generation & Execution
   const handlePrintProfessionalReport = () => {
     setIsCapturing(true);
@@ -393,9 +395,11 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
           </div>
           ` : ''}
           <div>
-            <h1 class="report-title">Worker-wise Bundle ${bundle.is_credit_bundle && "(CREDIT BILLS)"} </h1>
+            <h1 class="report-title">Worker-wise Bundle ${bundle.is_credit_bundle ? "(CREDIT BILLS)" : 'Verification'} </h1>
             <p class="report-subtitle">${subtitle}</p>
           </div>
+    
+         
           <div style="text-align:right;">
             <div style="font-size:12px;font-weight:700;color:#111827;">Bundle ${bundle.claim_id}</div>
             <div style="font-size:10px;color:#6b7280;">Status: ${bundle.status} | Date: ${new Date().toLocaleDateString()}</div>
@@ -511,19 +515,54 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
         `;
 
         workerDetailedPagesHtml += `
-          <!-- WORKER STATEMENT: ${worker.workerName} -->
           <div class="worker-section" data-worker-name="${worker.workerName}" style="${workerIdx > 0 ? 'margin-top: 18px;' : ''}">
-            <div class="worker-header-block">
-              ${workerIdx === 0
-            ? getHeaderHtml(workerList.length === 1 ? `${worker.workerName} ${worker.workerEmployeeNo ? `(${worker.workerEmployeeNo})` : ''}` : 'Summary of All Worker Statements', true)
+          <div class="worker-header-block">
+       ${workerIdx === 0
+            ? getHeaderHtml(
+              bundle.is_credit_bundle && bundle.worker_detail?.full_name
+                ? `
+            <div style="
+              font-size: 12px;
+              font-weight: 700;
+              margin-bottom: 4px;
+              color: #111827;
+            ">
+              ${bundle.worker_detail.full_name}
+            </div>
+          `
+                : workerList.length === 1
+                  ? `${worker.workerName}${worker.workerEmployeeNo ? ` (${worker.workerEmployeeNo})` : ''}`
+                  : '',
+              true
+            )
             : `
-                  <div style="padding: 4px 0 3px 0; margin-bottom: 6px; border-bottom: 1.5px solid #111827; display: flex; justify-content: space-between; align-items: center; page-break-after: avoid; break-after: avoid;">
-                    <span style="font-weight: 700; font-size: 11px; color: #111827;">Worker Statement: ${worker.workerName} ${worker.workerEmployeeNo ? `(${worker.workerEmployeeNo})` : ''}</span>
-                    <span style="font-size: 9.5px; color: #4b5563;">Bundle ${bundle.claim_id}</span>
-                  </div>
-                `
-          }
 
+
+
+
+            
+    <div style="
+      padding: 4px 0 3px 0;
+      margin-bottom: 6px;
+      border-bottom: 1.5px solid #111827;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      page-break-after: avoid;
+      break-after: avoid;
+    ">
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <span style="font-weight: 700; font-size: 11px; color: #111827;">
+      
+        </span>
+      </div>
+
+      <span style="font-size: 9.5px; color: #4b5563;">
+     
+      </span>
+    </div>
+  `
+          }
               <div class="meta-grid" style="grid-template-columns: repeat(4, 1fr); page-break-inside: avoid; break-inside: avoid; margin-bottom: 6px;">
                 <div class="meta-item">
                   <span>TECHNICIAN / WORKER</span>
