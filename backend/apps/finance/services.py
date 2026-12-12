@@ -149,10 +149,13 @@ def apply_expense_credit_mark(
                 try:
                     parsed_uid = int(credit_assigned_to)
                 except (TypeError, ValueError):
-                    raise ValidationError("Invalid Office Staff user selected for credit assignment.")
-                target_user = CustomUser.objects.filter(pk=parsed_uid, is_active=True).first()
+                    raise ValidationError(
+                        "Invalid Office Staff user selected for credit assignment.")
+                target_user = CustomUser.objects.filter(
+                    pk=parsed_uid, is_active=True).first()
                 if not target_user:
-                    raise ValidationError("Selected Office Staff user does not exist or is inactive.")
+                    raise ValidationError(
+                        "Selected Office Staff user does not exist or is inactive.")
 
         expense.is_credit = True
         expense.credit_assigned_to = target_user
@@ -444,7 +447,8 @@ def classify_cash_officer_scope(user, pay_settings=None):
         else ''
     )
     try:
-        user_groups_lower = [g.lower().strip() for g in user.groups.values_list('name', flat=True)]
+        user_groups_lower = [g.lower().strip()
+                             for g in user.groups.values_list('name', flat=True)]
     except Exception:
         user_groups_lower = []
 
@@ -455,7 +459,8 @@ def classify_cash_officer_scope(user, pay_settings=None):
     if role_name in oversight_roles or any(g in oversight_roles for g in user_groups_lower):
         return False, False, []
 
-    is_explicit_cash_role = role_name in ('cash office', 'cash officer', 'cashier')
+    is_explicit_cash_role = role_name in (
+        'cash office', 'cash officer', 'cashier')
     has_oversight_perms = (
         user.has_perm('finance.approve_workerclaim')
         or user.has_perm('finance.view_workerclaim')
@@ -473,7 +478,8 @@ def classify_cash_officer_scope(user, pay_settings=None):
     pay_settings = pay_settings or PaymentSettings.get_settings()
     user_store_ids = sorted(_get_user_accessible_store_ids(user))
     main_store_id = getattr(pay_settings, 'default_collection_store_id', None)
-    is_main_cash_office = bool(main_store_id and main_store_id in user_store_ids)
+    is_main_cash_office = bool(
+        main_store_id and main_store_id in user_store_ids)
     return True, is_main_cash_office, user_store_ids
 
 
@@ -484,7 +490,8 @@ def get_cash_officer_allocated_claim_q(user, user_store_ids):
     matching their stores, and claims already settled by/at their Cash Office).
     Credit Bill bundles are strictly restricted to Main Cash Office only.
     """
-    q_co = (Q(assigned_cash_officer=user, is_credit_bundle=False) | Q(payments__paid_by=user))
+    q_co = (Q(assigned_cash_officer=user, is_credit_bundle=False)
+            | Q(payments__paid_by=user))
     if user_store_ids:
         q_co |= Q(payments__cash_office_id__in=user_store_ids)
         q_co |= Q(
@@ -570,7 +577,8 @@ def resolve_actor_cash_office_for_bundle(actor, bundle, pay_settings=None):
     pay_settings = pay_settings or PaymentSettings.get_settings()
     if is_credit_claim(bundle):
         return pay_settings.default_collection_store
-    eligible = get_bundle_eligible_cash_offices(bundle, pay_settings=pay_settings)
+    eligible = get_bundle_eligible_cash_offices(
+        bundle, pay_settings=pay_settings)
     actor_store_ids = _get_user_accessible_store_ids(actor)
     if actor_store_ids and eligible:
         for st in eligible:
@@ -634,7 +642,8 @@ def can_user_handle_bundle_payment(user, bundle, pay_settings=None):
         return True, ""
 
     user_store_ids = _get_user_accessible_store_ids(user)
-    eligible_stores = get_bundle_eligible_cash_offices(bundle, pay_settings=pay_settings)
+    eligible_stores = get_bundle_eligible_cash_offices(
+        bundle, pay_settings=pay_settings)
     eligible_ids = {s.store_id for s in eligible_stores}
     primary_store = eligible_stores[0] if eligible_stores else resolve_worker_collection_store(
         bundle.worker, pay_settings)
@@ -792,10 +801,12 @@ def resolve_bundle_collector(bundle, collector_id=None, actor=None):
         .first()
     )
     if not collector:
-        raise ValidationError("Selected receiving staff does not exist or is inactive.")
+        raise ValidationError(
+            "Selected receiving staff does not exist or is inactive.")
 
     if actor is not None and getattr(actor, 'pk', None) == collector.pk:
-        raise ValidationError("Cash Officer cannot receive payment on behalf of the payee.")
+        raise ValidationError(
+            "Cash Officer cannot receive payment on behalf of the payee.")
 
     role_name = (
         collector.role.role_name.lower().strip()
@@ -829,44 +840,44 @@ def resolve_bundle_collector(bundle, collector_id=None, actor=None):
 
 
 class ApprovalService:
-    @ staticmethod
+    @staticmethod
     def get_active_workflow(entity_type):
         return ApprovalWorkflow.objects.filter(entity_type=entity_type, is_active=True).first()
 
-    @ classmethod
+    @classmethod
     def start_workflow(cls, entity, actor, ip_address=None):
         """
         Starts the approval workflow for a given entity (WorkerClaim, Ledger, or Expense).
         """
-        is_bundle=isinstance(entity, WorkerClaim)
-        is_expense=isinstance(entity, Expense)
-        wf_entity_type='Bundle' if is_bundle else (
+        is_bundle = isinstance(entity, WorkerClaim)
+        is_expense = isinstance(entity, Expense)
+        wf_entity_type = 'Bundle' if is_bundle else (
             'Expense' if is_expense else 'Ledger')
-        audit_entity_name='WorkerClaim' if is_bundle else (
+        audit_entity_name = 'WorkerClaim' if is_bundle else (
             'Expense' if is_expense else 'Ledger')
-        entity_pk=getattr(entity, 'claim_id', getattr(
+        entity_pk = getattr(entity, 'claim_id', getattr(
             entity, 'ledger_id', getattr(entity, 'expense_id', entity.pk)))
 
         if is_expense and entity.expense_type and not entity.expense_type.approve_required:
-            entity.approved=True
-            entity.approved_by=actor
+            entity.approved = True
+            entity.approved_by = actor
             entity.save(update_fields=['approved', 'approved_by'])
             create_audit_event(audit_entity_name, entity_pk, 'AUTO_APPROVED', actor=actor, payload={
                                'reason': 'ExpenseType does not require approval'}, ip_address=ip_address)
             return None
 
-        workflow=cls.get_active_workflow(wf_entity_type)
+        workflow = cls.get_active_workflow(wf_entity_type)
 
         if not workflow:
             # If no multi-step workflow defined, auto-approve
             if hasattr(entity, 'approved'):
-                entity.approved=True
-                entity.approved_by=actor
+                entity.approved = True
+                entity.approved_by = actor
                 entity.save(update_fields=['approved', 'approved_by'])
             else:
-                entity.status='Approved'
+                entity.status = 'Approved'
                 if hasattr(entity, 'approved_by'):
-                    entity.approved_by=actor
+                    entity.approved_by = actor
                 entity.save(update_fields=[
                             'status'] + (['approved_by'] if hasattr(entity, 'approved_by') else []))
                 if is_bundle:
@@ -878,13 +889,13 @@ class ApprovalService:
                                'reason': 'No active workflow'}, ip_address=ip_address)
             return None
 
-        first_step=workflow.steps.order_by('step_order').first()
+        first_step = workflow.steps.order_by('step_order').first()
         if not first_step:
             if hasattr(entity, 'approved'):
-                entity.approved=True
+                entity.approved = True
                 entity.save(update_fields=['approved'])
             else:
-                entity.status='Approved'
+                entity.status = 'Approved'
                 entity.save(update_fields=['status'])
                 if is_bundle:
                     assign_default_cash_office_on_approval(
@@ -897,7 +908,7 @@ class ApprovalService:
 
         # Update entity status to In Review if status field exists
         if hasattr(entity, 'status'):
-            entity.status='In Review'
+            entity.status = 'In Review'
             entity.save(update_fields=['status'])
 
         # Clean up any unhandled pending instances so the workflow starts fresh from the first step (Step 1) while preserving history
@@ -905,7 +916,7 @@ class ApprovalService:
             entity.approval_instances.filter(status='Pending').delete()
 
         # Create first approval instance
-        instance=ApprovalInstance.objects.create(
+        instance = ApprovalInstance.objects.create(
             step=first_step,
             claim=entity if is_bundle else None,
             ledger=entity if not is_bundle and not is_expense else None,
@@ -924,7 +935,7 @@ class ApprovalService:
         )
         return instance
 
-    @ classmethod
+    @classmethod
     def can_user_action_step(cls, actor, step, instance=None):
         """
         Determines if a user has permission to action an approval step:
@@ -939,30 +950,30 @@ class ApprovalService:
             return True
 
         # Check Guardian object-level permission on target instance
-        target_entity=None
-        perm_name=None
+        target_entity = None
+        perm_name = None
         if instance:
             if instance.claim_id:
-                target_entity=instance.claim
-                perm_name='finance.approve_workerclaim'
+                target_entity = instance.claim
+                perm_name = 'finance.approve_workerclaim'
             elif instance.expense_id:
-                target_entity=instance.expense
-                perm_name='finance.approve_expense'
+                target_entity = instance.expense
+                perm_name = 'finance.approve_expense'
             elif instance.ledger_id:
-                target_entity=instance.ledger
-                perm_name='finance.approve_ledger'
+                target_entity = instance.ledger
+                perm_name = 'finance.approve_ledger'
 
         if perm_name and target_entity and actor.has_perm(perm_name, target_entity):
             return True
 
         # 1. User-wise: If specific users are assigned to the step, ONLY those assigned users can action it
-        assigned_users=list(step.assigned_users.all())
+        assigned_users = list(step.assigned_users.all())
         if assigned_users:
             return any(u.pk == actor.pk for u in assigned_users)
 
         # 2. Role-wise: If a specific role is assigned to the step, ONLY users with that role can action it
         if step.assigned_role:
-            actor_role=getattr(actor, 'role', None)
+            actor_role = getattr(actor, 'role', None)
             if actor_role:
                 return actor_role == step.assigned_role or getattr(actor_role, 'pk', None) == step.assigned_role_id
             return False
@@ -972,14 +983,14 @@ class ApprovalService:
             if actor.has_perm(perm_name):
                 return True
 
-        actor_role_name=(actor.role.role_name.lower().strip(
+        actor_role_name = (actor.role.role_name.lower().strip(
         ) if hasattr(actor, 'role') and actor.role else '')
         if actor_role_name in ['administrator', 'admin']:
             return True
 
         return False
 
-    @ classmethod
+    @classmethod
     def action_step(
         cls,
         instance_id,
@@ -995,7 +1006,7 @@ class ApprovalService:
         """
         Processes an approval action ('APPROVED', 'REJECTED', 'REWORK') for an ApprovalInstance.
         """
-        valid_actions=['APPROVED', 'REJECTED', 'REWORK']
+        valid_actions = ['APPROVED', 'REJECTED', 'REWORK']
         if action not in valid_actions:
             raise ValidationError(
                 f"Invalid action '{action}'. Must be one of {valid_actions}")
@@ -1005,33 +1016,33 @@ class ApprovalService:
                 "A reason or comment is required when requesting rework.")
 
         with transaction.atomic():
-            instance=ApprovalInstance.objects.select_for_update().get(pk=instance_id)
+            instance = ApprovalInstance.objects.select_for_update().get(pk=instance_id)
 
             if instance.status != 'Pending':
                 raise ValidationError(
                     f"Approval instance #{instance_id} is already processed ({instance.status}).")
 
             # Check actor permission (User-wise, Guardian object perms, Model perms, or Role)
-            step=instance.step
+            step = instance.step
             if not cls.can_user_action_step(actor, step, instance):
-                actor_role_name=actor.role.role_name if getattr(
+                actor_role_name = actor.role.role_name if getattr(
                     actor, 'role', None) else 'None'
                 raise ValidationError(
                     f"User '{actor.username}' (role '{actor_role_name}') is not authorized for step '{step.step_name}'."
                 )
 
-            instance.action_by=actor
-            instance.comments=comments
-            instance.actioned_at=timezone.now()
+            instance.action_by = actor
+            instance.comments = comments
+            instance.actioned_at = timezone.now()
 
-            entity=instance.claim or instance.ledger or instance.expense
-            audit_entity_name='WorkerClaim' if instance.claim else (
+            entity = instance.claim or instance.ledger or instance.expense
+            audit_entity_name = 'WorkerClaim' if instance.claim else (
                 'Expense' if instance.expense else 'Ledger')
-            entity_id=instance.claim_id if instance.claim else (
+            entity_id = instance.claim_id if instance.claim else (
                 instance.expense_id if instance.expense else instance.ledger_id)
 
             if action == 'APPROVED':
-                instance.status='Approved'
+                instance.status = 'Approved'
                 instance.save()
 
                 if instance.expense and mark_as_credit is not None:
@@ -1045,8 +1056,8 @@ class ApprovalService:
                     )
 
                 # Check if there is a next step
-                workflow=step.workflow
-                next_step=workflow.steps.filter(
+                workflow = step.workflow
+                next_step = workflow.steps.filter(
                     step_order__gt=step.step_order).order_by('step_order').first()
 
                 if next_step and not step.is_final_step:
@@ -1059,7 +1070,7 @@ class ApprovalService:
                         status='Pending'
                     )
                     if hasattr(entity, 'status'):
-                        entity.status='In Review'
+                        entity.status = 'In Review'
                         entity.save(update_fields=['status'])
                     create_audit_event(
                         audit_entity_name, entity_id, 'APPROVED_STEP', actor=actor,
@@ -1070,13 +1081,13 @@ class ApprovalService:
                 else:
                     # Final approval reached
                     if hasattr(entity, 'approved'):
-                        entity.approved=True
-                        entity.approved_by=actor
+                        entity.approved = True
+                        entity.approved_by = actor
                         entity.save(update_fields=['approved', 'approved_by'])
                     else:
-                        entity.status='Approved'
+                        entity.status = 'Approved'
                         if hasattr(entity, 'approved_by'):
-                            entity.approved_by=actor
+                            entity.approved_by = actor
                         entity.save()
                         if isinstance(entity, WorkerClaim):
                             assign_default_cash_office_on_approval(
@@ -1085,15 +1096,15 @@ class ApprovalService:
                             assign_cash_office_on_ledger_ready(entity)
 
                         # Auto-complete group in backend if all member ledgers are now approved
-                        ledger_obj=instance.ledger or (
+                        ledger_obj = instance.ledger or (
                             entity if hasattr(entity, 'ledger_group') else None)
                         if ledger_obj and getattr(ledger_obj, 'ledger_group', None):
-                            grp=ledger_obj.ledger_group
+                            grp = ledger_obj.ledger_group
                             if grp.ledgers.exclude(status__in=['Approved', 'Paid']).count() == 0:
                                 if not grp.is_completed:
-                                    grp.is_completed=True
-                                    grp.completed_at=timezone.now()
-                                    grp.completed_by=actor
+                                    grp.is_completed = True
+                                    grp.completed_at = timezone.now()
+                                    grp.completed_by = actor
                                     grp.save(update_fields=[
                                              'is_completed', 'completed_at', 'completed_by'])
 
@@ -1105,30 +1116,30 @@ class ApprovalService:
                     )
 
             elif action == 'REJECTED':
-                instance.status='Rejected'
+                instance.status = 'Rejected'
                 instance.save()
 
                 if hasattr(entity, 'approved'):
-                    entity.approved=False
+                    entity.approved = False
                     entity.save(update_fields=['approved'])
                 elif hasattr(entity, 'status'):
-                    entity.status='Rejected'
+                    entity.status = 'Rejected'
                     if hasattr(entity, 'reject_reason'):
-                        entity.reject_reason=comments
+                        entity.reject_reason = comments
                     entity.save()
 
                 if instance.ledger and instance.ledger.ledger_group and instance.ledger.ledger_group.is_completed:
-                    instance.ledger.ledger_group.is_completed=False
-                    instance.ledger.ledger_group.completed_at=None
-                    instance.ledger.ledger_group.completed_by=None
+                    instance.ledger.ledger_group.is_completed = False
+                    instance.ledger.ledger_group.completed_at = None
+                    instance.ledger.ledger_group.completed_by = None
                     instance.ledger.ledger_group.save(
                         update_fields=['is_completed', 'completed_at', 'completed_by'])
 
                 # When a bundle or ledger is rejected, retain tied expenses in the bundle and mark status as Rejected
                 if instance.claim:
-                    instance.claim.status='Rejected'
+                    instance.claim.status = 'Rejected'
                     if hasattr(instance.claim, 'reject_reason'):
-                        instance.claim.reject_reason=comments
+                        instance.claim.reject_reason = comments
                     instance.claim.save()
 
                 create_audit_event(
@@ -1138,14 +1149,14 @@ class ApprovalService:
                 )
 
             elif action == 'REWORK':
-                instance.status='Rework'
-                instance.comments=comments
-                instance.actioned_at=timezone.now()
-                instance.action_by=actor
+                instance.status = 'Rework'
+                instance.comments = comments
+                instance.actioned_at = timezone.now()
+                instance.action_by = actor
                 instance.save()
 
                 if hasattr(entity, 'approved'):
-                    entity.approved=False
+                    entity.approved = False
                     entity.save(update_fields=['approved'])
 
                 # Remove any other pending instances so the item is cleanly paused in Rework status
@@ -1154,23 +1165,23 @@ class ApprovalService:
                         instance_id=instance.instance_id).delete()
 
                 if hasattr(entity, 'status'):
-                    entity.status='Rework'
+                    entity.status = 'Rework'
                     if hasattr(entity, 'reject_reason'):
-                        entity.reject_reason=comments
+                        entity.reject_reason = comments
                     entity.save()
 
                 # When a bundle has rework requested, update status
                 if instance.claim:
-                    instance.claim.status='Rework'
+                    instance.claim.status = 'Rework'
                     if hasattr(instance.claim, 'reject_reason'):
-                        instance.claim.reject_reason=comments
+                        instance.claim.reject_reason = comments
                     instance.claim.save()
 
                 if instance.ledger:
                     if instance.ledger.ledger_group and instance.ledger.ledger_group.is_completed:
-                        instance.ledger.ledger_group.is_completed=False
-                        instance.ledger.ledger_group.completed_at=None
-                        instance.ledger.ledger_group.completed_by=None
+                        instance.ledger.ledger_group.is_completed = False
+                        instance.ledger.ledger_group.completed_at = None
+                        instance.ledger.ledger_group.completed_by = None
                         instance.ledger.ledger_group.save(
                             update_fields=['is_completed', 'completed_at', 'completed_by'])
 
@@ -1196,7 +1207,7 @@ class ApprovalService:
 
 
 class BundleService:
-    @ classmethod
+    @classmethod
     def create_bundle(cls, worker, expense_ids, period_from=None, period_to=None, remarks=None, created_by=None, ip_address=None):
         """
         Creates a new WorkerClaim (Bundle) containing the specified expense IDs.
@@ -1315,13 +1326,13 @@ class BundleService:
 
             return bundle
 
-    @ classmethod
+    @classmethod
     def update_bundle(cls, bundle_id, expense_ids=None, period_from=None, period_to=None, remarks=None, actor=None, ip_address=None):
         """
         Updates an existing WorkerClaim (Bundle), allowing adding/removing expenses and updating remarks/dates.
         """
         with transaction.atomic():
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
 
             if bundle.status not in ['Draft', 'Rework', 'Rejected', 'Approved']:
                 raise ValidationError(
@@ -1334,11 +1345,11 @@ class BundleService:
                             f"This bundle is attached to Ledger Batch #{lg.ledger_id} which is completed/paid and cannot be modified.")
 
             if period_from is not None:
-                bundle.period_from=period_from if period_from else None
+                bundle.period_from = period_from if period_from else None
             if period_to is not None:
-                bundle.period_to=period_to if period_to else None
+                bundle.period_to = period_to if period_to else None
             if remarks is not None:
-                bundle.remarks=remarks
+                bundle.remarks = remarks
 
             if expense_ids is not None:
                 if len(expense_ids) == 0:
@@ -1346,13 +1357,13 @@ class BundleService:
                         "A bundle must contain at least one expense.")
 
                 # Get current expenses linked to this bundle
-                current_expenses=list(
+                current_expenses = list(
                     Expense.objects.select_for_update().filter(claim=bundle))
-                current_ids=set(e.expense_id for e in current_expenses)
-                target_ids=set(int(eid) for eid in expense_ids)
+                current_ids = set(e.expense_id for e in current_expenses)
+                target_ids = set(int(eid) for eid in expense_ids)
 
-                to_remove_ids=current_ids - target_ids
-                to_add_ids=target_ids - current_ids
+                to_remove_ids = current_ids - target_ids
+                to_add_ids = target_ids - current_ids
 
                 # Remove expenses that are unselected
                 if to_remove_ids:
@@ -1361,7 +1372,7 @@ class BundleService:
 
                 # Add new expenses that are selected
                 if to_add_ids:
-                    new_expenses = Expense.objects.select_for_update().select_related(
+                    new_expenses = Expense.objects.select_for_update().prefetch_related(
                         'worker', 'credit_assigned_to', 'expense_type'
                     ).filter(expense_id__in=to_add_ids)
                     for exp in new_expenses:
@@ -1399,20 +1410,20 @@ class BundleService:
                     new_expenses.update(is_claimed=True, claim=bundle)
 
             # Recalculate total claimed amount from all expenses currently linked to bundle
-            bundle.total_claimed_amount=sum(
+            bundle.total_claimed_amount = sum(
                 exp.amount for exp in Expense.objects.filter(claim=bundle))
-            bundle.status='Draft'
+            bundle.status = 'Draft'
             bundle.approval_instances.filter(
                 status='Approved').update(status='Pending')
             bundle.save()
 
             # Resync any parent ledgers attached to this bundle
             for lg in bundle.ledgers.all():
-                bundle_expenses=Expense.objects.filter(
+                bundle_expenses = Expense.objects.filter(
                     claim__in=lg.bundles.all())
                 lg.expenses.set(bundle_expenses)
                 if lg.status == 'Approved':
-                    lg.status='Draft'
+                    lg.status = 'Draft'
                     lg.approval_instances.filter(
                         status='Approved').update(status='Pending')
                     lg.save(update_fields=['status'])
@@ -1427,13 +1438,13 @@ class BundleService:
 
             return bundle
 
-    @ classmethod
+    @classmethod
     def remove_expense_from_bundle(cls, bundle_id, expense_id, actor=None, ip_address=None):
         """
         Removes an expense from a bundle and resets the bundle status back to 'Draft'.
         """
         with transaction.atomic():
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
 
             if bundle.status == 'Paid':
                 raise ValidationError(
@@ -1448,13 +1459,13 @@ class BundleService:
                     raise ValidationError(
                         f"Bundle #{bundle_id} is attached to a completed/paid Ledger Batch and cannot be modified.")
 
-            expense=Expense.objects.select_for_update().get(pk=expense_id)
+            expense = Expense.objects.select_for_update().get(pk=expense_id)
             if expense.claim_id != bundle.claim_id and expense.claim != bundle:
                 raise ValidationError(
                     f"Expense #{expense_id} does not belong to Bundle #{bundle_id}.")
 
-            expense.is_claimed=False
-            expense.claim=None
+            expense.is_claimed = False
+            expense.claim = None
             expense.save(update_fields=['is_claimed', 'claim'])
 
             # If this expense was in any attached ledgers, remove it
@@ -1462,17 +1473,17 @@ class BundleService:
                 if expense in lg.expenses.all():
                     lg.expenses.remove(expense)
                 if lg.status == 'Approved':
-                    lg.status='Draft'
+                    lg.status = 'Draft'
                     lg.approval_instances.filter(
                         status='Approved').update(status='Pending')
                     lg.save(update_fields=['status'])
                 LedgerService.recalculate_ledger_total(lg)
 
             # Recalculate bundle total claimed amount
-            remaining_expenses=Expense.objects.filter(claim=bundle)
-            bundle.total_claimed_amount=sum(
+            remaining_expenses = Expense.objects.filter(claim=bundle)
+            bundle.total_claimed_amount = sum(
                 e.amount for e in remaining_expenses)
-            bundle.status='Draft'
+            bundle.status = 'Draft'
             bundle.approval_instances.filter(
                 status='Approved').update(status='Pending')
             bundle.save()
@@ -1486,13 +1497,13 @@ class BundleService:
 
             return bundle
 
-    @ classmethod
+    @classmethod
     def delete_bundle(cls, bundle_id, actor=None, ip_address=None):
         """
         Deletes a WorkerClaim (Bundle) and resets all attached expenses back to unclaimed status.
         """
         with transaction.atomic():
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
 
             if bundle.ledgers.exists():
                 raise ValidationError(
@@ -1514,13 +1525,13 @@ class BundleService:
 
             bundle.delete()
 
-    @ classmethod
+    @classmethod
     def submit_bundle(cls, bundle_id, actor, ip_address=None):
         """
         Submits a Draft or Rework bundle for multi-step approval.
         """
         with transaction.atomic():
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
 
             if bundle.status not in ['Draft', 'Rework', 'Rejected']:
                 raise ValidationError(
@@ -1530,9 +1541,9 @@ class BundleService:
                 raise ValidationError(
                     f"Cannot submit Bundle #{bundle_id}: No expenses attached to this bundle.")
 
-            bundle.submitted_at=timezone.now()
-            bundle.submitted_by=actor
-            bundle.status='In Review'
+            bundle.submitted_at = timezone.now()
+            bundle.submitted_by = actor
+            bundle.status = 'In Review'
             bundle.save()
 
             ApprovalService.start_workflow(
@@ -1548,19 +1559,19 @@ class BundleService:
 
 
 class LedgerService:
-    @ classmethod
+    @classmethod
     def has_super_permission(cls, user):
         if not user:
             return False
         if getattr(user, 'is_superuser', False) or getattr(user, 'is_staff', False):
             return True
-        role_name=getattr(getattr(user, 'role', None),
+        role_name = getattr(getattr(user, 'role', None),
                             'role_name', '').lower().strip()
         if role_name in ('administrator', 'admin'):
             return True
         return user.has_perm('finance.super_permission') or user.has_perm('super_permission')
 
-    @ classmethod
+    @classmethod
     def is_group_completed(cls, group):
         """
         A group is truly completed only when is_completed is True and no child ledger
@@ -1572,7 +1583,7 @@ class LedgerService:
             return True
         return not group.ledgers.exclude(status__in=['Approved', 'Paid']).exists()
 
-    @ classmethod
+    @classmethod
     def _ensure_group_editable(cls, group, actor, action_label="modified"):
         if not group:
             return
@@ -1583,7 +1594,7 @@ class LedgerService:
             raise ValidationError(
                 f"Ledger Group '{group.group_name}' is completed and locked. Only administrators can modify it.")
 
-    @ classmethod
+    @classmethod
     def _reset_ledger_to_draft(cls, ledger):
         """
         Resets a non-paid Ledger batch to 'Draft' and clears stale approval instances
@@ -1592,11 +1603,11 @@ class LedgerService:
         if not ledger or ledger.status == 'Paid':
             return
         if ledger.status != 'Draft' or ledger.approval_instances.exists():
-            ledger.status='Draft'
+            ledger.status = 'Draft'
             ledger.approval_instances.all().delete()
             ledger.save(update_fields=['status'])
 
-    @ classmethod
+    @classmethod
     def _reset_group_to_draft(cls, group, reset_all_ledgers=False, update_total=True):
         """
         Clears group completion flags and optionally resets all non-paid ledgers
@@ -1605,9 +1616,9 @@ class LedgerService:
         if not group:
             return
         if group.is_completed or group.completed_at is not None or group.completed_by_id is not None:
-            group.is_completed=False
-            group.completed_at=None
-            group.completed_by=None
+            group.is_completed = False
+            group.completed_at = None
+            group.completed_by = None
             group.save(update_fields=['is_completed',
                        'completed_at', 'completed_by'])
 
@@ -1616,26 +1627,26 @@ class LedgerService:
                 cls._reset_ledger_to_draft(l)
 
         if update_total:
-            group.total_amount=sum(
+            group.total_amount = sum(
                 (l.total_amount for l in group.ledgers.all()), Decimal('0.000'))
             group.save(update_fields=['total_amount'])
 
-    @ classmethod
+    @classmethod
     def recalculate_ledger_total(cls, ledger):
         """
         Recalculates total_amount of a Ledger batch based on its expenses and/or bundles.
         """
-        attached_expenses=list(ledger.expenses.all())
+        attached_expenses = list(ledger.expenses.all())
         if attached_expenses:
-            total=sum(e.amount for e in attached_expenses)
+            total = sum(e.amount for e in attached_expenses)
         else:
-            total=sum(b.total_claimed_amount for b in ledger.bundles.all())
+            total = sum(b.total_claimed_amount for b in ledger.bundles.all())
 
-        ledger.total_amount=Decimal(str(total))
+        ledger.total_amount = Decimal(str(total))
         ledger.save(update_fields=['total_amount'])
         return total
 
-    @ classmethod
+    @classmethod
     def create_ledger(cls, bundle_ids, created_by, ledger_group_id=None, remarks=None, ip_address=None):
         """
         Creates one or more Ledgers combining multiple approved WorkerClaims (Bundles),
@@ -1645,11 +1656,11 @@ class LedgerService:
         if not bundle_ids:
             raise ValidationError("Cannot create a ledger without bundles.")
 
-        bundle_ids=list(dict.fromkeys(int(bid)
-                          for bid in bundle_ids if bid is not None))
+        bundle_ids = list(dict.fromkeys(int(bid)
+                                        for bid in bundle_ids if bid is not None))
 
         with transaction.atomic():
-            bundles=list(WorkerClaim.objects.select_for_update().filter(
+            bundles = list(WorkerClaim.objects.select_for_update().filter(
                 claim_id__in=bundle_ids))
 
             if len(bundles) != len(bundle_ids):
@@ -1660,7 +1671,7 @@ class LedgerService:
                     raise ValidationError(
                         f"Bundle #{b.claim_id} is in status '{b.status}'. Only 'Approved' bundles can be added to a Ledger.")
                 if b.ledgers.exists():
-                    active_ledgers=b.ledgers.exclude(status='Rejected')
+                    active_ledgers = b.ledgers.exclude(status='Rejected')
                     if active_ledgers.exists():
                         raise ValidationError(
                             f"Bundle #{b.claim_id} is already attached to a Ledger batch and cannot be added to another Ledger.")
@@ -1670,7 +1681,7 @@ class LedgerService:
                 claim__in=bundles).values_list('pk', flat=True))
 
             # Load all expenses linked to these bundles with related sub_department details
-            expenses=list(Expense.objects.filter(claim__in=bundles).select_related(
+            expenses = list(Expense.objects.filter(claim__in=bundles).select_related(
                 'ticket__nature__sub_department',
                 'ticket__department',
                 'expense_type',
@@ -1681,33 +1692,33 @@ class LedgerService:
                 raise ValidationError("Selected bundle(s) have no expenses.")
 
             # Fetch active LedgerBatches with their sub_departments
-            batches=list(LedgerBatch.objects.filter(
+            batches = list(LedgerBatch.objects.filter(
                 active=True).prefetch_related('sub_departments'))
             if not batches:
                 raise ValidationError(
                     "No active Ledger Batches found. Please configure Ledger Batches in Finance settings before assembling ledgers.")
 
             # Map sub_department_id -> LedgerBatch
-            subdept_to_batch={}
+            subdept_to_batch = {}
             for batch in batches:
                 for subdept in batch.sub_departments.all():
-                    subdept_to_batch[subdept.sub_department_id]=batch
+                    subdept_to_batch[subdept.sub_department_id] = batch
 
             # Check every expense and classify
-            batch_expenses_map={}  # batch_id -> {'batch': batch, 'expenses': [], 'bundles': set()}
-            unmapped_errors=[]
+            batch_expenses_map = {}  # batch_id -> {'batch': batch, 'expenses': [], 'bundles': set()}
+            unmapped_errors = []
 
             for exp in expenses:
-                sub_dept=None
+                sub_dept = None
                 if exp.ticket and exp.ticket.nature and exp.ticket.nature.sub_department:
-                    sub_dept=exp.ticket.nature.sub_department
+                    sub_dept = exp.ticket.nature.sub_department
 
                 if not sub_dept:
                     unmapped_errors.append(
                         f"Expense #{exp.expense_id} has no associated Sub-Department.")
                     continue
 
-                matching_batch=subdept_to_batch.get(
+                matching_batch = subdept_to_batch.get(
                     sub_dept.sub_department_id)
                 if not matching_batch:
                     unmapped_errors.append(
@@ -1716,7 +1727,7 @@ class LedgerService:
                     continue
 
                 if matching_batch.batch_id not in batch_expenses_map:
-                    batch_expenses_map[matching_batch.batch_id]={
+                    batch_expenses_map[matching_batch.batch_id] = {
                         'batch': matching_batch,
                         'expenses': [],
                         'bundles': set()
@@ -1732,21 +1743,21 @@ class LedgerService:
                 raise ValidationError(
                     "Cannot assemble ledger: " + " | ".join(unmapped_errors))
 
-            ledger_group=None
+            ledger_group = None
             if ledger_group_id:
                 try:
-                    ledger_group=LedgerGroup.objects.select_for_update().get(pk=ledger_group_id)
+                    ledger_group = LedgerGroup.objects.select_for_update().get(pk=ledger_group_id)
                 except LedgerGroup.DoesNotExist:
                     raise ValidationError(
                         f"Ledger Group #{ledger_group_id} does not exist.")
 
-            existing_batch_map={}
+            existing_batch_map = {}
             if ledger_group:
                 if getattr(ledger_group, 'is_paid', False):
                     raise ValidationError(
                         f"Ledger Group '{ledger_group.group_name}' is already 'Paid' and cannot be modified."
                     )
-                group_has_approved=ledger_group.ledgers.filter(
+                group_has_approved = ledger_group.ledgers.filter(
                     status='Approved').exists()
                 if (group_has_approved or cls.is_group_completed(ledger_group)) and not cls.has_super_permission(created_by):
                     raise ValidationError(
@@ -1754,16 +1765,16 @@ class LedgerService:
                     )
                 for l in ledger_group.ledgers.select_for_update().all():
                     if l.ledger_batch_id:
-                        existing_batch_map[l.ledger_batch_id]=l
+                        existing_batch_map[l.ledger_batch_id] = l
 
-            created_ledgers=[]
+            created_ledgers = []
             for b_id, data in batch_expenses_map.items():
-                batch_obj=data['batch']
-                batch_exp_list=data['expenses']
-                batch_bundle_list=list(data['bundles'])
-                batch_total=sum(e.amount for e in batch_exp_list)
+                batch_obj = data['batch']
+                batch_exp_list = data['expenses']
+                batch_bundle_list = list(data['bundles'])
+                batch_total = sum(e.amount for e in batch_exp_list)
 
-                ledger=existing_batch_map.get(b_id)
+                ledger = existing_batch_map.get(b_id)
                 if ledger:
                     if ledger.status == 'Paid':
                         raise ValidationError(
@@ -1779,7 +1790,7 @@ class LedgerService:
                     cls.recalculate_ledger_total(ledger)
                     created_ledgers.append(ledger)
                 else:
-                    ledger=Ledger.objects.create(
+                    ledger = Ledger.objects.create(
                         ledger_group=ledger_group,
                         ledger_batch=batch_obj,
                         store=None,
@@ -1813,13 +1824,13 @@ class LedgerService:
 
             return created_ledgers
 
-    @ classmethod
+    @classmethod
     def submit_ledger(cls, ledger_id, actor, ip_address=None):
         """
         Submits a Ledger for approval.
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
 
             if ledger.status not in ['Draft', 'Rework', 'Rejected']:
                 raise ValidationError(
@@ -1829,7 +1840,7 @@ class LedgerService:
                 raise ValidationError(
                     f"Cannot submit Ledger Batch '{ledger.batch_name}' (#{ledger_id}): Must have at least one claim bundle attached.")
 
-            ledger.status='In Review'
+            ledger.status = 'In Review'
             ledger.save()
 
             ApprovalService.start_workflow(
@@ -1843,30 +1854,30 @@ class LedgerService:
 
             return ledger
 
-    @ classmethod
+    @classmethod
     def add_expense(cls, ledger_id, expense_id, actor=None, ip_address=None):
         """
         Adds an approved expense to an editable Ledger batch.
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
             cls._ensure_group_editable(
                 ledger.ledger_group, actor, action_label="modified")
             if ledger.status == 'Paid':
                 raise ValidationError(
                     f"Ledger #{ledger_id} is in status '{ledger.status}' and cannot be modified.")
 
-            expense=Expense.objects.select_for_update().get(pk=expense_id)
+            expense = Expense.objects.select_for_update().get(pk=expense_id)
             if ledger.expenses.filter(pk=expense_id).exists():
                 raise ValidationError(
                     f"Expense #{expense_id} is already included in Ledger Batch #{ledger_id}.")
 
             ledger.expenses.add(expense)
-            expense.is_claimed=True
+            expense.is_claimed = True
             expense.save(update_fields=['is_claimed'])
 
             if ledger.status == 'Approved':
-                ledger.status='Draft'
+                ledger.status = 'Draft'
                 ledger.approval_instances.filter(
                     status='Approved').update(status='Pending')
                 ledger.save(update_fields=['status'])
@@ -1884,13 +1895,13 @@ class LedgerService:
             )
             return ledger
 
-    @ classmethod
+    @classmethod
     def remove_expense(cls, ledger_id, expense_id, actor=None, ip_address=None):
         """
         Removes an expense from a Ledger batch and its bundle (if linked).
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
             cls._ensure_group_editable(
                 ledger.ledger_group, actor, action_label="modified")
             if ledger.status == 'Paid':
@@ -1901,29 +1912,29 @@ class LedgerService:
                 raise ValidationError(
                     "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.")
 
-            expense=Expense.objects.select_for_update().get(pk=expense_id)
+            expense = Expense.objects.select_for_update().get(pk=expense_id)
 
             # Check if this expense is the only expense in its bundle (claim)
             if expense.claim:
-                bundle=expense.claim
+                bundle = expense.claim
                 if bundle.expenses.count() <= 1:
                     raise ValidationError(
                         "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.")
 
                 # Also prevent removing if it is the only expense of this bundle inside this ledger batch
-                ledger_bundle_exp_count=ledger.expenses.filter(
+                ledger_bundle_exp_count = ledger.expenses.filter(
                     claim=bundle).count()
                 if ledger_bundle_exp_count <= 1:
                     raise ValidationError(
                         "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.")
 
                 # Unlink expense from its bundle if it belongs to one
-                expense.is_claimed=False
-                expense.claim=None
+                expense.is_claimed = False
+                expense.claim = None
                 expense.save(update_fields=['is_claimed', 'claim'])
 
                 # Recalculate bundle total claimed amount
-                bundle.total_claimed_amount=sum(
+                bundle.total_claimed_amount = sum(
                     e.amount for e in Expense.objects.filter(claim=bundle))
                 bundle.save(update_fields=['total_claimed_amount'])
 
@@ -1932,12 +1943,12 @@ class LedgerService:
                 ledger.expenses.remove(expense)
 
             if not expense.claim and not expense.ledgers.exists():
-                expense.is_claimed=False
+                expense.is_claimed = False
                 expense.save(update_fields=['is_claimed'])
 
             # If ledger was approved, reset to Draft for re-approval
             if ledger.status == 'Approved':
-                ledger.status='Draft'
+                ledger.status = 'Draft'
                 ledger.approval_instances.filter(
                     status='Approved').update(status='Pending')
                 ledger.save(update_fields=['status'])
@@ -1955,14 +1966,14 @@ class LedgerService:
             )
             return ledger
 
-    @ classmethod
+    @classmethod
     def add_bundle(cls, ledger_id, bundle_id, actor=None, ip_address=None):
         """
         Attaches an approved bundle to an editable Ledger batch.
         Only expenses matching the Ledger's assigned LedgerBatch (sub-departments) will be attached.
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
             cls._ensure_group_editable(
                 ledger.ledger_group, actor, action_label="added")
             if ledger.status == 'Paid':
@@ -1972,29 +1983,29 @@ class LedgerService:
                 raise ValidationError(
                     f"Ledger #{ledger_id} is Approved. Only users with super_permission can add bundles to an approved ledger.")
 
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
             if bundle.status != 'Approved':
                 raise ValidationError(
                     f"Bundle {bundle.claim_id} is in status '{bundle.status}'. Only Approved bundles can be added to a Ledger.")
 
             # If ledger has an assigned LedgerBatch, ALL bundle expenses must belong to its sub-departments
-            bundle_expenses=list(Expense.objects.filter(
+            bundle_expenses = list(Expense.objects.filter(
                 claim=bundle).select_related('ticket__nature__sub_department'))
             if not bundle_expenses:
                 raise ValidationError(
                     f"Bundle #{bundle.claim_id} has no expenses.")
 
             if ledger.ledger_batch:
-                allowed_sub_dept_ids=set(
+                allowed_sub_dept_ids = set(
                     ledger.ledger_batch.sub_departments.values_list(
                         'sub_department_id', flat=True)
                 )
 
-                mismatched=[]
+                mismatched = []
                 for exp in bundle_expenses:
-                    sub_dept=None
+                    sub_dept = None
                     if exp.ticket and exp.ticket.nature and exp.ticket.nature.sub_department:
-                        sub_dept=exp.ticket.nature.sub_department
+                        sub_dept = exp.ticket.nature.sub_department
 
                     if not sub_dept:
                         mismatched.append(
@@ -2010,7 +2021,7 @@ class LedgerService:
                         f"Mismatched expenses: {', '.join(mismatched)}."
                     )
 
-                new_expenses=[
+                new_expenses = [
                     e for e in bundle_expenses if not ledger.expenses.filter(pk=e.pk).exists()]
                 if not new_expenses:
                     raise ValidationError(
@@ -2021,16 +2032,16 @@ class LedgerService:
                 ledger.expenses.add(*new_expenses)
                 Expense.objects.filter(
                     pk__in=[e.pk for e in new_expenses]).update(is_claimed=True)
-                added_amount=sum(e.amount for e in new_expenses)
+                added_amount = sum(e.amount for e in new_expenses)
             else:
                 # Fallback if ledger has no specific batch
-                new_expenses=[
+                new_expenses = [
                     e for e in bundle_expenses if not ledger.expenses.filter(pk=e.pk).exists()]
                 ledger.bundles.add(bundle)
                 ledger.expenses.add(*new_expenses)
                 Expense.objects.filter(
                     pk__in=[e.pk for e in new_expenses]).update(is_claimed=True)
-                added_amount=sum(e.amount for e in new_expenses)
+                added_amount = sum(e.amount for e in new_expenses)
 
             # Reset ledger and sibling batches in its group to Draft until re-approved
             cls._reset_ledger_to_draft(ledger)
@@ -2050,7 +2061,7 @@ class LedgerService:
             )
             return ledger
 
-    @ classmethod
+    @classmethod
     def add_bundle_to_group(cls, ledger_group_id, bundle_id=None, bundle_ids=None, actor=None, ip_address=None):
         """
         Attaches approved WorkerClaim(s) (bundles) to a LedgerGroup.
@@ -2058,23 +2069,23 @@ class LedgerService:
         - If a matching Ledger for that LedgerBatch exists in the group and is editable (Draft/Rework/Rejected), adds the expenses & bundle to it and updates total_amount.
         - If no matching Ledger exists in the group, creates a new Ledger for that LedgerBatch in this group.
         """
-        target_bundle_ids=list(bundle_ids) if bundle_ids else (
+        target_bundle_ids = list(bundle_ids) if bundle_ids else (
             [bundle_id] if bundle_id else [])
         if not target_bundle_ids:
             raise ValidationError("No bundle ID(s) provided.")
 
         with transaction.atomic():
-            group=LedgerGroup.objects.select_for_update().get(pk=ledger_group_id)
+            group = LedgerGroup.objects.select_for_update().get(pk=ledger_group_id)
             cls._ensure_group_editable(group, actor, action_label="added")
             if group.ledgers.filter(status='Approved').exists() and not cls.has_super_permission(actor):
                 raise ValidationError(
                     f"Ledger Group '{group.group_name}' is Approved. Only users with super_permission can add bundles.")
 
-            bundles=list(WorkerClaim.objects.select_for_update().filter(
+            bundles = list(WorkerClaim.objects.select_for_update().filter(
                 claim_id__in=target_bundle_ids))
             if len(bundles) != len(target_bundle_ids):
-                found_ids={b.claim_id for b in bundles}
-                missing=[str(bid)
+                found_ids = {b.claim_id for b in bundles}
+                missing = [str(bid)
                            for bid in target_bundle_ids if bid not in found_ids]
                 raise ValidationError(
                     f"Bundle(s) not found: {', '.join(missing)}")
@@ -2089,7 +2100,7 @@ class LedgerService:
                 claim__in=bundles).values_list('pk', flat=True))
 
             # Load all bundle expenses in a single query
-            bundle_expenses=list(Expense.objects.filter(claim__in=bundles).select_related(
+            bundle_expenses = list(Expense.objects.filter(claim__in=bundles).select_related(
                 'ticket__nature__sub_department',
                 'ticket__department',
                 'expense_type',
@@ -2099,32 +2110,32 @@ class LedgerService:
                 raise ValidationError("Selected bundle(s) have no expenses.")
 
             # Fetch active LedgerBatches with their sub_departments
-            batches=list(LedgerBatch.objects.filter(
+            batches = list(LedgerBatch.objects.filter(
                 active=True).prefetch_related('sub_departments'))
             if not batches:
                 raise ValidationError(
                     "No active Ledger Batches found. Please configure Ledger Batches in Finance settings.")
 
-            subdept_to_batch={}
+            subdept_to_batch = {}
             for batch in batches:
                 for subdept in batch.sub_departments.all():
-                    subdept_to_batch[subdept.sub_department_id]=batch
+                    subdept_to_batch[subdept.sub_department_id] = batch
 
             # Classify bundle expenses into batches
-            batch_expenses_map={}  # batch_id -> {'batch': batch, 'expenses': [], 'bundles': set()}
-            unmapped_errors=[]
+            batch_expenses_map = {}  # batch_id -> {'batch': batch, 'expenses': [], 'bundles': set()}
+            unmapped_errors = []
 
             for exp in bundle_expenses:
-                sub_dept=None
+                sub_dept = None
                 if exp.ticket and exp.ticket.nature and exp.ticket.nature.sub_department:
-                    sub_dept=exp.ticket.nature.sub_department
+                    sub_dept = exp.ticket.nature.sub_department
 
                 if not sub_dept:
                     unmapped_errors.append(
                         f"Expense #{exp.expense_id} has no associated Sub-Department.")
                     continue
 
-                matching_batch=subdept_to_batch.get(
+                matching_batch = subdept_to_batch.get(
                     sub_dept.sub_department_id)
                 if not matching_batch:
                     unmapped_errors.append(
@@ -2133,7 +2144,7 @@ class LedgerService:
                     continue
 
                 if matching_batch.batch_id not in batch_expenses_map:
-                    batch_expenses_map[matching_batch.batch_id]={
+                    batch_expenses_map[matching_batch.batch_id] = {
                         'batch': matching_batch,
                         'expenses': [],
                         'bundles': set()
@@ -2149,19 +2160,19 @@ class LedgerService:
                     "Cannot attach bundle: " + " | ".join(unmapped_errors))
 
             # Existing ledgers in this group
-            existing_ledgers=list(group.ledgers.select_for_update().all())
-            existing_batch_map={
+            existing_ledgers = list(group.ledgers.select_for_update().all())
+            existing_batch_map = {
                 l.ledger_batch_id: l for l in existing_ledgers if l.ledger_batch_id}
 
-            affected_ledgers=[]
-            all_added_expenses=[]
+            affected_ledgers = []
+            all_added_expenses = []
 
             for b_id, data in batch_expenses_map.items():
-                batch_obj=data['batch']
-                exp_list=data['expenses']
-                bundle_set=list(data['bundles'])
+                batch_obj = data['batch']
+                exp_list = data['expenses']
+                bundle_set = list(data['bundles'])
 
-                ledger=existing_batch_map.get(b_id)
+                ledger = existing_batch_map.get(b_id)
                 if ledger:
                     if ledger.status == 'Paid':
                         raise ValidationError(
@@ -2179,8 +2190,8 @@ class LedgerService:
                     affected_ledgers.append(ledger)
                 else:
                     # Create new ledger in this group for this batch
-                    batch_total=sum(e.amount for e in exp_list)
-                    new_ledger=Ledger.objects.create(
+                    batch_total = sum(e.amount for e in exp_list)
+                    new_ledger = Ledger.objects.create(
                         ledger_group=group,
                         ledger_batch=batch_obj,
                         store=None,
@@ -2211,7 +2222,7 @@ class LedgerService:
 
             return group
 
-    @ classmethod
+    @classmethod
     def remove_bundle_from_group(cls, group_id, bundle_id, actor=None, ip_address=None):
         """
         Detaches a bundle completely from all ledger batches within the specified Ledger Group.
@@ -2219,26 +2230,26 @@ class LedgerService:
         so the group stays in Draft until submitted and approved.
         """
         with transaction.atomic():
-            group=LedgerGroup.objects.select_for_update().get(pk=group_id)
+            group = LedgerGroup.objects.select_for_update().get(pk=group_id)
             cls._ensure_group_editable(group, actor, action_label="removed")
 
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
-            ledgers=list(group.ledgers.select_for_update().all())
-            is_super_actor=cls.has_super_permission(actor)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            ledgers = list(group.ledgers.select_for_update().all())
+            is_super_actor = cls.has_super_permission(actor)
 
             # Check if this is the only bundle in the group
-            total_bundles=sum(l.bundles.count() for l in ledgers)
+            total_bundles = sum(l.bundles.count() for l in ledgers)
             if total_bundles <= 1:
                 raise ValidationError(
                     "Cannot remove the only bundle. Please delete the Ledger Batch instead.")
 
             # Check if any ledger containing this bundle or its expenses is Paid or Approved without super_permission
             for l in ledgers:
-                has_bundle=bundle in l.bundles.all()
-                matching_expenses=[e for e in l.expenses.all(
+                has_bundle = bundle in l.bundles.all()
+                matching_expenses = [e for e in l.expenses.all(
                 ) if e.claim_id == bundle_id or e.claim == bundle]
                 if has_bundle or matching_expenses:
-                    batch_name=l.ledger_batch.batch_name if l.ledger_batch else f"Ledger #{l.ledger_id}"
+                    batch_name = l.ledger_batch.batch_name if l.ledger_batch else f"Ledger #{l.ledger_id}"
                     if l.status == 'Paid':
                         raise ValidationError(
                             f"Cannot remove Bundle #{bundle_id}: Ledger Batch '{batch_name}' is already 'Paid' and settled."
@@ -2248,10 +2259,10 @@ class LedgerService:
                             f"Cannot remove Bundle #{bundle_id}: Ledger Batch '{batch_name}' is Approved. Only users with super_permission can remove bundles from an approved ledger."
                         )
 
-            affected_count=0
+            affected_count = 0
             for l in ledgers:
-                has_bundle=bundle in l.bundles.all()
-                matching_expenses=[e for e in l.expenses.all(
+                has_bundle = bundle in l.bundles.all()
+                matching_expenses = [e for e in l.expenses.all(
                 ) if e.claim_id == bundle_id or e.claim == bundle]
 
                 if has_bundle or matching_expenses:
@@ -2279,16 +2290,16 @@ class LedgerService:
             )
             return group
 
-    @ classmethod
+    @classmethod
     def remove_bundle(cls, ledger_id, bundle_id, actor=None, ip_address=None):
         """
         Detaches a bundle from an editable Ledger batch.
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
             cls._ensure_group_editable(
                 ledger.ledger_group, actor, action_label="removed")
-            is_super_actor=cls.has_super_permission(actor)
+            is_super_actor = cls.has_super_permission(actor)
 
             if ledger.status == 'Paid':
                 raise ValidationError(
@@ -2301,7 +2312,7 @@ class LedgerService:
                 raise ValidationError(
                     "Cannot remove the only bundle. Please delete the Ledger Batch instead.")
 
-            bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
             if bundle not in ledger.bundles.all():
                 raise ValidationError(
                     f"Bundle {bundle.claim_id} is not attached to Ledger #{ledger_id}.")
@@ -2326,39 +2337,39 @@ class LedgerService:
             )
             return ledger
 
-    @ classmethod
+    @classmethod
     def change_ledger_group(cls, ledger_id, ledger_group_id=None, new_group_name=None, actor=None, ip_address=None):
         """
         Changes the LedgerGroup of a Ledger. Allows choosing an existing group or creating a new one.
         Updates total amounts for old and new ledger.
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
 
             if ledger.status in ['Approved', 'Paid']:
                 raise ValidationError(
                     f"Ledger #{ledger_id} is in status '{ledger.status}' and cannot change groups.")
 
-            old_group=ledger.ledger_group
+            old_group = ledger.ledger_group
             if cls.is_group_completed(old_group):
                 raise ValidationError(
                     f"Ledger Group '{old_group.group_name}' is completed and locked. Batches cannot be removed or reassigned.")
 
-            target_group=None
+            target_group = None
 
             if new_group_name and str(new_group_name).strip():
-                clean_name=str(new_group_name).strip()
-                target_group=LedgerGroup.objects.filter(
+                clean_name = str(new_group_name).strip()
+                target_group = LedgerGroup.objects.filter(
                     group_name__iexact=clean_name).first()
                 if not target_group:
-                    target_group=LedgerGroup.objects.create(
+                    target_group = LedgerGroup.objects.create(
                         group_name=clean_name,
                         remarks=f"Created via Ledger #{ledger_id} group reassignment",
                         total_amount=Decimal('0.00')
                     )
             elif ledger_group_id:
                 try:
-                    target_group=LedgerGroup.objects.get(pk=ledger_group_id)
+                    target_group = LedgerGroup.objects.get(pk=ledger_group_id)
                 except LedgerGroup.DoesNotExist:
                     raise ValidationError(
                         f"Ledger Group #{ledger_group_id} does not exist.")
@@ -2370,17 +2381,17 @@ class LedgerService:
             if target_group == old_group:
                 return ledger
 
-            ledger.ledger_group=target_group
+            ledger.ledger_group = target_group
             ledger.save(update_fields=['ledger_group'])
 
             # Recalculate totals for both groups
             if old_group:
-                old_group.total_amount=sum(
+                old_group.total_amount = sum(
                     l.total_amount for l in old_group.ledgers.all())
                 old_group.save(update_fields=['total_amount'])
 
             if target_group:
-                target_group.total_amount=sum(
+                target_group.total_amount = sum(
                     l.total_amount for l in target_group.ledgers.all())
                 target_group.save(update_fields=['total_amount'])
 
@@ -2397,13 +2408,13 @@ class LedgerService:
 
             return ledger
 
-    @ classmethod
+    @classmethod
     def delete_ledger(cls, ledger_id, actor=None, ip_address=None):
         """
         Deletes a Ledger batch. Allowed for non-paid / non-approved ledgers (Draft, Submitted, In Review, Rejected, Rework).
         """
         with transaction.atomic():
-            ledger=Ledger.objects.select_for_update().get(pk=ledger_id)
+            ledger = Ledger.objects.select_for_update().get(pk=ledger_id)
 
             if ledger.status in ('Approved', 'Paid'):
                 raise ValidationError(
@@ -2419,20 +2430,20 @@ class LedgerService:
             ledger.expenses.clear()
             ledger.delete()
 
-    @ classmethod
+    @classmethod
     def delete_group(cls, group_id, actor=None, ip_address=None):
         """
         Deletes a Ledger Group if it is in Draft, Rework, or Rejected status.
         All attached claim bundles and expenses are detached so they become available again.
         """
         with transaction.atomic():
-            group=LedgerGroup.objects.select_for_update().get(pk=group_id)
+            group = LedgerGroup.objects.select_for_update().get(pk=group_id)
 
             if cls.is_group_completed(group):
                 raise ValidationError(
                     f"Ledger Group '{group.group_name}' is completed and locked. It cannot be deleted.")
 
-            ledgers=list(group.ledgers.select_for_update().all())
+            ledgers = list(group.ledgers.select_for_update().all())
 
             # Check if any child ledger is Paid or In Review
             for l in ledgers:
@@ -2460,7 +2471,7 @@ class LedgerService:
 
 
 class PaymentService:
-    @ classmethod
+    @classmethod
     def transfer_bundle_payment(
         cls,
         actor,
@@ -2478,20 +2489,20 @@ class PaymentService:
         if not to_cash_officer_id:
             raise ValidationError("Please select the target Cash Officer.")
 
-        pay_settings=PaymentSettings.get_settings()
+        pay_settings = PaymentSettings.get_settings()
 
         with transaction.atomic():
             try:
-                bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+                bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
             except WorkerClaim.DoesNotExist:
                 raise ValidationError(f"Bundle #{bundle_id} does not exist.")
 
-            allowed, err_msg=can_user_transfer_bundle(
+            allowed, err_msg = can_user_transfer_bundle(
                 actor, bundle, pay_settings=pay_settings)
             if not allowed:
                 raise ValidationError(err_msg)
 
-            to_officer=(
+            to_officer = (
                 CustomUser.objects.select_related('role')
                 .prefetch_related('accessible_stores')
                 .filter(pk=to_cash_officer_id, is_active=True)
@@ -2506,12 +2517,12 @@ class PaymentService:
                     f"User '{to_officer.full_name or to_officer.username}' does not have Cash Officer payment permission."
                 )
 
-            officer_stores=list(to_officer.accessible_stores.all())
-            officer_store_ids={s.store_id for s in officer_stores}
+            officer_stores = list(to_officer.accessible_stores.all())
+            officer_store_ids = {s.store_id for s in officer_stores}
 
-            to_store=None
+            to_store = None
             if to_cash_office_id:
-                to_store=Store.objects.filter(pk=to_cash_office_id).first()
+                to_store = Store.objects.filter(pk=to_cash_office_id).first()
                 if not to_store:
                     raise ValidationError(
                         f"Cash Office store #{to_cash_office_id} does not exist.")
@@ -2525,7 +2536,7 @@ class PaymentService:
                     )
             else:
                 if len(officer_stores) == 1:
-                    to_store=officer_stores[0]
+                    to_store = officer_stores[0]
                 elif len(officer_stores) == 0:
                     raise ValidationError(
                         f"{to_officer.full_name or to_officer.username} has no Cash Office stores assigned."
@@ -2535,10 +2546,10 @@ class PaymentService:
                         "Target Cash Officer has multiple accessible stores. Please choose the destination Cash Office."
                     )
 
-            from_office=bundle.assigned_cash_office or resolve_worker_collection_store(
+            from_office = bundle.assigned_cash_office or resolve_worker_collection_store(
                 bundle.worker, pay_settings=pay_settings
             )
-            from_officer=bundle.assigned_cash_officer
+            from_officer = bundle.assigned_cash_officer
 
             if (
                 bundle.assigned_cash_officer_id == to_officer.pk
@@ -2572,11 +2583,11 @@ class PaymentService:
                 claim=bundle, is_used=False, is_cancelled=False
             ).update(is_cancelled=True)
 
-            now=timezone.now()
-            bundle.assigned_cash_office=to_store
-            bundle.assigned_cash_officer=to_officer
-            bundle.last_transferred_at=now
-            bundle.last_transferred_by=actor
+            now = timezone.now()
+            bundle.assigned_cash_office = to_store
+            bundle.assigned_cash_officer = to_officer
+            bundle.last_transferred_at = now
+            bundle.last_transferred_by = actor
             bundle.save(update_fields=[
                 'assigned_cash_office',
                 'assigned_cash_officer',
@@ -2584,7 +2595,7 @@ class PaymentService:
                 'last_transferred_by',
             ])
 
-            transfer_log=BundleTransferLog.objects.create(
+            transfer_log = BundleTransferLog.objects.create(
                 claim=bundle,
                 from_cash_office=from_office,
                 from_cash_officer=from_officer,
@@ -2616,21 +2627,21 @@ class PaymentService:
 
             return bundle, transfer_log
 
-    @ classmethod
+    @classmethod
     def create_bundle_payment_otp(cls, actor, bundle_id, collector_id=None, ip_address=None):
         """
         Generates a configurable-length numeric OTP valid for `PaymentSettings.otp_expiry_minutes`
         minutes for a single Approved unpaid bundle. Cancels previous active OTPs for that bundle.
         """
-        pay_settings=PaymentSettings.get_settings()
+        pay_settings = PaymentSettings.get_settings()
 
         with transaction.atomic():
             try:
-                bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+                bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
             except WorkerClaim.DoesNotExist:
                 raise ValidationError(f"Bundle #{bundle_id} does not exist.")
 
-            allowed, err_msg=can_user_handle_bundle_payment(
+            allowed, err_msg = can_user_handle_bundle_payment(
                 actor, bundle, pay_settings=pay_settings)
             if not allowed:
                 raise ValidationError(err_msg)
@@ -2650,13 +2661,13 @@ class PaymentService:
                 claim=bundle, is_used=False, is_cancelled=False
             ).update(is_cancelled=True)
 
-            otp_len=max(4, min(12, int(pay_settings.otp_length or 6)))
-            otp_code=''.join(str(secrets.randbelow(10))
+            otp_len = max(4, min(12, int(pay_settings.otp_length or 6)))
+            otp_code = ''.join(str(secrets.randbelow(10))
                                for _ in range(otp_len))
-            expiry_mins=max(1, int(pay_settings.otp_expiry_minutes or 5))
-            expires_at=timezone.now() + timedelta(minutes=expiry_mins)
+            expiry_mins = max(1, int(pay_settings.otp_expiry_minutes or 5))
+            expires_at = timezone.now() + timedelta(minutes=expiry_mins)
 
-            otp_record=BundlePaymentOTP.objects.create(
+            otp_record = BundlePaymentOTP.objects.create(
                 claim=bundle,
                 worker=bundle.worker,
                 collector=collector,
@@ -2686,20 +2697,20 @@ class PaymentService:
 
             return otp_record
 
-    @ classmethod
+    @classmethod
     def _verify_bundle_otp_with_attempt_tracking(cls, bundle, otp_code, pay_settings, actor, expected_collector=None, ip_address=None):
         """
         Verifies a bundle's OTP code outside the settlement transaction so
         `failed_attempts` and lockouts persist even when ValidationError is raised.
         """
-        clean_code=str(otp_code or '').strip()
+        clean_code = str(otp_code or '').strip()
         if not clean_code:
             raise ValidationError(
                 "Payment OTP is required. Click 'Generate OTP' and enter the code shown on the technician's Payment page."
             )
 
-        now=timezone.now()
-        latest_otp=(
+        now = timezone.now()
+        latest_otp = (
             BundlePaymentOTP.objects.filter(
                 claim=bundle, is_used=False, is_cancelled=False)
             .order_by('-created_at', '-otp_id')
@@ -2718,15 +2729,15 @@ class PaymentService:
                 )
 
         if latest_otp.expires_at <= now:
-            latest_otp.is_cancelled=True
+            latest_otp.is_cancelled = True
             latest_otp.save(update_fields=['is_cancelled'])
             raise ValidationError(
                 "OTP has expired. Click 'Create OTP' to generate a fresh code."
             )
 
-        max_attempts=max(1, int(pay_settings.max_otp_attempts or 5))
+        max_attempts = max(1, int(pay_settings.max_otp_attempts or 5))
         if latest_otp.failed_attempts >= max_attempts:
-            latest_otp.is_cancelled=True
+            latest_otp.is_cancelled = True
             latest_otp.save(update_fields=['is_cancelled'])
             raise ValidationError(
                 "Maximum OTP verification attempts exceeded. Please generate a new OTP."
@@ -2737,9 +2748,9 @@ class PaymentService:
                 failed_attempts=F('failed_attempts') + 1
             )
             latest_otp.refresh_from_db()
-            remaining=max(0, max_attempts - latest_otp.failed_attempts)
+            remaining = max(0, max_attempts - latest_otp.failed_attempts)
             if remaining == 0:
-                latest_otp.is_cancelled=True
+                latest_otp.is_cancelled = True
                 latest_otp.save(update_fields=['is_cancelled'])
                 create_audit_event(
                     'WorkerClaim',
@@ -2759,7 +2770,7 @@ class PaymentService:
 
         return latest_otp
 
-    @ classmethod
+    @classmethod
     def process_payment(
         cls,
         actor,
@@ -2782,18 +2793,18 @@ class PaymentService:
         worker/delegate technician OTP verification, digital signatures, and auto-generated receipt creation from
         PaymentSettings.
         """
-        payment_method='Cash'
-        pay_settings=PaymentSettings.get_settings()
-        preverified_otp=None
+        payment_method = 'Cash'
+        pay_settings = PaymentSettings.get_settings()
+        preverified_otp = None
 
         if bundle_id and not ledger_id and not expense_id:
-            pre_bundle=WorkerClaim.objects.select_related(
+            pre_bundle = WorkerClaim.objects.select_related(
                 'worker', 'assigned_cash_office', 'assigned_cash_officer'
             ).filter(pk=bundle_id).first()
             if not pre_bundle:
                 raise ValidationError(
                     f"WorkerClaim #{bundle_id} does not exist.")
-            allowed, err_msg=can_user_handle_bundle_payment(
+            allowed, err_msg = can_user_handle_bundle_payment(
                 actor, pre_bundle, pay_settings=pay_settings)
             if not allowed:
                 raise ValidationError(err_msg)
@@ -2801,7 +2812,7 @@ class PaymentService:
                 pre_bundle, collector_id=collector_id, actor=actor
             )
             if pay_settings.require_otp_for_single_payment:
-                preverified_otp=cls._verify_bundle_otp_with_attempt_tracking(
+                preverified_otp = cls._verify_bundle_otp_with_attempt_tracking(
                     pre_bundle,
                     otp_code,
                     pay_settings,
@@ -2811,53 +2822,53 @@ class PaymentService:
                 )
 
         with transaction.atomic():
-            bundle=WorkerClaim.objects.select_for_update().get(
+            bundle = WorkerClaim.objects.select_for_update().get(
                 pk=bundle_id) if bundle_id else None
-            ledger=Ledger.objects.select_for_update().get(
+            ledger = Ledger.objects.select_for_update().get(
                 pk=ledger_id) if ledger_id else None
-            expense=Expense.objects.select_for_update().get(
+            expense = Expense.objects.select_for_update().get(
                 pk=expense_id) if expense_id else None
 
             if not any([bundle, ledger, expense]):
                 raise ValidationError(
                     "Must specify one of bundle_id, ledger_id, or expense_id to record payment.")
 
-            target_entity=bundle or ledger or expense
-            entity_name='WorkerClaim' if bundle else (
+            target_entity = bundle or ledger or expense
+            entity_name = 'WorkerClaim' if bundle else (
                 'Ledger' if ledger else 'Expense')
-            entity_id=getattr(target_entity, 'claim_id', getattr(
+            entity_id = getattr(target_entity, 'claim_id', getattr(
                 target_entity, 'ledger_id', getattr(target_entity, 'expense_id', None)))
 
             # Disallow split payments: enforce full non-editable amount
             if bundle:
-                full_amount=Decimal(str(bundle.total_claimed_amount))
+                full_amount = Decimal(str(bundle.total_claimed_amount))
             elif ledger:
-                full_amount=Decimal(str(ledger.total_amount))
+                full_amount = Decimal(str(ledger.total_amount))
             else:
-                full_amount=Decimal(str(expense.amount))
+                full_amount = Decimal(str(expense.amount))
 
             if amount_paid is not None:
-                passed_amount=Decimal(str(amount_paid))
+                passed_amount = Decimal(str(amount_paid))
                 if passed_amount != full_amount:
                     raise ValidationError(
                         f"Split / partial payment is not allowed for {entity_name} #{entity_id}. Full cash settlement of KD {full_amount:.3f} is required."
                     )
-            amount_paid=full_amount
+            amount_paid = full_amount
 
             if target_entity.status if hasattr(target_entity, 'status') else True:
-                status=getattr(target_entity, 'status', 'Approved')
+                status = getattr(target_entity, 'status', 'Approved')
                 if status != 'Approved':
                     raise ValidationError(
                         f"Cannot pay {entity_name} #{entity_id} because its status is '{status}' (requires 'Approved').")
 
-            verified_otp=None
-            cash_office_obj=None
-            gen_receipt=None
-            collected_by_user=None
-            is_alternate_collector=False
+            verified_otp = None
+            cash_office_obj = None
+            gen_receipt = None
+            collected_by_user = None
+            is_alternate_collector = False
 
             if bundle:
-                allowed, err_msg=can_user_handle_bundle_payment(
+                allowed, err_msg = can_user_handle_bundle_payment(
                     actor, bundle, pay_settings=pay_settings)
                 if not allowed:
                     raise ValidationError(err_msg)
@@ -2877,7 +2888,7 @@ class PaymentService:
                     bundle.save(update_fields=bundle_update_fields)
 
                 if preverified_otp is not None:
-                    verified_otp=BundlePaymentOTP.objects.select_for_update().filter(
+                    verified_otp = BundlePaymentOTP.objects.select_for_update().filter(
                         pk=preverified_otp.pk
                     ).first()
                     if (
@@ -2898,7 +2909,7 @@ class PaymentService:
                     orig_name = bundle.worker.get_full_name() or bundle.worker.username
                     recipient_name = f"{collector_name} (On behalf of {orig_name})"
                 elif not recipient_name and bundle.worker:
-                    recipient_name=bundle.worker.get_full_name() or bundle.worker.username
+                    recipient_name = bundle.worker.get_full_name() or bundle.worker.username
 
                 if not receipt_image and pay_settings.auto_generate_receipt:
                     receiving_user = collected_by_user or bundle.worker
@@ -2924,7 +2935,7 @@ class PaymentService:
                             raise ValidationError(
                                 "Your Cash Officer signature image is awaiting Administrator verification in Workforce. Please contact office"
                             )
-                    gen_receipt=generate_signed_payment_receipt_image(
+                    gen_receipt = generate_signed_payment_receipt_image(
                         bundle=bundle,
                         worker=bundle.worker,
                         cash_officer=actor,
@@ -2938,11 +2949,11 @@ class PaymentService:
             # Determine recipient name default if not provided
             if not recipient_name:
                 if bundle and bundle.worker:
-                    recipient_name=bundle.worker.get_full_name() or bundle.worker.username
+                    recipient_name = bundle.worker.get_full_name() or bundle.worker.username
                 elif ledger and hasattr(ledger, 'created_by') and ledger.created_by:
-                    recipient_name=ledger.created_by.get_full_name() or ledger.created_by.username
+                    recipient_name = ledger.created_by.get_full_name() or ledger.created_by.username
 
-            payment=Payment.objects.create(
+            payment = Payment.objects.create(
                 claim=bundle,
                 ledger=ledger,
                 expense=expense,
@@ -2958,33 +2969,33 @@ class PaymentService:
                 remarks=remarks
             )
 
-            now=timezone.now()
+            now = timezone.now()
 
             if verified_otp is not None:
-                verified_otp.is_used=True
-                verified_otp.used_at=now
+                verified_otp.is_used = True
+                verified_otp.used_at = now
                 verified_otp.save(update_fields=['is_used', 'used_at'])
 
             if gen_receipt is not None:
-                gen_filename, gen_content=gen_receipt
+                gen_filename, gen_content = gen_receipt
                 payment.receipt_image.save(
                     gen_filename, gen_content, save=True)
 
             if bundle:
-                bundle.status='Paid'
+                bundle.status = 'Paid'
                 bundle.save(update_fields=['status'])
                 Expense.objects.filter(claim=bundle).update(
                     is_paid=True, paid_at=now, paid_by=actor)
 
                 # Check all parent ledgers that contain this bundle
-                parent_ledgers=list(bundle.ledgers.select_for_update().all())
+                parent_ledgers = list(bundle.ledgers.select_for_update().all())
                 for parent_ledger in parent_ledgers:
-                    unpaid_bundles_exist=parent_ledger.bundles.exclude(
+                    unpaid_bundles_exist = parent_ledger.bundles.exclude(
                         status='Paid').exists()
-                    unpaid_expenses_exist=parent_ledger.expenses.filter(
+                    unpaid_expenses_exist = parent_ledger.expenses.filter(
                         is_paid=False).exists()
                     if not unpaid_bundles_exist and not unpaid_expenses_exist:
-                        parent_ledger.status='Paid'
+                        parent_ledger.status = 'Paid'
                         parent_ledger.save(update_fields=['status'])
                         create_audit_event(
                             'Ledger', parent_ledger.ledger_id, 'PAYMENT_PROCESSED', actor=actor,
@@ -2998,16 +3009,16 @@ class PaymentService:
                         )
                         # Check if parent ledger group is now completely paid
                         if parent_ledger.ledger_group:
-                            group=parent_ledger.ledger_group
+                            group = parent_ledger.ledger_group
                             if group.ledgers.exclude(status='Paid').count() == 0:
-                                group.is_paid=True
-                                group.paid_at=now
-                                group.paid_by=actor
-                                group.payment_method=payment_method
-                                group.payment_reference=transaction_reference
-                                group.payment_remarks=remarks
+                                group.is_paid = True
+                                group.paid_at = now
+                                group.paid_by = actor
+                                group.payment_method = payment_method
+                                group.payment_reference = transaction_reference
+                                group.payment_remarks = remarks
                                 if recipient_name and not group.recipient_name:
-                                    group.recipient_name=recipient_name
+                                    group.recipient_name = recipient_name
                                 group.save(update_fields=[
                                            'is_paid', 'paid_at', 'paid_by', 'payment_method', 'payment_reference', 'payment_remarks', 'recipient_name'])
                                 create_audit_event(
@@ -3019,9 +3030,9 @@ class PaymentService:
                                     ip_address=ip_address
                                 )
             elif ledger:
-                ledger.status='Paid'
+                ledger.status = 'Paid'
                 ledger.save(update_fields=['status'])
-                attached_bundles=list(
+                attached_bundles = list(
                     ledger.bundles.select_for_update().all())
                 ledger.bundles.update(status='Paid')
                 ledger.expenses.update(
@@ -3043,16 +3054,16 @@ class PaymentService:
                     )
 
                 if ledger.ledger_group:
-                    group=ledger.ledger_group
+                    group = ledger.ledger_group
                     if group.ledgers.exclude(status='Paid').count() == 0:
-                        group.is_paid=True
-                        group.paid_at=now
-                        group.paid_by=actor
-                        group.payment_method=payment_method
-                        group.payment_reference=transaction_reference
-                        group.payment_remarks=remarks
+                        group.is_paid = True
+                        group.paid_at = now
+                        group.paid_by = actor
+                        group.payment_method = payment_method
+                        group.payment_reference = transaction_reference
+                        group.payment_remarks = remarks
                         if recipient_name and not group.recipient_name:
-                            group.recipient_name=recipient_name
+                            group.recipient_name = recipient_name
                         group.save(update_fields=[
                                    'is_paid', 'paid_at', 'paid_by', 'payment_method', 'payment_reference', 'payment_remarks', 'recipient_name'])
                         create_audit_event(
@@ -3064,9 +3075,9 @@ class PaymentService:
                             ip_address=ip_address
                         )
             elif expense:
-                expense.is_paid=True
-                expense.paid_at=now
-                expense.paid_by=actor
+                expense.is_paid = True
+                expense.paid_at = now
+                expense.paid_by = actor
                 expense.save(update_fields=['is_paid', 'paid_at', 'paid_by'])
 
             create_audit_event(
@@ -3087,7 +3098,7 @@ class PaymentService:
 
             return payment
 
-    @ classmethod
+    @classmethod
     def pay_ledger_group(cls, group_id, actor, payment_method='Cash', payment_reference=None, remarks=None, recipient_name=None, ip_address=None):
         """
         Disburses payment for an entire completed Ledger Group.
@@ -3095,7 +3106,7 @@ class PaymentService:
         marks all its Bundles as Paid, and marks all tied Expenses as Paid.
         """
         with transaction.atomic():
-            group=LedgerGroup.objects.select_for_update().get(pk=group_id)
+            group = LedgerGroup.objects.select_for_update().get(pk=group_id)
 
             if group.is_paid:
                 raise ValidationError(
@@ -3104,26 +3115,26 @@ class PaymentService:
 
             # Auto-manage group completion in backend:
             # Check if all batches in this group are approved before paying
-            unapproved=group.ledgers.exclude(status__in=['Approved', 'Paid'])
+            unapproved = group.ledgers.exclude(status__in=['Approved', 'Paid'])
             if unapproved.exists():
                 raise ValidationError(
                     f"Cannot pay Ledger Group '{group.group_name}'. {unapproved.count()} ledger batch(es) are not yet approved."
                 )
 
-            now=timezone.now()
+            now = timezone.now()
             # If not yet marked completed, automatically complete it in backend
             if not group.is_completed:
-                group.is_completed=True
-                group.completed_at=now
-                group.completed_by=actor
+                group.is_completed = True
+                group.completed_at = now
+                group.completed_by = actor
 
-            group.is_paid=True
-            group.paid_at=now
-            group.paid_by=actor
-            group.payment_method=payment_method or 'Cash'
-            group.payment_reference=payment_reference
-            group.payment_remarks=remarks
-            group.recipient_name=recipient_name
+            group.is_paid = True
+            group.paid_at = now
+            group.paid_by = actor
+            group.payment_method = payment_method or 'Cash'
+            group.payment_reference = payment_reference
+            group.payment_remarks = remarks
+            group.recipient_name = recipient_name
             group.save(update_fields=[
                 'is_completed', 'completed_at', 'completed_by',
                 'is_paid', 'paid_at', 'paid_by',
@@ -3134,24 +3145,24 @@ class PaymentService:
             group.ledgers.update(status='Paid')
 
             # Mark all bundles in those ledgers as Paid
-            all_bundles=list(WorkerClaim.objects.filter(
+            all_bundles = list(WorkerClaim.objects.filter(
                 ledgers__ledger_group=group).distinct())
             WorkerClaim.objects.filter(
                 pk__in=[b.pk for b in all_bundles]).update(status='Paid')
 
             # Mark all direct expenses on ledgers as Paid
-            direct_expenses=Expense.objects.filter(
+            direct_expenses = Expense.objects.filter(
                 ledgers__ledger_group=group).distinct()
             direct_expenses.update(is_paid=True, paid_at=now, paid_by=actor)
 
             # Mark all bundle expenses as Paid
-            bundle_expenses=Expense.objects.filter(
+            bundle_expenses = Expense.objects.filter(
                 claim__in=all_bundles).distinct()
             bundle_expenses.update(is_paid=True, paid_at=now, paid_by=actor)
 
             # Record Payment object
-            first_ledger=group.ledgers.first()
-            payment=Payment.objects.create(
+            first_ledger = group.ledgers.first()
+            payment = Payment.objects.create(
                 ledger=first_ledger,
                 amount_paid=group.total_amount,
                 payment_method=payment_method or 'Cash',
@@ -3191,7 +3202,7 @@ class PaymentService:
 
             return group
 
-    @ classmethod
+    @classmethod
     def revert_bundle_payment(cls, bundle_id, actor=None, reason=None, ip_address=None):
         """
         Reverts a settled ('Paid') WorkerClaim (Bundle) back to 'Approved' (Waiting in CO).
@@ -3201,7 +3212,7 @@ class PaymentService:
         """
         with transaction.atomic():
             try:
-                bundle=WorkerClaim.objects.select_for_update().get(pk=bundle_id)
+                bundle = WorkerClaim.objects.select_for_update().get(pk=bundle_id)
             except WorkerClaim.DoesNotExist:
                 raise ValidationError(f"Bundle #{bundle_id} does not exist.")
 
@@ -3210,22 +3221,22 @@ class PaymentService:
                     f"Bundle #{bundle_id} is in status '{bundle.status}' and is not Paid."
                 )
 
-            parent_ledger_ids=list(
+            parent_ledger_ids = list(
                 bundle.ledgers.values_list('ledger_id', flat=True)
             )
-            parent_ledgers=(
+            parent_ledgers = (
                 list(Ledger.objects.select_for_update().filter(
                     ledger_id__in=parent_ledger_ids))
                 if parent_ledger_ids
                 else []
             )
-            direct_payments=list(
+            direct_payments = list(
                 Payment.objects.select_for_update().filter(claim=bundle)
             )
 
             # Check if settled via a bulk Ledger or LedgerGroup payment
-            bulk_ledger_ids=set(parent_ledger_ids)
-            group_ids={
+            bulk_ledger_ids = set(parent_ledger_ids)
+            group_ids = {
                 l.ledger_group_id for l in parent_ledgers if l.ledger_group_id is not None
             }
             if group_ids:
@@ -3234,7 +3245,7 @@ class PaymentService:
                         'ledger_id', flat=True)
                 )
 
-            has_bulk_ledger_payment=bool(
+            has_bulk_ledger_payment = bool(
                 bulk_ledger_ids
                 and Payment.objects.select_for_update()
                 .filter(ledger_id__in=bulk_ledger_ids, claim__isnull=True)
@@ -3246,7 +3257,7 @@ class PaymentService:
                 )
 
             # Delete direct Payment rows and any uploaded receipt files
-            reverted_payment_ids=[]
+            reverted_payment_ids = []
             for payment in direct_payments:
                 reverted_payment_ids.append(payment.payment_id)
                 if getattr(payment, 'receipt_image', None):
@@ -3254,7 +3265,7 @@ class PaymentService:
                 payment.delete()
 
             # Reset bundle back to Approved (Waiting in CO)
-            bundle.status='Approved'
+            bundle.status = 'Approved'
             bundle.save(update_fields=['status'])
 
             # Lock and reset tied expenses back to unpaid (no outer joins in FOR UPDATE)
@@ -3263,18 +3274,18 @@ class PaymentService:
                 .filter(claim=bundle)
                 .values_list('pk', flat=True)
             )
-            reverted_expenses_count=Expense.objects.filter(claim=bundle).update(
+            reverted_expenses_count = Expense.objects.filter(claim=bundle).update(
                 is_paid=False,
                 paid_at=None,
                 paid_by=None,
             )
 
             # Revert any parent Ledgers / LedgerGroups that became Paid via ALL_BUNDLES_PAID
-            reverted_ledger_ids=[]
-            reverted_group_ids=[]
+            reverted_ledger_ids = []
+            reverted_group_ids = []
             for parent_ledger in parent_ledgers:
                 if parent_ledger.status == 'Paid':
-                    parent_ledger.status='Approved'
+                    parent_ledger.status = 'Approved'
                     parent_ledger.save(update_fields=['status'])
                     reverted_ledger_ids.append(parent_ledger.ledger_id)
                     create_audit_event(
@@ -3291,15 +3302,15 @@ class PaymentService:
                     )
 
             for grp_id in sorted(group_ids):
-                locked_grp=LedgerGroup.objects.select_for_update().get(pk=grp_id)
+                locked_grp = LedgerGroup.objects.select_for_update().get(pk=grp_id)
                 if locked_grp.is_paid:
-                    locked_grp.is_paid=False
-                    locked_grp.paid_at=None
-                    locked_grp.paid_by=None
-                    locked_grp.payment_method='Cash'
-                    locked_grp.payment_reference=None
-                    locked_grp.payment_remarks=None
-                    locked_grp.recipient_name=None
+                    locked_grp.is_paid = False
+                    locked_grp.paid_at = None
+                    locked_grp.paid_by = None
+                    locked_grp.payment_method = 'Cash'
+                    locked_grp.payment_reference = None
+                    locked_grp.payment_remarks = None
+                    locked_grp.recipient_name = None
                     locked_grp.save(update_fields=[
                         'is_paid', 'paid_at', 'paid_by',
                         'payment_method', 'payment_reference', 'payment_remarks', 'recipient_name'
