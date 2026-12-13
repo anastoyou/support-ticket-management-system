@@ -1223,7 +1223,7 @@ class BundleService:
         with transaction.atomic():
             expenses = list(
                 Expense.objects.select_for_update()
-                .select_related('worker', 'credit_assigned_to', 'expense_type')
+                .prefetch_related('worker', 'credit_assigned_to', 'expense_type')
                 .filter(expense_id__in=expense_ids)
             )
 
