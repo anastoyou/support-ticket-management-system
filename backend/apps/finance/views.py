@@ -1,5 +1,6 @@
 import re
 from django.db.models import Q, Prefetch, Count, F, Case, When, Value, IntegerField
+from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import viewsets, exceptions, status
 from rest_framework.decorators import action
@@ -3067,6 +3068,20 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             })
         return Response(results, status=status.HTTP_200_OK)
 
+    @action(detail=True, methods=['get'], url_path='export-erp')
+    def export_erp(self, request, pk=None):
+        claim = self.get_object()
+        from .erp_export import build_bundle_erp_workbook
+        buffer = build_bundle_erp_workbook(claim)
+        date_str = timezone.localdate().isoformat()
+        filename = f"Bundle_{claim.claim_id}_ERP_Template_{date_str}.xlsx"
+        response = HttpResponse(
+            buffer.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
     @action(detail=False, methods=['get'], url_path='worker-payments')
     def worker_payments(self, request):
         user = request.user
@@ -3406,7 +3421,7 @@ def get_optimized_ledger_queryset():
             queryset=Expense.objects.select_related(
                 'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
                 'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
-            ).prefetch_related('receipts')
+            ).prefetch_related('receipts').order_by(F('claim_id').asc(nulls_last=True), 'expense_id')
         ),
         Prefetch(
             'bundles',
@@ -3423,7 +3438,7 @@ def get_optimized_ledger_queryset():
                     queryset=Expense.objects.select_related(
                         'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
                         'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role'
-                    ).prefetch_related('receipts')
+                    ).prefetch_related('receipts').order_by('expense_id')
                 ),
                 'approval_instances__step__assigned_role',
                 'approval_instances__action_by',
@@ -3439,7 +3454,7 @@ def get_optimized_ledger_queryset():
                 'payment_otps__cash_office',
                 'payment_otps__cash_officer',
                 'payment_otps__collector',
-            )
+            ).order_by('claim_id')
         ),
         'approval_instances__step__assigned_role',
         'approval_instances__step__assigned_users',
@@ -3766,6 +3781,64 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
         except DjangoValidationError as e:
             msg = e.messages[0] if hasattr(
                 e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+    @action(detail=True, methods=['get'], url_path='export-erp')
+    def export_erp(self, request, pk=None):
+        if not (request.user.is_superuser or request.user.has_perm('finance.erpexcel_upload_download')):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        group = self.get_object()
+        is_paid = bool(group.is_paid) or (
+            group.ledgers.exists() and not group.ledgers.exclude(status='Paid').exists()
+        )
+        if not is_paid:
+            return Response(
+                {'detail': 'ERP Excel download is only available after the ledger payment status is Paid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from .erp_export import build_ledger_group_erp_workbook, get_ledger_group_expenses_queryset
+        buffer = build_ledger_group_erp_workbook(group)
+        bundle_ids = sorted({bid for bid in get_ledger_group_expenses_queryset(group).values_list('claim_id', flat=True) if bid})
+        bundle_part = f"_({','.join(str(b) for b in bundle_ids)})" if bundle_ids else ''
+        date_str = timezone.localdate().isoformat()
+        filename = f"LedgerGroup_{group.ledger_group_id}{bundle_part}_ERP_Template_{date_str}.xlsx"
+        response = HttpResponse(
+            buffer.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=True, methods=['post'], url_path='upload-erp-references')
+    def upload_erp_references(self, request, pk=None):
+        if not (request.user.is_superuser or request.user.has_perm('finance.erpexcel_upload_download')):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        group = self.get_object()
+        is_paid = bool(group.is_paid) or (
+            group.ledgers.exists() and not group.ledgers.exclude(status='Paid').exists()
+        )
+        if not is_paid:
+            return Response(
+                {'detail': 'ERP References CSV upload is only available after the ledger payment status is Paid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'detail': 'CSV file is required (field name: file).'}, status=status.HTTP_400_BAD_REQUEST)
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .erp_export import get_ledger_group_expenses_queryset, import_erp_references_csv
+        try:
+            result = import_erp_references_csv(
+                uploaded_file,
+                get_ledger_group_expenses_queryset(group),
+                extra_period_dates=[
+                    group.created_at.date() if group.created_at else None,
+                    group.paid_at.date() if group.paid_at else None,
+                ],
+            )
+            return Response(result, status=status.HTTP_200_OK)
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
 
@@ -4149,6 +4222,60 @@ class LedgerViewSet(viewsets.ModelViewSet):
         except DjangoValidationError as e:
             msg = e.messages[0] if hasattr(
                 e, 'messages') and e.messages else str(e)
+            raise exceptions.ValidationError({'detail': msg})
+
+    @action(detail=True, methods=['get'], url_path='export-erp')
+    def export_erp(self, request, pk=None):
+        if not (request.user.is_superuser or request.user.has_perm('finance.erpexcel_upload_download')):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        ledger = self.get_object()
+        is_paid = ledger.status == 'Paid' or bool(ledger.ledger_group and ledger.ledger_group.is_paid)
+        if not is_paid:
+            return Response(
+                {'detail': 'ERP Excel download is only available after the ledger payment status is Paid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        from .erp_export import build_ledger_erp_workbook, get_ledger_expenses_queryset
+        buffer = build_ledger_erp_workbook(ledger)
+        bundle_ids = sorted({bid for bid in get_ledger_expenses_queryset(ledger).values_list('claim_id', flat=True) if bid})
+        bundle_part = f"_({','.join(str(b) for b in bundle_ids)})" if bundle_ids else ''
+        date_str = timezone.localdate().isoformat()
+        filename = f"Ledger_{ledger.ledger_id}{bundle_part}_ERP_Template_{date_str}.xlsx"
+        response = HttpResponse(
+            buffer.getvalue(),
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=True, methods=['post'], url_path='upload-erp-references')
+    def upload_erp_references(self, request, pk=None):
+        if not (request.user.is_superuser or request.user.has_perm('finance.erpexcel_upload_download')):
+            return Response({'detail': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
+        ledger = self.get_object()
+        is_paid = ledger.status == 'Paid' or bool(ledger.ledger_group and ledger.ledger_group.is_paid)
+        if not is_paid:
+            return Response(
+                {'detail': 'ERP References CSV upload is only available after the ledger payment status is Paid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'detail': 'CSV file is required (field name: file).'}, status=status.HTTP_400_BAD_REQUEST)
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .erp_export import get_ledger_expenses_queryset, import_erp_references_csv
+        try:
+            result = import_erp_references_csv(
+                uploaded_file,
+                get_ledger_expenses_queryset(ledger),
+                extra_period_dates=[
+                    ledger.created_at.date() if ledger.created_at else None,
+                    ledger.ledger_group.paid_at.date() if ledger.ledger_group and ledger.ledger_group.paid_at else None,
+                ],
+            )
+            return Response(result, status=status.HTTP_200_OK)
+        except DjangoValidationError as e:
+            msg = e.messages[0] if hasattr(e, 'messages') and e.messages else str(e)
             raise exceptions.ValidationError({'detail': msg})
 
     def perform_destroy(self, instance):

@@ -27,6 +27,27 @@ class ExpenseType(models.Model):
         verbose_name='Default fill prefix / template',
         help_text='Optional predefined prefix or template using {LOCATION} (e.g. "Bus ticket for {LOCATION}" or "{LOCATION} Taxi fair").'
     )
+    erp_item_code = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        verbose_name='ERP Item Code',
+        help_text='ERP template items.item_code (e.g. "TRAVELLING EXPENSES", "MAINTENANCE  ELECTRICAL FITTINGS").'
+    )
+    erp_item_name = models.CharField(
+        max_length=120,
+        blank=True,
+        default='',
+        verbose_name='ERP Item Name',
+        help_text='ERP template items.item_name (defaults to ERP Item Code when blank).'
+    )
+    erp_expense_account = models.CharField(
+        max_length=255,
+        blank=True,
+        default='',
+        verbose_name='ERP Expense Account',
+        help_text='ERP template items.expense_account (e.g. "4313001 - Travelling Expenses - KGPAM").'
+    )
 
     class Meta:
         constraints = [
@@ -206,6 +227,20 @@ class Expense(models.Model):
         related_name='marked_credit_expenses',
     )
     credit_marked_at = models.DateTimeField(null=True, blank=True)
+    erp_reference_id = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='ERP Reference ID',
+        help_text='ID from ERP References CSV (e.g. k2b8iu3gqj).',
+    )
+    erp_purchase_invoice = models.CharField(
+        max_length=100,
+        blank=True,
+        default='',
+        verbose_name='ERP Purchase Invoice',
+        help_text='Purchase Invoice number from ERP References CSV (e.g. INV/26/KGPAM/004965).',
+    )
 
     @property
     def effective_payee_id(self):
@@ -396,6 +431,7 @@ class Ledger(models.Model):
             ('reject_ledger', 'Can reject ledger'),
             ('pay_ledger', 'Can pay ledger'),
             ('super_permission', 'Super permission to modify approved ledgers'),
+            ('erpexcel_upload_download', 'Can upload and download ERP Excel'),
         ]
 
     def __str__(self):

@@ -21,11 +21,11 @@ from apps.common.admin_mixins import (
 @admin.register(ExpenseType)
 class ExpenseTypeAdmin(SearchableModelAdmin):
     list_display = ('expense_type_id', 'department',
-                    'expense_name', 'parent', 'required', 'approve_required',
-                    'default_fill', 'default_fill_template')
+                    'expense_name', 'parent', 'erp_item_code', 'erp_expense_account',
+                    'required', 'approve_required', 'default_fill', 'default_fill_template')
     list_filter = (('department', AutocompleteSelectFilter), 'required', 'default_fill', ('parent', AutocompleteSelectFilter))
     list_editable = ('default_fill',)
-    search_fields = ('expense_name', 'default_fill_template')
+    search_fields = ('expense_name', 'default_fill_template', 'erp_item_code', 'erp_expense_account')
     autocomplete_fields = ('department', 'parent')
 
 
@@ -51,11 +51,12 @@ class WorkerClaimAdmin(SearchableDropdownMixin, UnfoldModelAdmin, GuardedModelAd
 @admin.register(Expense)
 class ExpenseAdmin(SearchableDropdownMixin, UnfoldModelAdmin, GuardedModelAdmin):
     list_display = ('expense_id', 'ticket', 'worker', 'added_by', 'expense_type', 'amount',
-                    'responsible_store', 'expense_date', 'approved', 'is_claimed', 'claim')
+                    'responsible_store', 'expense_date', 'approved', 'is_claimed', 'claim',
+                    'erp_purchase_invoice', 'erp_reference_id')
     list_filter = ('approved', 'is_claimed', 'expense_date',
                    ('expense_type', AutocompleteSelectFilter), ('responsible_store', AutocompleteSelectFilter))
     list_filter_submit = True
-    search_fields = ('ticket__work_order_no', 'worker__username', 'expense_id')
+    search_fields = ('ticket__work_order_no', 'worker__username', 'expense_id', 'erp_purchase_invoice', 'erp_reference_id')
     autocomplete_fields = (
         'ticket', 'worker', 'added_by', 'expense_type',
         'approved_by', 'claim', 'responsible_store', 'paid_by'

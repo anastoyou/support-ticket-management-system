@@ -11,9 +11,9 @@ initApiProgressTracker();
 
 // Disable inspect options (context menu and keyboard shortcuts) if running as a standalone PWA
 const isStandalone = () => {
-  return window.matchMedia('(display-mode: standalone)').matches || 
-         window.matchMedia('(display-mode: window-controls-overlay)').matches ||
-         (navigator as any).standalone;
+  return window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
+    (navigator as any).standalone;
 };
 
 document.addEventListener('contextmenu', event => {
@@ -29,8 +29,8 @@ document.addEventListener('keydown', event => {
       event.preventDefault();
     }
     // Disable Ctrl+Shift+I, J, C (Windows) or Cmd+Option+I, J, C (Mac)
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && 
-        ['I', 'i', 'J', 'j', 'C', 'c'].includes(event.key)) {
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey &&
+      ['I', 'i', 'J', 'j', 'C', 'c'].includes(event.key)) {
       event.preventDefault();
     }
     // Disable Ctrl+U or Cmd+U (View Source)

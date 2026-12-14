@@ -8,7 +8,7 @@ import {
   FileText, ExternalLink, Eye, EyeOff, Clock, FolderKanban, Lock, CheckCircle, Package,
   RefreshCw, Plus, GitCommit, Send, CreditCard, Banknote, Search,
   ArrowUpDown, ArrowUp, ArrowDown, Printer, ArrowRightLeft, MapPin,
-  Wallet
+  Wallet, FileSpreadsheet, Upload
 } from 'lucide-react';
 import { getUserId, isCashOfficeRoleUser, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem, type PaymentSettingsItem } from './types';
 import { Pagination } from './Pagination';
@@ -288,6 +288,89 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   const [payRemarks, setPayRemarks] = useState('');
   const [payingGroupError, setPayingGroupError] = useState<string | null>(null);
   const [printingGroupSlipsId, setPrintingGroupSlipsId] = useState<string | number | null>(null);
+  const [downloadingErpKey, setDownloadingErpKey] = useState<string | null>(null);
+  const [uploadingErpKey, setUploadingErpKey] = useState<string | number | null>(null);
+  const erpCsvInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingErpUploadTarget, setPendingErpUploadTarget] = useState<{ kind: 'ledger' | 'group'; id: string | number } | null>(null);
+
+  const handleDownloadLedgerErpExcel = async (kind: 'ledger' | 'group', id: string | number, bundleIds: number[] = []) => {
+    const key = `${kind}_${id}`;
+    if (downloadingErpKey === key) return;
+    setDownloadingErpKey(key);
+    try {
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Token ${token}`;
+      const baseApi = API_URL || '';
+      const endpoint = kind === 'group'
+        ? `${baseApi}/finance/ledger-groups/${id}/export-erp/`
+        : `${baseApi}/finance/ledgers/${id}/export-erp/`;
+      const res = await fetch(endpoint, { headers });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.detail || `Failed to download ERP Excel (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="?([^"]+)"?/i);
+      const sortedIds = Array.from(new Set(bundleIds.filter(Boolean))).sort((a, b) => a - b);
+      const bundlePart = sortedIds.length > 0 ? `_(${sortedIds.join(',')})` : '';
+      const fallbackName = `${kind === 'group' ? 'LedgerGroup' : 'Ledger'}_${id}${bundlePart}_ERP_Template.xlsx`;
+      const filename = match?.[1] || fallbackName;
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err: any) {
+      setBulkActionMsg({ type: 'error', text: err?.message || 'Failed to download ERP Excel template.' });
+    } finally {
+      setDownloadingErpKey(null);
+    }
+  };
+
+  const triggerErpCsvUpload = (kind: 'ledger' | 'group', id: string | number) => {
+    setPendingErpUploadTarget({ kind, id });
+    if (erpCsvInputRef.current) {
+      erpCsvInputRef.current.value = '';
+      erpCsvInputRef.current.click();
+    }
+  };
+
+  const handleErpCsvFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const target = pendingErpUploadTarget;
+    if (!file || !target) return;
+    const key = `${target.kind}_${target.id}`;
+    setUploadingErpKey(key);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Token ${token}`;
+      const baseApi = API_URL || '';
+      const endpoint = target.kind === 'group'
+        ? `${baseApi}/finance/ledger-groups/${target.id}/upload-erp-references/`
+        : `${baseApi}/finance/ledgers/${target.id}/upload-erp-references/`;
+      const res = await fetch(endpoint, { method: 'POST', headers, body: formData });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || `Failed to upload ERP References CSV (HTTP ${res.status})`);
+      }
+      setBulkActionMsg({
+        type: 'success',
+        text: `ERP References uploaded: ${data.matched_count} expense(s) updated (CSV total: KD ${Number(data.csv_total || 0).toFixed(3)} / Ledger total: KD ${Number(data.expense_total || 0).toFixed(3)}).`,
+      });
+      if (onRefresh) await onRefresh();
+    } catch (err: any) {
+      setBulkActionMsg({ type: 'error', text: err?.message || 'Failed to upload ERP References CSV.' });
+    } finally {
+      setUploadingErpKey(null);
+      setPendingErpUploadTarget(null);
+    }
+  };
   const [printingSignedSlipsId, setPrintingSignedSlipsId] = useState<string | number | null>(null);
   const [mobileActiveGroupId, setMobileActiveGroupId] = useState<string | number | null>(null);
 
@@ -1087,7 +1170,11 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
       });
     });
 
-    return Array.from(bundleMap.values()).sort((a, b) => b.bundleId - a.bundleId);
+    const items = Array.from(bundleMap.values());
+    items.forEach((item) => {
+      item.expenses.sort((a, b) => (a.expense_id || 0) - (b.expense_id || 0));
+    });
+    return items.sort((a, b) => a.bundleId - b.bundleId);
   };
 
   // Approval Stepper Pipeline Renderer for Ledger  (Sleek, Flat)
@@ -1954,7 +2041,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
             className={
               isMobile
                 ? 'h-9 px-3 rounded text-xs font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1.5'
-                : 'px-2 py-0.5 rounded text-[11px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0'
+                : 'px-2 py-0.5 rounded text-[12px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0'
             }
             title={settledLocationLabel ? `Settled at ${settledLocationLabel}` : 'Settled'}
           >
@@ -2412,7 +2499,18 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   };
 
   const getSortedLedgerExpenses = (expenses: ExpenseItem[], viewMode?: string): ExpenseItem[] => {
-    if (!flatExpenseSortField) return expenses;
+    const getBundleIdNum = (exp: ExpenseItem) => {
+      const raw = exp.claim ?? (exp as any).claim_id ?? (exp as any).bundle_id;
+      const cid = raw && typeof raw === 'object' ? raw.claim_id : raw;
+      return cid ? Number(cid) : Number.MAX_SAFE_INTEGER;
+    };
+    if (!flatExpenseSortField) {
+      return [...expenses].sort((a, b) => {
+        const bDiff = getBundleIdNum(a) - getBundleIdNum(b);
+        if (bDiff !== 0) return bDiff;
+        return (a.expense_id || 0) - (b.expense_id || 0);
+      });
+    }
     return [...expenses].sort((a, b) => {
       let comparison = 0;
       switch (flatExpenseSortField) {
@@ -3497,12 +3595,28 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
                           {/* 7. Status */}
                           <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
-                            {renderStatusBadge(
-                              groupStatus,
-                              isGroupInReview && canUserApproveGroup,
-                              groupPendingStep,
-                              hasCurrentUserApprovedGroup
-                            )}
+                            <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                              {renderStatusBadge(
+                                groupStatus,
+                                isGroupInReview && canUserApproveGroup,
+                                groupPendingStep,
+                                hasCurrentUserApprovedGroup
+                              )}
+                              {(() => {
+                                const groupExps = cluster.ledgers.flatMap(l => l.expenses || []);
+                                const isErpDone = groupExps.length > 0 && groupExps.every((e: any) => Boolean(e.erp_reference_id && e.erp_purchase_invoice));
+                                if (!isErpDone) return null;
+                                return (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded text-[12px]  bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-0.5"
+                                    title="All expenses in this ledger have ERP references added"
+                                  >
+                                    <span>ERP</span>
+
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           </td>
 
                           {/* 8. Actions */}
@@ -3650,12 +3764,12 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
                               {/* Paid Badge if already settled, otherwise Waiting in CO if approved and user cannot pay */}
                               {isGroupPaid ? (
-                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0">
+                                <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0">
                                   <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
                                   <span>Settled</span>
                                 </span>
                               ) : (cluster.allApproved || cluster.isCompleted) && !canBulkPay ? (
-                                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0" title="Waiting in Cash Office for group settlement">
+                                <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0" title="Waiting in Cash Office for group settlement">
                                   <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                                   <span>Waiting in CO</span>
                                 </span>
@@ -3676,6 +3790,57 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     <FileText className="w-3.5 h-3.5" />
                                     <span>Report</span>
                                   </button>
+                                )}
+                              </Can>
+                              <Can permission="finance.erpexcel_upload_download">
+                                {isGroupPaid && !String(cluster.groupId).startsWith('ungrouped_') && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleDownloadLedgerErpExcel(
+                                          'group',
+                                          cluster.groupId,
+                                          cluster.ledgers.flatMap(l => (l.bundles || []).map((b: any) => Number(b.claim_id || b.id)).filter(Boolean))
+                                        );
+                                      }}
+                                      disabled={downloadingErpKey === `group_${cluster.groupId}`}
+                                      className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
+                                      title="Download ERP Excel upload template (KGPAM)"
+                                    >
+                                      {downloadingErpKey === `group_${cluster.groupId}` ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <FileSpreadsheet className="w-3 h-3" />
+                                      )}
+                                      <span>ERP Excel</span>
+                                    </button>
+                                    {(() => {
+                                      const groupExps = cluster.ledgers.flatMap(l => l.expenses || []);
+                                      const isGroupRefsDone = groupExps.length > 0 && groupExps.every((e: any) => Boolean(e.erp_reference_id && e.erp_purchase_invoice));
+                                      if (isGroupRefsDone) return null;
+                                      return (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            triggerErpCsvUpload('group', cluster.groupId);
+                                          }}
+                                          disabled={uploadingErpKey === `group_${cluster.groupId}`}
+                                          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
+                                          title="Upload ERP References CSV (ID & Purchase Invoice)"
+                                        >
+                                          {uploadingErpKey === `group_${cluster.groupId}` ? (
+                                            <Loader2 className="w-3 h-3 animate-spin" />
+                                          ) : (
+                                            <Upload className="w-3 h-3" />
+                                          )}
+                                          <span>Upload</span>
+                                        </button>
+                                      );
+                                    })()}
+                                  </>
                                 )}
                               </Can>
 
@@ -4143,6 +4308,14 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                                       <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
                                                       <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-2.5 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
                                                       <span>{exp.expense_id}</span>
+                                                      {(exp as any).erp_purchase_invoice && (
+                                                        <span
+                                                          className="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25"
+                                                          title={`ERP Reference ID: ${(exp as any).erp_reference_id || '-'}`}
+                                                        >
+                                                          {(exp as any).erp_purchase_invoice}
+                                                        </span>
+                                                      )}
                                                     </td>
                                                     <td className="px-3 py-2 font-medium text-on-surface">{exp.remarks || exp.ticket_details?.title || (exp as any).description || 'Expense'}</td>
                                                     <td className="px-3 py-2">
@@ -4295,7 +4468,53 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       {l.created_by_detail?.full_name || l.created_by_detail?.username || 'User'}
                                     </td>
                                     <td className="px-4 py-2.5 text-right font-bold text-on-surface">
-                                      {parseFloat(l.total_amount).toFixed(3)}
+                                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                                        <span>{parseFloat(l.total_amount).toFixed(3)}</span>
+                                        {(l.status === 'Paid' || isGroupPaid) && (
+                                          <Can permission="finance.erpexcel_upload_download">
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleDownloadLedgerErpExcel(
+                                                  'ledger',
+                                                  l.ledger_id,
+                                                  (l.bundles || []).map((b: any) => Number(b.claim_id || b.id)).filter(Boolean)
+                                                );
+                                              }}
+                                              disabled={downloadingErpKey === `ledger_${l.ledger_id}`}
+                                              className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                                              title={`Download ERP Excel for Ledger #${l.ledger_id}`}
+                                            >
+                                              {downloadingErpKey === `ledger_${l.ledger_id}` ? (
+                                                <Loader2 className="w-3 h-3 animate-spin" />
+                                              ) : (
+                                                <FileSpreadsheet className="w-3 h-3" />
+                                              )}
+                                              <span>ERP Excel</span>
+                                            </button>
+                                            {!(ledgerExpenses.length > 0 && ledgerExpenses.every((e: any) => Boolean(e.erp_reference_id && e.erp_purchase_invoice))) && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  triggerErpCsvUpload('ledger', l.ledger_id);
+                                                }}
+                                                disabled={uploadingErpKey === `ledger_${l.ledger_id}`}
+                                                className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-semibold inline-flex items-center gap-1 shadow-xs cursor-pointer disabled:opacity-50"
+                                                title={`Upload ERP References CSV for Ledger #${l.ledger_id}`}
+                                              >
+                                                {uploadingErpKey === `ledger_${l.ledger_id}` ? (
+                                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                                ) : (
+                                                  <Upload className="w-3 h-3" />
+                                                )}
+                                                <span>Upload</span>
+                                              </button>
+                                            )}
+                                          </Can>
+                                        )}
+                                      </div>
                                     </td>
 
                                     {/* <td className="px-4 py-2.5 text-center text-on-surface-variant text-[11px]" onClick={(e) => {
@@ -5801,6 +6020,20 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       groupPendingStep,
                       hasCurrentUserApprovedGroup
                     )}
+                    {(() => {
+                      const groupExps = cluster.ledgers.flatMap(l => l.expenses || []);
+                      const isErpDone = groupExps.length > 0 && groupExps.every((e: any) => Boolean(e.erp_reference_id && e.erp_purchase_invoice));
+                      if (!isErpDone) return null;
+                      return (
+                        <span
+                          className="px-1.5 py-0.5 rounded text-[12px]  bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 inline-flex items-center gap-0.5"
+                          title="All expenses in this ledger have ERP references added"
+                        >
+                          <span>ERP</span>
+
+                        </span>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => setMobileActiveGroupId(null)}
@@ -5851,6 +6084,41 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                         <FileText className="w-3.5 h-3.5 text-emerald-600" />
                         <span>Report</span>
                       </button>
+                    )}
+                  </Can>
+                  <Can permission="finance.erpexcel_upload_download">
+                    {isGroupPaid && !String(cluster.groupId).startsWith('ungrouped_') && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadLedgerErpExcel(
+                            'group',
+                            cluster.groupId,
+                            cluster.ledgers.flatMap(l => (l.bundles || []).map((b: any) => Number(b.claim_id || b.id)).filter(Boolean))
+                          )}
+                          disabled={downloadingErpKey === `group_${cluster.groupId}`}
+                          className="h-9 px-3 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
+                          <span>ERP Excel</span>
+                        </button>
+                        {(() => {
+                          const groupExps = cluster.ledgers.flatMap(l => l.expenses || []);
+                          const isGroupRefsDone = groupExps.length > 0 && groupExps.every((e: any) => Boolean(e.erp_reference_id && e.erp_purchase_invoice));
+                          if (isGroupRefsDone) return null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => triggerErpCsvUpload('group', cluster.groupId)}
+                              disabled={uploadingErpKey === `group_${cluster.groupId}`}
+                              className="h-9 px-3 rounded bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>Upload</span>
+                            </button>
+                          );
+                        })()}
+                      </>
                     )}
                   </Can>
 
@@ -6128,6 +6396,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
           </div>
         );
       })()}
+      <input
+        ref={erpCsvInputRef}
+        type="file"
+        accept=".csv,text/csv"
+        className="hidden"
+        onChange={handleErpCsvFileChange}
+      />
     </div>
   );
 };

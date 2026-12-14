@@ -300,7 +300,7 @@ CORS_ALLOW_HEADERS = (
     'mcp-session-id',
     'mcp-protocol-version',
 )
-CORS_EXPOSE_HEADERS = ['Mcp-Session-Id']
+CORS_EXPOSE_HEADERS = ['Mcp-Session-Id', 'Content-Disposition']
 
 LOGIN_URL = '/o/login/'
 LOGOUT_REDIRECT_URL = '/o/login/'
