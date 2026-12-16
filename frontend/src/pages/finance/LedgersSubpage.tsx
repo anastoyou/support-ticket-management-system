@@ -2979,51 +2979,130 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     }
   };
 
+  // ---- Shared row/action styling ----
+  const STATUS_EDGE: Record<string, string> = {
+    Paid: 'border-l-emerald-500',
+    Approved: 'border-l-indigo-500',
+    'In Review': 'border-l-amber-500',
+    Rework: 'border-l-orange-500',
+    Rejected: 'border-l-red-500',
+    Draft: 'border-l-slate-400',
+  };
+  const actionBtnBase =
+    'h-7 px-2.5 rounded text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 whitespace-nowrap';
+  const actionBtnOutline = `${actionBtnBase} border border-outline-variant bg-surface-container text-on-surface hover:bg-surface-container-high`;
+  const actionBtnDanger = `${actionBtnBase} border border-red-500/30 text-red-600 dark:text-red-400 hover:bg-red-500/10`;
+  const formatShortDate = (iso?: string) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    return isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
+  };
+  const initialsOf = (name?: string) =>
+    (name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0]?.toUpperCase()).join('') || '?';
+
+  // ---- Summary metrics (group-level, consistent units) ----
+  const ledgerSummary = (() => {
+    const s = {
+      draft: { count: 0, amount: 0 },
+      review: { count: 0, amount: 0 },
+      approved: { count: 0, amount: 0 },
+      paid: { count: 0, amount: 0 },
+      total: { count: 0, amount: 0 },
+    };
+    allGroupedLedgerClusters.forEach((cluster) => {
+      const { groupStatus } = getClusterMeta(cluster);
+      const amt = Number(cluster.totalAmount) || 0;
+      s.total.count += 1;
+      s.total.amount += amt;
+      const bucket =
+        groupStatus === 'Paid' ? s.paid
+          : groupStatus === 'Approved' ? s.approved
+            : groupStatus === 'In Review' ? s.review
+              : s.draft; // Draft / Rework / Rejected → needs preparer action
+      bucket.count += 1;
+      bucket.amount += amt;
+    });
+    return s;
+  })();
+
+  const summaryTiles: Array<{
+    key: string; label: string; hint: string; count: number; amount?: number;
+    icon: React.ElementType; accent: string; iconBg: string;
+  }> = [
+    {
+      key: 'total', label: 'Ledgers', hint: isServerPaginated ? 'Matching filters (this page totals)' : 'Matching current filters',
+      count: isServerPaginated ? totalItemsCount : ledgerSummary.total.count, amount: ledgerSummary.total.amount,
+      icon: Layers, accent: 'text-on-surface', iconBg: 'bg-primary/10 text-primary',
+    },
+    {
+      key: 'draft', label: 'Draft / Rework', hint: 'Needs submission',
+      count: ledgerSummary.draft.count, amount: ledgerSummary.draft.amount,
+      icon: FileText, accent: 'text-slate-700 dark:text-slate-200', iconBg: 'bg-slate-500/10 text-slate-600 dark:text-slate-300',
+    },
+    {
+      key: 'review', label: 'In Review', hint: 'Awaiting approval',
+      count: ledgerSummary.review.count, amount: ledgerSummary.review.amount,
+      icon: Clock, accent: 'text-amber-600 dark:text-amber-400', iconBg: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
+    },
+    {
+      key: 'mine', label: 'Assigned to Me', hint: pendingActionableGroups.length ? 'Your approval is needed' : 'Nothing waiting on you',
+      count: pendingActionableGroups.length,
+      icon: ShieldCheck, accent: 'text-primary', iconBg: 'bg-primary/10 text-primary',
+    },
+    {
+      key: 'approved', label: 'Approved · Unpaid', hint: 'Waiting in cash office',
+      count: ledgerSummary.approved.count, amount: ledgerSummary.approved.amount,
+      icon: Wallet, accent: 'text-indigo-600 dark:text-indigo-400', iconBg: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
+    },
+    {
+      key: 'paid', label: 'Settled', hint: 'Paid out',
+      count: ledgerSummary.paid.count, amount: ledgerSummary.paid.amount,
+      icon: CheckCircle2, accent: 'text-emerald-600 dark:text-emerald-400', iconBg: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    },
+  ];
+
   return (
     <div className="space-y-4">
       {/* Top Metric Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-4">
-        <div className="p-2.5 sm:p-4 rounded border border-outline-variant bg-surface-container shadow-2xs">
-          <span className="text-[11px] sm:text-xs font-medium text-on-surface-variant block">Total Ledgers</span>
-          <span className="text-lg sm:text-2xl font-semibold text-on-surface mt-0.5 sm:mt-1 block">{allGroupedLedgerClusters.length}</span>
-        </div>
-        <div className="p-2.5 sm:p-4 rounded border border-outline-variant bg-surface-container shadow-2xs">
-          <span className="text-[11px] sm:text-xs font-medium text-on-surface-variant block">Pending Queue</span>
-          <span className="text-lg sm:text-2xl font-semibold text-amber-500 mt-0.5 sm:mt-1 block">
-            {ledgers.filter(l => l.status === 'Submitted' || l.status === 'In Review').length}
-          </span>
-        </div>
-        <div className="p-2.5 sm:p-4 rounded border border-outline-variant bg-surface-container shadow-2xs">
-          <span className="text-[11px] sm:text-xs font-medium text-on-surface-variant block">Assigned to Me</span>
-          <span className="text-lg sm:text-2xl font-semibold text-primary mt-0.5 sm:mt-1 block">
-            {pendingActionableGroups.length}
-          </span>
-        </div>
-        <div className="p-2.5 sm:p-4 rounded border border-outline-variant bg-surface-container shadow-2xs">
-          <span className="text-[11px] sm:text-xs font-medium text-on-surface-variant block">Approved &amp; Settled</span>
-          <span className="text-lg sm:text-2xl font-semibold text-emerald-500 mt-0.5 sm:mt-1 block">
-            {ledgers.filter(l => l.status === 'Approved' || l.status === 'Paid').length}
-          </span>
-        </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-3">
+        {summaryTiles.map((t) => (
+          <div
+            key={t.key}
+            className={`relative p-3 rounded-lg border bg-surface-container shadow-2xs overflow-hidden ${t.key === 'mine' && t.count > 0 ? 'border-primary/50 ring-1 ring-primary/20' : 'border-outline-variant'}`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <span className="text-[11px] font-semibold text-on-surface-variant uppercase tracking-wide leading-tight">{t.label}</span>
+              <span className={`p-1.5 rounded-md shrink-0 ${t.iconBg}`}>
+                <t.icon className="w-3.5 h-3.5" />
+              </span>
+            </div>
+            <div className={`text-xl sm:text-2xl font-bold mt-1 leading-none ${t.accent}`}>{t.count.toLocaleString()}</div>
+            <div className="mt-1.5 text-[11px] text-on-surface-variant truncate" title={t.hint}>
+              {t.amount !== undefined
+                ? <><span className="font-semibold text-on-surface">KD {t.amount.toFixed(3)}</span> · {t.hint}</>
+                : t.hint}
+            </div>
+          </div>
+        ))}
       </div>
 
       {/* Main Unified Table Container */}
       <div className="border border-outline-variant rounded overflow-hidden bg-surface-container flex flex-col shadow-xs">
         {/* Table Header Controls */}
-        <div className="p-3 bg-surface-container-low border-b border-outline-variant flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
+        <div className="px-3 py-2.5 bg-surface-container-low border-b border-outline-variant flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
             <div className="flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-primary" />
-              <span className="text-xs font-bold text-on-surface">Ledger</span>
+              <span className="text-sm font-bold text-on-surface">Ledgers</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-surface-container-high text-[10px] font-semibold text-on-surface-variant">
+                {isServerPaginated ? totalItemsCount : allGroupedLedgerClusters.length}
+              </span>
             </div>
-            <span className="text-xs text-on-surface-variant font-medium">
-              ({allGroupedLedgerClusters.length})
-            </span>
-          </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+            <span className="hidden sm:block h-5 w-px bg-outline-variant" />
+
             {/* BATCH-WISE vs BUNDLE-WISE SWITCH */}
-            <div className="flex items-center p-0.5 rounded bg-surface-container-high border border-outline-variant/70 text-xs shadow-2xs">
+            <div className="flex items-center p-0.5 rounded-md bg-surface-container-high border border-outline-variant/70 text-xs" role="tablist" aria-label="Group rows by">
               <button
                 type="button"
                 onClick={() => setHierarchyGrouping('bundle_wise')}
@@ -3050,10 +3129,11 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
               </button>
             </div>
 
-            {/* VIEW MODE SWITCH BUTTONS (Hidden on mobile when in Bundle-wise so disabled buttons don't clutter mobile) */}
+            {/* BREAKDOWN MODE (only meaningful in Batch-wise view, so only shown there) */}
+            {hierarchyGrouping === 'batch_wise' && (
             <div
-              className={`${hierarchyGrouping !== 'batch_wise' ? 'hidden md:flex opacity-40 cursor-not-allowed' : 'flex'} items-center p-0.5 rounded bg-surface-container-high border border-outline-variant/70 text-xs transition-opacity`}
-              title={hierarchyGrouping !== 'batch_wise' ? 'Select Batch-wise to change breakdown mode' : undefined}
+              className="flex items-center p-0.5 rounded-md bg-surface-container-high border border-outline-variant/70 text-xs"
+              aria-label="Batch breakdown"
             >
               <button
                 type="button"
@@ -3110,22 +3190,30 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                 {/* <span>Flat Table</span> */}
               </button>
             </div>
+            )}
 
             {/* Toggle Stepper Visibility Button (Desktop) — hidden when Approval Pipeline is disabled for Cash Office */}
             {!isPipelineDisabled && (
-              <button
-                type="button"
-                onClick={() => setShowStepper(prev => !prev)}
-                className={`hidden md:flex px-2.5 py-1.5 rounded border text-[11px] font-medium items-center gap-1.5 transition-colors cursor-pointer ${showStepper
-                  ? 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-300 dark:border-indigo-800 font-semibold'
-                  : 'border-outline-variant text-on-surface hover:bg-surface-container'
-                  }`}
-                title={showStepper ? "Approval Stepper is ON - click to hide" : "Approval Stepper is OFF - click to show"}
+              <label
+                className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-on-surface-variant cursor-pointer select-none"
+                title={showStepper ? 'Approval steps are shown when a ledger is expanded' : 'Approval steps are hidden'}
               >
-                <GitCommit className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                <span>Stepper {showStepper ? 'On' : 'Off'}</span>
-              </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={showStepper}
+                  onClick={() => setShowStepper(prev => !prev)}
+                  className={`relative w-7 h-4 rounded-full transition-colors cursor-pointer ${showStepper ? 'bg-primary' : 'bg-outline-variant'}`}
+                >
+                  <span className={`absolute top-0.5 left-0.5 w-3 h-3 rounded-full bg-white shadow transition-transform ${showStepper ? 'translate-x-3' : ''}`} />
+                </button>
+                <GitCommit className="w-3.5 h-3.5" />
+                <span>Approval steps</span>
+              </label>
             )}
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
 
             {/* Close All Button (Desktop) */}
             <button
@@ -3148,31 +3236,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
               title="Collapse all opened groups, bundles, batches, and accordions"
             >
               <ChevronsUp className="w-3.5 h-3.5 text-on-surface-variant" />
-              <span>Close All</span>
+              <span>Collapse All</span>
             </button>
-
-            {/* Approve All Pending Groups Button */}
-            {pendingActionableGroups.length > 0 && (
-              <button
-                type="button"
-                disabled={bulkApproving}
-                onClick={handleBulkApproveLedgers}
-                className="px-3 py-1.5 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
-                title="Approve all actionable pending Ledger in one click"
-              >
-                {bulkApproving ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Approving...</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Approve All Pending Groups ({pendingActionableGroups.length})</span>
-                  </>
-                )}
-              </button>
-            )}
 
             {onRefresh && (
               <button
@@ -3198,6 +3263,33 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                 <span>Monthly Location Report</span>
               </button>
             </Can>
+
+            <span className="hidden md:block h-5 w-px bg-outline-variant mx-0.5" />
+
+            {/* Approve All Pending Groups Button */}
+            {pendingActionableGroups.length > 0 && (
+              <button
+                type="button"
+                disabled={bulkApproving}
+                onClick={handleBulkApproveLedgers}
+                className="px-3 py-1.5 rounded text-[11px] font-semibold flex items-center gap-1.5 transition-all shadow-sm cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                title="Approve every ledger currently waiting on your approval"
+              >
+                {bulkApproving ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Approving...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Approve All</span>
+                    <span className="px-1.5 rounded-full bg-white/25 text-[10px] font-bold">{pendingActionableGroups.length}</span>
+                  </>
+                )}
+              </button>
+            )}
+
             <Can permission="finance.add_ledger" >
 
               <button
@@ -3275,32 +3367,43 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       setLastActiveRowKey(`group_${cluster.groupId}`);
                       setMobileActiveGroupId(cluster.groupId);
                     }}
-                    className={`p-3.5 space-y-2.5 transition-colors cursor-pointer select-none active:bg-surface-container-high ${isLastActiveGroup
+                    className={`p-3.5 space-y-2 transition-colors cursor-pointer select-none active:bg-surface-container-high border-l-4 ${STATUS_EDGE[groupStatus] || 'border-l-slate-400'} ${isLastActiveGroup
                       ? 'bg-blue-50/70 dark:bg-blue-950/30'
                       : 'bg-surface-container hover:bg-surface-container-low'
                       }`}
                   >
                     <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-bold text-on-surface leading-snug break-words">
-                          #{cluster.groupId} • {cluster.groupName}
+                        <div className="text-[13px] font-semibold text-on-surface leading-snug wrap-break-word">
+                          {cluster.groupName}
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[11px] text-on-surface-variant">
-                          <span>{totalBundleCount} Bundle{totalBundleCount !== 1 ? 's' : ''}</span>
+                        <div className="text-[10px] text-on-surface-variant mt-0.5">
+                          #{cluster.groupId}{formatShortDate(cluster.createdAt) ? ` · ${formatShortDate(cluster.createdAt)}` : ''}{cluster.createdByName ? ` · ${cluster.createdByName}` : ''}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] text-on-surface-variant">
+                          <span>{totalBundleCount} bundle{totalBundleCount !== 1 ? 's' : ''}</span>
                           {totalBundleCount > 0 && (
                             <>
                               <span>•</span>
                               <span className={`font-semibold ${settledCount === totalBundleCount
-                                ? 'text-teal-600 dark:text-teal-400'
+                                ? 'text-emerald-600 dark:text-emerald-400'
                                 : settledCount > 0
                                   ? 'text-amber-600 dark:text-amber-400'
                                   : 'text-on-surface-variant'
                                 }`}>
-                                {settledCount}/{totalBundleCount} Settled
+                                {settledCount}/{totalBundleCount} paid
                               </span>
                             </>
                           )}
                         </div>
+                        {totalBundleCount > 0 && (
+                          <div className="mt-1 h-1 w-32 rounded-full bg-surface-container-highest overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${settledCount === totalBundleCount ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                              style={{ width: `${Math.round((settledCount / totalBundleCount) * 100)}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -3376,7 +3479,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       title="Sort by Group Total Amount"
                     >
                       <div className="inline-flex items-center justify-end gap-1 w-full">
-                        <span>Group Total</span>
+                        <span>Total</span>
                         {renderSortIndicator(mainSortField, 'total_amount', mainSortDirection)}
                       </div>
                     </th>
@@ -3391,7 +3494,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       </div>
                     </th>
                     {/* <Can permission='finance.change_ledger'> */}
-                    <th className="px-4 py-3 text-right">Actions </th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -3505,12 +3608,12 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                             setLastActiveRowKey(`group_${cluster.groupId}`);
                             toggleGroupAccordion(cluster.groupId);
                           }}
-                          className={`select-none cursor-pointer transition-all ${isLastActiveGroup
-                            ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
-                            : !isGroupCollapsed
-                              ? 'bg-indigo-50/95 dark:bg-indigo-950/50 hover:bg-indigo-100/95 dark:hover:bg-indigo-950/70 border-t-2 border-b-2 border-indigo-500/60 border-l-4 border-l-indigo-600 shadow-xs'
-                              : 'bg-slate-100/90 dark:bg-slate-800/80 hover:bg-slate-200/90 dark:hover:bg-slate-700/80 border-t-2 border-b border-outline-variant/80'
-                            }`}
+                          className={`select-none cursor-pointer transition-colors border-l-4 ${STATUS_EDGE[groupStatus] || 'border-l-slate-400'} ${!isGroupCollapsed
+                            ? 'bg-primary/[0.06] dark:bg-primary/10 hover:bg-primary/10'
+                            : isLastActiveGroup
+                              ? 'bg-blue-50/80 dark:bg-blue-950/30 hover:bg-blue-100/70 dark:hover:bg-blue-900/30'
+                              : 'bg-surface-container hover:bg-surface-container-high'
+                            } ${clusterIdx > 0 ? 'border-t border-t-outline-variant' : ''}`}
                         >
                           {/* 1. Chevron */}
                           <td className="w-9 px-2 py-3 text-center" onClick={(e) => { e.stopPropagation(); setLastActiveRowKey(`group_${cluster.groupId}`); toggleGroupAccordion(cluster.groupId); }}>
@@ -3529,18 +3632,20 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
                           {/* 2. Group Name & ID */}
                           <td className="px-4 py-3">
-                            <div className="flex items-center gap-2">
-                              <div className={`p-1.5 rounded transition-colors shrink-0 ${!isGroupCollapsed
-                                ? 'bg-indigo-600 text-white shadow-xs'
-                                : 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/25'
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className={`p-1.5 rounded-md transition-colors shrink-0 ${!isGroupCollapsed
+                                ? 'bg-primary text-on-primary'
+                                : 'bg-primary/10 text-primary'
                                 }`}>
                                 <Layers className="w-3.5 h-3.5" />
                               </div>
-                              <div className="flex flex-col">
-                                <span className={`text-xs ${!isGroupCollapsed ? 'font-bold text-indigo-950 dark:text-indigo-100' : 'font-bold text-on-surface'}`}>
-                                  {cluster.groupId}  |   {cluster.groupName}
+                              <div className="flex flex-col min-w-0">
+                                <span className="text-[13px] font-semibold text-on-surface leading-tight truncate max-w-80" title={cluster.groupName}>
+                                  {cluster.groupName}
                                 </span>
-
+                                <span className="text-[10px] text-on-surface-variant mt-0.5">
+                                  #{cluster.groupId}{formatShortDate(cluster.createdAt) ? ` · ${formatShortDate(cluster.createdAt)}` : ''}
+                                </span>
                               </div>
                             </div>
                           </td>
@@ -3551,46 +3656,60 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                               const breakdown = getSortedGroupBundleBreakdown(cluster);
                               const settledCount = breakdown.filter(b => b.status === 'Paid' || isGroupPaid).length;
                               const totalCount = breakdown.length;
+                              const pct = totalCount ? Math.round((settledCount / totalCount) * 100) : 0;
 
                               return (
-                                <div className="flex items-center gap-2 whitespace-nowrap">
-                                  <span className="px-2 py-0.5 rounded bg-surface-container-high text-on-surface font-medium border border-outline-variant/60 text-[11px]">
-                                    {totalCount} Bundle{totalCount !== 1 ? 's' : ''}
-                                  </span>
+                                <div className="min-w-24 whitespace-nowrap">
+                                  <div className="flex items-baseline justify-between gap-2 text-[11px]">
+                                    <span className="font-semibold text-on-surface">{totalCount} bundle{totalCount !== 1 ? 's' : ''}</span>
+                                    {totalCount > 0 && (
+                                      <span className={`text-[10px] font-semibold ${settledCount === totalCount
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : settledCount > 0
+                                          ? 'text-amber-600 dark:text-amber-400'
+                                          : 'text-on-surface-variant'
+                                        }`}>
+                                        {settledCount}/{totalCount} paid
+                                      </span>
+                                    )}
+                                  </div>
                                   {totalCount > 0 && (
-                                    <span className={`text-[10px] font-bold ${settledCount === totalCount
-                                      ? 'text-teal-600 dark:text-teal-400'
-                                      : settledCount > 0
-                                        ? 'text-amber-600 dark:text-amber-400'
-                                        : 'text-on-surface-variant'
-                                      }`}>
-                                      {settledCount}/{totalCount} Settled
-                                    </span>
+                                    <div className="mt-1 h-1 rounded-full bg-surface-container-highest overflow-hidden" title={`${pct}% of bundles settled`}>
+                                      <div
+                                        className={`h-full rounded-full ${settledCount === totalCount ? 'bg-emerald-500' : 'bg-amber-500'}`}
+                                        style={{ width: `${pct}%` }}
+                                      />
+                                    </div>
                                   )}
                                 </div>
                               );
                             })() : (
-                              <span className="px-2 py-0.5 rounded bg-surface-container-high text-on-surface font-medium border border-outline-variant/60 text-[11px] whitespace-nowrap">
-                                {cluster.ledgers.length} Batch{cluster.ledgers.length !== 1 ? 'es' : ''}
+                              <span className="text-[11px] font-semibold text-on-surface whitespace-nowrap">
+                                {cluster.ledgers.length} batch{cluster.ledgers.length !== 1 ? 'es' : ''}
                               </span>
                             )}
                           </td>
 
                           {/* 4. Expenses Count */}
-                          <td className="px-4 py-3">
-                            <span className="px-2 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-medium text-[11px] whitespace-nowrap">
-                              {cluster.ledgers.reduce((sum, l) => sum + (Array.isArray(l.expenses) ? l.expenses.length : 0), 0)} exp
-                            </span>
+                          <td className="px-4 py-3 text-[11px] text-on-surface whitespace-nowrap tabular-nums">
+                            {cluster.ledgers.reduce((sum, l) => sum + (Array.isArray(l.expenses) ? l.expenses.length : 0), 0)}
+                            <span className="text-on-surface-variant"> expenses</span>
                           </td>
 
                           {/* 5. Created By */}
-                          <td className="px-4 py-3 text-on-surface-variant font-medium text-[11px] whitespace-nowrap">
-                            {cluster.createdByName || 'User'}
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-6 h-6 rounded-full bg-surface-container-highest text-on-surface-variant text-[9px] font-bold flex items-center justify-center shrink-0">
+                                {initialsOf(cluster.createdByName)}
+                              </span>
+                              <span className="text-[11px] text-on-surface">{cluster.createdByName || 'User'}</span>
+                            </div>
                           </td>
 
                           {/* 6. Group Total */}
-                          <td className="px-4 py-3 text-right font-bold text-on-surface text-xs whitespace-nowrap">
-                            KD {cluster.totalAmount.toFixed(3)}
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <span className="text-[10px] text-on-surface-variant mr-1">KD</span>
+                            <span className="text-sm font-bold text-on-surface tabular-nums">{cluster.totalAmount.toFixed(3)}</span>
                           </td>
 
                           {/* 7. Status */}
@@ -3624,7 +3743,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
 
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex  items-end justify-end gap-1.5 flex-wrap">
+                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
                               {/* Add Bundle to Group Button (If in review or approved, requires super_permission) */}
                               {(() => {
                                 const isGroupApproved = groupStatus === 'Approved' || cluster.allApproved || cluster.isCompleted;
@@ -3642,10 +3761,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => openAddBundleModal(cluster)}
-                                    className="px-2.5 w-20 py-1 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 transition-colors cursor-pointer text-[11px] font-semibold inline-flex items-center gap-1 shadow-xs shrink-0"
+                                    className={actionBtnOutline}
                                     title={`Add an approved bundle into ${cluster.groupName}`}
                                   >
-                                    <PlusCircle className="w-3.5 h-3.5" />
+                                    <PlusCircle className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                                     <span>Bundle</span>
                                   </button>
                                 );
@@ -3669,7 +3788,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     type="button"
                                     disabled={Boolean(submittingGroupIds[cluster.groupId])}
                                     onClick={() => handleGroupSubmit(cluster)}
-                                    className="px-2.5 py-1 rounded bg-primary text-on-primary text-[11px] font-semibold hover:bg-primary-container transition-colors cursor-pointer shadow-xs disabled:opacity-50 inline-flex items-center gap-1 shrink-0"
+                                    className={`${actionBtnBase} bg-primary text-on-primary hover:bg-primary/90 shadow-xs`}
                                     title="Submit the entire Ledger for approval"
                                   >
                                     {submittingGroupIds[cluster.groupId] ? (
@@ -3695,7 +3814,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     type="button"
                                     disabled={deletingGroupId === cluster.groupId}
                                     onClick={() => onDeleteLedgerGroup(cluster)}
-                                    className="px-2.5 py-1 rounded bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-500/30 transition-colors cursor-pointer text-[11px] font-semibold inline-flex items-center gap-1 shadow-xs disabled:opacity-50 shrink-0"
+                                    className={actionBtnDanger}
                                     title={`Delete Ledger "${cluster.groupName}" and return attached bundles to available status`}
                                   >
                                     {deletingGroupId === cluster.groupId ? (
@@ -3725,7 +3844,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       setPayingGroupError(null);
                                     }}
                                     disabled={payingGroupId === cluster.groupId}
-                                    className="px-2.5 w-20 py-1 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer disabled:opacity-50 shrink-0"
+                                    className={`${actionBtnBase} bg-teal-600 hover:bg-teal-700 text-white shadow-xs`}
                                     title="Perform Cash Settlement / Mark as Paid for this completed Ledger"
                                   >
                                     {payingGroupId === cluster.groupId ? (
@@ -3735,8 +3854,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       </>
                                     ) : (
                                       <>
-                                        <Banknote className="w-3.5 h-3.5 " />
-                                        <span>Cash</span>
+                                        <Banknote className="w-3.5 h-3.5" />
+                                        <span>Pay Cash</span>
                                       </>
                                     )}
                                   </button>
@@ -3754,22 +3873,22 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                     setActionComments(groupReworkComments[cluster.groupId] || '');
                                     setActionCommentError('');
                                   }}
-                                  className="px-2.5 py-1 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/40 text-[11px] font-semibold hover:bg-amber-500/25 transition-all cursor-pointer inline-flex items-center gap-1"
+                                  className={`${actionBtnBase} bg-amber-500 hover:bg-amber-600 text-white shadow-xs`}
                                   title={`Review and action pending approval step: ${groupPendingStep}`}
                                 >
                                   <ShieldCheck className="w-3.5 h-3.5" />
-                                  <span>Review / Action</span>
+                                  <span>Review</span>
                                 </button>
                               )}
 
                               {/* Paid Badge if already settled, otherwise Waiting in CO if approved and user cannot pay */}
                               {isGroupPaid ? (
-                                <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-teal-500/10 text-teal-600 dark:text-teal-400 border border-teal-500/20 inline-flex items-center gap-1 shrink-0">
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                                <span className="h-7 px-2 rounded text-[11px] font-semibold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 shrink-0">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
                                   <span>Settled</span>
                                 </span>
                               ) : (cluster.allApproved || cluster.isCompleted) && !canBulkPay ? (
-                                <span className="px-2 py-0.5 rounded text-[12px] font-semibold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 inline-flex items-center gap-1 shrink-0" title="Waiting in Cash Office for group settlement">
+                                <span className="h-7 px-2 rounded text-[11px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-400 inline-flex items-center gap-1 shrink-0" title="Waiting in Cash Office for group settlement">
                                   <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                                   <span>Waiting in CO</span>
                                 </span>
@@ -3784,10 +3903,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       setLastActiveRowKey(`group_${cluster.groupId}`);
                                       setSelectedGroupForReport(cluster);
                                     }}
-                                    className="px-2.5 w-20 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs hover:shadow cursor-pointer shrink-0"
+                                    className={actionBtnOutline}
                                     title="Open comprehensive group financial settlement report"
                                   >
-                                    <FileText className="w-3.5 h-3.5" />
+                                    <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                                     <span>Report</span>
                                   </button>
                                 )}
@@ -3806,13 +3925,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                         );
                                       }}
                                       disabled={downloadingErpKey === `group_${cluster.groupId}`}
-                                      className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
+                                      className={actionBtnOutline}
                                       title="Download ERP Excel upload template (KGPAM)"
                                     >
                                       {downloadingErpKey === `group_${cluster.groupId}` ? (
                                         <Loader2 className="w-3 h-3 animate-spin" />
                                       ) : (
-                                        <FileSpreadsheet className="w-3 h-3" />
+                                        <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
                                       )}
                                       <span>ERP Excel</span>
                                     </button>
@@ -3828,13 +3947,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                             triggerErpCsvUpload('group', cluster.groupId);
                                           }}
                                           disabled={uploadingErpKey === `group_${cluster.groupId}`}
-                                          className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-all shadow-xs cursor-pointer disabled:opacity-50 shrink-0"
+                                          className={actionBtnOutline}
                                           title="Upload ERP References CSV (ID & Purchase Invoice)"
                                         >
                                           {uploadingErpKey === `group_${cluster.groupId}` ? (
                                             <Loader2 className="w-3 h-3 animate-spin" />
                                           ) : (
-                                            <Upload className="w-3 h-3" />
+                                            <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                                           )}
                                           <span>Upload</span>
                                         </button>

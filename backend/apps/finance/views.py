@@ -4573,7 +4573,8 @@ def _parse_optional_pk(value, field_name):
 
 class PaymentViewSet(viewsets.ModelViewSet):
     queryset = Payment.objects.all().select_related(
-        'paid_by', 'paid_by__role', 'claim', 'ledger', 'expense', 'cash_office', 'cash_office__area', 'verified_otp'
+        'paid_by', 'paid_by__role', 'collected_by', 'collected_by__role', 'claim', 'ledger', 'expense',
+        'cash_office', 'cash_office__area', 'verified_otp'
     ).order_by('-paid_at', '-payment_id')
     serializer_class = PaymentSerializer
     pagination_class = FinancePagination

@@ -483,8 +483,13 @@ export const TicketsView: React.FC = () => {
         }
     };
 
+    // Only the most recent request may update the list. Without this, a slow response for an
+    // older filter combination can arrive last and overwrite the results of the current filters.
+    const latestFetchId = useRef(0);
+
     const fetchTickets = useCallback(async (silent = false) => {
         if (!token) return;
+        const fetchId = ++latestFetchId.current;
         if (!silent) setLoading(true);
         try {
             const query = new URLSearchParams();
@@ -508,6 +513,7 @@ export const TicketsView: React.FC = () => {
             });
             if (response.ok) {
                 const data = await response.json();
+                if (fetchId !== latestFetchId.current) return; // superseded by a newer request
                 if (Array.isArray(data)) {
                     setTickets(data);
                     setTotalCount(data.length);
@@ -515,11 +521,15 @@ export const TicketsView: React.FC = () => {
                     setTickets(data.results);
                     setTotalCount(data.count ?? data.results.length);
                 }
+            } else if (response.status === 404 && page > 1) {
+                // "Invalid page": the result set shrank (filters changed / tickets moved) and the
+                // current page no longer exists. Go back to page 1 instead of showing stale rows.
+                if (fetchId === latestFetchId.current) setPage(1);
             }
         } catch (err) {
             console.error('Failed to load tickets', err);
         } finally {
-            if (!silent) setLoading(false);
+            if (!silent && fetchId === latestFetchId.current) setLoading(false);
         }
     }, [token, page, pageSize, debouncedSearch, filterStore, filterDept, filterSubDept, filterStatus, filterPriority, filterWorker, fromDate, toDate, dateType]);
 

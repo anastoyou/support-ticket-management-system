@@ -1396,10 +1396,45 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
 class AuditEventSerializer(serializers.ModelSerializer):
     actor_username = serializers.CharField(
         source='actor.username', read_only=True)
+    actor_full_name = serializers.SerializerMethodField()
+    actor_role = serializers.SerializerMethodField()
+    step_names = serializers.SerializerMethodField()
 
     class Meta:
         model = AuditEvent
         fields = '__all__'
+
+    def get_actor_full_name(self, obj):
+        actor = getattr(obj, 'actor', None)
+        if not actor:
+            return None
+        return getattr(actor, 'full_name', None) or actor.username
+
+    def get_actor_role(self, obj):
+        actor = getattr(obj, 'actor', None)
+        role = getattr(actor, 'role', None) if actor else None
+        return getattr(role, 'role_name', None) if role else None
+
+    def get_step_names(self, obj):
+        """Resolve approval step ids referenced in the payload to readable step names."""
+        payload = obj.payload if isinstance(obj.payload, dict) else {}
+        step_map = self.context.get('approval_step_names')
+        if step_map is None:
+            step_map = {
+                s.step_id: s.step_name
+                for s in ApprovalStep.objects.only('step_id', 'step_name')
+            }
+            self.context['approval_step_names'] = step_map
+        resolved = {}
+        for key in ('step_id', 'next_step_id'):
+            raw = payload.get(key)
+            try:
+                sid = int(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                sid = None
+            if sid is not None and sid in step_map:
+                resolved[key] = step_map[sid]
+        return resolved
 
 
 class PaymentSettingsSerializer(serializers.ModelSerializer):

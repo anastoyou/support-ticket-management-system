@@ -507,9 +507,12 @@ export interface AuditEventItem {
   entity_id: string;
   action: string;
   actor_username?: string;
+  actor_full_name?: string | null;
+  actor_role?: string | null;
+  step_names?: { step_id?: string; next_step_id?: string };
   timestamp: string;
   payload?: any;
-  ip_address?: string;
+  ip_address?: string | null;
 }
 
 export interface PaymentItem {
@@ -524,6 +527,8 @@ export interface PaymentItem {
   verified_otp?: number | null;
   paid_by_username?: string;
   paid_by_detail?: { id: number; username: string; full_name?: string } | null;
+  collected_by_detail?: { id: number; username: string; full_name?: string } | null;
+  expense?: number | null;
   paid_at: string;
   recipient_name?: string;
   receipt_image?: string | null;

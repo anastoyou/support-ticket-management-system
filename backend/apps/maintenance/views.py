@@ -3,6 +3,7 @@ from rest_framework import viewsets, exceptions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from django.utils import timezone
+from django.utils.dateparse import parse_date, parse_datetime
 from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
@@ -269,14 +270,21 @@ class TicketViewSet(viewsets.ModelViewSet):
                 Q(store__short_code__iexact=store_str)
             )
 
-        department = params.get('department')
+        # Non-numeric ids (e.g. a hand-edited URL) must not crash the query: they match nothing.
+        department = (params.get('department') or '').strip()
         if department:
-            queryset = queryset.filter(department_id=department)
+            if department.isdigit():
+                queryset = queryset.filter(department_id=department)
+            else:
+                queryset = queryset.none()
 
-        sub_department = params.get('sub_department')
+        sub_department = (params.get('sub_department') or '').strip()
         if sub_department:
-            queryset = queryset.filter(
-                nature__sub_department_id=sub_department)
+            if sub_department.isdigit():
+                queryset = queryset.filter(
+                    nature__sub_department_id=sub_department)
+            else:
+                queryset = queryset.none()
 
         status = params.get('status')
         if status:
@@ -297,19 +305,40 @@ class TicketViewSet(viewsets.ModelViewSet):
             else:
                 queryset = queryset.filter(priority__priority_name=priority)
 
-        worker = params.get('worker')
+        worker = (params.get('worker') or '').strip()
         if worker:
-            queryset = queryset.filter(
-                allocations__worker_id=worker).distinct()
+            if worker.isdigit():
+                queryset = queryset.filter(
+                    allocations__worker_id=worker).distinct()
+            else:
+                queryset = queryset.none()
 
-        from_date = params.get('from_date')
-        to_date = params.get('to_date')
+        # Normalise date params: invalid values are ignored instead of raising a 500, and
+        # date-only values are zero-padded to YYYY-MM-DD so the end-of-day handling below
+        # always applies (e.g. "2026-12-1" would otherwise exclude the whole last day).
+        def _clean_date_param(value):
+            value = (value or '').strip()
+            if not value:
+                return None
+            try:
+                as_date = parse_date(value)
+                if as_date:
+                    return as_date.isoformat()
+                if parse_datetime(value):
+                    return value
+            except ValueError:
+                pass
+            return None
+
+        from_date = _clean_date_param(params.get('from_date'))
+        to_date = _clean_date_param(params.get('to_date'))
         date_type = (params.get('date_type') or 'created').lower().strip()
 
         if from_date or to_date:
             to_date_val = to_date
             if to_date_val and len(to_date_val) == 10:
-                to_date_val = f"{to_date_val} 23:59:59"
+                # Include the entire last day (no 1-second gap before midnight).
+                to_date_val = f"{to_date_val} 23:59:59.999999"
 
             if date_type in ('open', 'approved'):
                 if from_date and to_date_val:
