@@ -1,466 +1,278 @@
+import { useEffect, useRef, useState } from "react";
+import { useSelector } from "react-redux";
+import { Mic, Square, Save, Trash2, Loader2, Languages } from "lucide-react";
+import type { RootState } from "./store";
 
-import React, { useEffect, useRef, useState } from "react";
-import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { toBlobURL } from "@ffmpeg/util";
+type Entry = {
+    id: string;
+    createdAt: string;
+    duration: number;
+    language: string;
+    original: string;
+    english: string;
+    audioUrl?: string; // only exists during the session
+};
 
-type MediaData = {
-    file: File;
-    preview: string;
-    type: "image" | "video";
+type SavedEntry = Omit<Entry, "audioUrl">;
+
+const STORAGE_KEY = "speech_saved_entries";
+const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000/api";
+
+const loadSaved = (): SavedEntry[] => {
+    try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    } catch {
+        return [];
+    }
 };
 
 export default function Test() {
-    const ffmpegRef = useRef<FFmpeg>(new FFmpeg());
-    const videoRef = useRef<HTMLVideoElement>(null);
+    const { token } = useSelector((state: RootState) => state.auth);
 
-    const [media, setMedia] = useState<MediaData | null>(null);
-    const [watermark, setWatermark] = useState("© My Brand");
-    const [opacity, setOpacity] = useState(0.6);
-    const [fontSize, setFontSize] = useState(48);
+    const recorderRef = useRef<MediaRecorder | null>(null);
+    const streamRef = useRef<MediaStream | null>(null);
+    const chunksRef = useRef<Blob[]>([]);
+    const startedAtRef = useRef(0);
+    const timerRef = useRef<number | null>(null);
 
-    const [loaded, setLoaded] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [processing, setProcessing] = useState(false);
-    const [progress, setProgress] = useState(0);
-    const [status, setStatus] = useState("");
+    const [recording, setRecording] = useState(false);
+    const [seconds, setSeconds] = useState(0);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState("");
+
+    const [current, setCurrent] = useState<Entry | null>(null);
+    const [history, setHistory] = useState<Entry[]>([]); // session history
+    const [saved, setSaved] = useState<SavedEntry[]>(loadSaved); // localStorage
 
     useEffect(() => {
         return () => {
-            if (media?.preview) {
-                URL.revokeObjectURL(media.preview);
-            }
+            if (timerRef.current) clearInterval(timerRef.current);
+            streamRef.current?.getTracks().forEach((t) => t.stop());
         };
-    }, [media]);
+    }, []);
 
-    // Upload JPG, PNG or MP4
-    const handleUpload = (
-        e: React.ChangeEvent<HTMLInputElement>
-    ) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
+    // Send audio to the local backend (faster-whisper, model stored in backend/models)
+    const transcribe = async (blob: Blob) => {
+        const form = new FormData();
+        form.append("audio", blob, "recording.webm");
 
-        const ext = file.name.split(".").pop()?.toLowerCase();
-
-        const isImage = ["jpg", "jpeg", "png"].includes(ext || "");
-        const isVideo = ext === "mp4";
-
-        if (!isImage && !isVideo) {
-            setStatus("Only JPG, PNG and MP4 files are supported.");
-            e.target.value = "";
-            return;
-        }
-
-        setMedia({
-            file,
-            preview: URL.createObjectURL(file),
-            type: isVideo ? "video" : "image",
+        const res = await fetch(`${API_URL}/common/speech/transcribe/`, {
+            method: "POST",
+            headers: { Authorization: `Token ${token}` },
+            body: form,
         });
-
-        setProgress(0);
-        setStatus("");
-        e.target.value = "";
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || `Server error ${res.status}`);
+        return data as { language: string; original: string; english: string };
     };
 
-    // Load FFmpeg only when processing video
-    const loadFFmpeg = async () => {
-        const ffmpeg = ffmpegRef.current;
-
-        if (loaded || ffmpeg.loaded) {
-            setLoaded(true);
-            return;
-        }
-
-        setLoading(true);
-        setStatus("Loading video processing engine...");
-
+    const startRecording = async () => {
+        setError("");
         try {
-            const baseURL =
-                "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            streamRef.current = stream;
 
-            ffmpeg.on("log", ({ message }) => {
-                console.log("[FFmpeg]", message);
-            });
+            const recorder = new MediaRecorder(stream);
+            chunksRef.current = [];
+            recorder.ondataavailable = (e) => e.data.size && chunksRef.current.push(e.data);
+            recorder.onstop = handleStop;
 
-            ffmpeg.on("progress", ({ progress }) => {
-                if (Number.isFinite(progress)) {
-                    setProgress(Math.min(100, Math.round(progress * 100)));
-                }
-            });
-
-            await ffmpeg.load({
-                coreURL: await toBlobURL(
-                    `${baseURL}/ffmpeg-core.js`,
-                    "text/javascript"
-                ),
-                wasmURL: await toBlobURL(
-                    `${baseURL}/ffmpeg-core.wasm`,
-                    "application/wasm"
-                ),
-            });
-
-            setLoaded(true);
-            setStatus("Video engine ready.");
-        } catch (error) {
-            console.error("FFmpeg load error:", error);
-            throw error;
-        } finally {
-            setLoading(false);
+            recorderRef.current = recorder;
+            recorder.start();
+            startedAtRef.current = Date.now();
+            setSeconds(0);
+            timerRef.current = window.setInterval(
+                () => setSeconds(Math.round((Date.now() - startedAtRef.current) / 1000)),
+                250
+            );
+            setRecording(true);
+        } catch {
+            setError("Microphone access was denied or is not available.");
         }
     };
 
-    // Create transparent full-size watermark canvas
-    const createWatermark = async (
-        width: number,
-        height: number
-    ): Promise<Blob> => {
-        const canvas = document.createElement("canvas");
-
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext("2d");
-
-        if (!ctx) {
-            throw new Error("Canvas is not supported.");
-        }
-
-        const margin = Math.max(25, Math.round(width * 0.025));
-
-        ctx.globalAlpha = opacity;
-        ctx.font = `bold ${fontSize}px Arial`;
-        ctx.fillStyle = "#ffffff";
-        ctx.textAlign = "right";
-        ctx.textBaseline = "bottom";
-
-        ctx.shadowColor = "#000000";
-        ctx.shadowBlur = 5;
-
-        ctx.fillText(
-            watermark,
-            width - margin,
-            height - margin,
-            width * 0.85
-        );
-
-        return new Promise((resolve, reject) => {
-            canvas.toBlob((blob) => {
-                if (blob) resolve(blob);
-                else reject(new Error("Watermark canvas failed."));
-            }, "image/png");
-        });
+    const stopRecording = () => {
+        recorderRef.current?.stop();
+        streamRef.current?.getTracks().forEach((t) => t.stop());
+        if (timerRef.current) clearInterval(timerRef.current);
+        setRecording(false);
     };
 
-    // Download generated media
-    const downloadFile = (blob: Blob, filename: string) => {
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-
-        link.href = url;
-        link.download = filename;
-
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-
-        setTimeout(() => URL.revokeObjectURL(url), 2000);
-    };
-
-    // Image watermark using native Canvas
-    const processImage = async () => {
-        if (!media) return;
-
-        const image = new Image();
-        image.src = media.preview;
-
-        await image.decode();
-
-        const canvas = document.createElement("canvas");
-
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-
-        const ctx = canvas.getContext("2d");
-
-        if (!ctx) throw new Error("Canvas is not supported.");
-
-        ctx.drawImage(image, 0, 0);
-
-        const watermarkBlob = await createWatermark(
-            canvas.width,
-            canvas.height
-        );
-
-        const watermarkImage = new Image();
-        watermarkImage.src = URL.createObjectURL(watermarkBlob);
-
+    const handleStop = async () => {
+        const blob = new Blob(chunksRef.current, { type: recorderRef.current?.mimeType || "audio/webm" });
+        const duration = Math.round((Date.now() - startedAtRef.current) / 1000);
+        setBusy(true);
         try {
-            await watermarkImage.decode();
-
-            ctx.drawImage(watermarkImage, 0, 0);
+            const result = await transcribe(blob);
+            const entry: Entry = {
+                id: crypto.randomUUID(),
+                createdAt: new Date().toISOString(),
+                duration,
+                language: result.language,
+                original: result.original,
+                english: result.english,
+                audioUrl: URL.createObjectURL(blob),
+            };
+            setCurrent(entry);
+            setHistory((h) => [entry, ...h]);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
         } finally {
-            URL.revokeObjectURL(watermarkImage.src);
-        }
-
-        const result = await new Promise<Blob>((resolve, reject) => {
-            canvas.toBlob(
-                (blob) => {
-                    if (blob) resolve(blob);
-                    else reject(new Error("Image export failed."));
-                },
-                "image/png"
-            );
-        });
-
-        downloadFile(result, "watermarked-image.png");
-    };
-
-    // Video watermark using FFmpeg
-    const processVideo = async () => {
-        if (!media || !videoRef.current) return;
-
-        await loadFFmpeg();
-
-        const ffmpeg = ffmpegRef.current;
-
-        const width = videoRef.current.videoWidth;
-        const height = videoRef.current.videoHeight;
-
-        if (!width || !height) {
-            throw new Error("Unable to read video dimensions.");
-        }
-
-        const inputName = "input.mp4";
-        const watermarkName = "watermark.png";
-        const outputName = "watermarked.mp4";
-
-        try {
-            setStatus("Preparing video...");
-
-            await ffmpeg.writeFile(
-                inputName,
-                new Uint8Array(await media.file.arrayBuffer())
-            );
-
-            const watermarkBlob = await createWatermark(width, height);
-
-            await ffmpeg.writeFile(
-                watermarkName,
-                new Uint8Array(await watermarkBlob.arrayBuffer())
-            );
-
-            setStatus("Applying video watermark...");
-
-            const exitCode = await ffmpeg.exec([
-                "-i", inputName,
-                "-i", watermarkName,
-                "-filter_complex",
-                "[0:v][1:v]overlay=0:0:format=auto[v]",
-                "-map", "[v]",
-                "-map", "0:a?",
-                "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-crf", "23",
-                "-pix_fmt", "yuv420p",
-                "-c:a", "aac",
-                "-b:a", "128k",
-                "-movflags", "+faststart",
-                outputName,
-            ]);
-
-            if (exitCode !== 0) {
-                throw new Error("FFmpeg could not process this video.");
-            }
-
-            const output = await ffmpeg.readFile(outputName);
-            const blobPart: BlobPart =
-                typeof output === "string" ? output : new Uint8Array(output);
-
-            const blob = new Blob([blobPart], {
-                type: "video/mp4",
-            });
-
-            downloadFile(blob, "watermarked-video.mp4");
-
-        } finally {
-            for (const filename of [
-                inputName,
-                watermarkName,
-                outputName,
-            ]) {
-                try {
-                    await ffmpeg.deleteFile(filename);
-                } catch {
-                    // Ignore files that were not created.
-                }
-            }
+            setBusy(false);
         }
     };
 
-    // Main processing function
-    const handleProcess = async () => {
-        if (!media || !watermark.trim()) return;
-
-        setProcessing(true);
-        setProgress(0);
-        setStatus("Starting...");
-
-        try {
-            if (media.type === "image") {
-                await processImage();
-            } else {
-                await processVideo();
-            }
-
-            setProgress(100);
-            setStatus("Watermarked media downloaded successfully!");
-        } catch (error) {
-            console.error("Processing error:", error);
-
-            setStatus(
-                error instanceof Error
-                    ? `Error: ${error.message}`
-                    : String(error)
-            );
-        } finally {
-            setProcessing(false);
-        }
+    const persist = (next: SavedEntry[]) => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        setSaved(next);
     };
+
+    const saveEntry = (entry: Entry) => {
+        const { audioUrl: _omit, ...plain } = entry;
+        persist([plain, ...saved.filter((s) => s.id !== entry.id)]);
+    };
+
+    const deleteSaved = (id: string) => persist(saved.filter((s) => s.id !== id));
+
+    const isSaved = (id: string) => saved.some((s) => s.id === id);
+    const fmt = (iso: string) => new Date(iso).toLocaleTimeString();
+
+    const card = "bg-surface-container border border-outline-variant rounded-xl p-4";
 
     return (
-        <div style={{
-            maxWidth: 750,
-            margin: "30px auto",
-            padding: 24,
-            border: "1px solid #ddd",
-            borderRadius: 12,
-            fontFamily: "Arial, sans-serif",
-        }}>
-            <h2>Media Watermark Studio</h2>
+        <div className="max-w-3xl mx-auto p-6 space-y-5 text-on-surface">
+            <div>
+                <h1 className="text-xl font-semibold tracking-tight">Speech to Text</h1>
+                <p className="text-xs text-on-surface-variant">
+                    Records from your microphone, auto-detects the language (English, Malayalam, Arabic, Hindi and more)
+                    and translates to English. Uses the Whisper model stored in the project backend — no paid API.
+                </p>
+            </div>
 
-            <p>Upload JPG, PNG or MP4 files.</p>
-
-            <input
-                type="file"
-                accept=".jpg,.jpeg,.png,.mp4,image/jpeg,image/png,video/mp4"
-                onChange={handleUpload}
-            />
-
-            {media && (
-                <>
-                    <div style={{ marginTop: 20 }}>
-                        {media.type === "image" ? (
-                            <img
-                                src={media.preview}
-                                alt="Preview"
-                                style={{
-                                    width: "100%",
-                                    maxHeight: 400,
-                                    objectFit: "contain",
-                                }}
-                            />
-                        ) : (
-                            <video
-                                ref={videoRef}
-                                src={media.preview}
-                                controls
-                                onLoadedMetadata={() => {
-                                    setStatus("Video ready.");
-                                }}
-                                style={{
-                                    width: "100%",
-                                    maxHeight: 400,
-                                }}
-                            />
-                        )}
-                    </div>
-
-                    <div style={{ marginTop: 20 }}>
-                        <label>Watermark text</label>
-
-                        <input
-                            value={watermark}
-                            onChange={(e) => setWatermark(e.target.value)}
-                            style={{
-                                display: "block",
-                                width: "100%",
-                                padding: 10,
-                                marginTop: 8,
-                                boxSizing: "border-box",
-                            }}
-                        />
-
-                        <p>Opacity: {opacity}</p>
-
-                        <input
-                            type="range"
-                            min={0.1}
-                            max={1}
-                            step={0.05}
-                            value={opacity}
-                            onChange={(e) => setOpacity(Number(e.target.value))}
-                            style={{ width: "100%" }}
-                        />
-
-                        <p>Font size: {fontSize}px</p>
-
-                        <input
-                            type="range"
-                            min={20}
-                            max={120}
-                            value={fontSize}
-                            onChange={(e) => setFontSize(Number(e.target.value))}
-                            style={{ width: "100%" }}
-                        />
-                    </div>
-
+            {/* Recorder */}
+            <div className={card}>
+                {!recording ? (
                     <button
-                        onClick={handleProcess}
-                        disabled={
-                            processing ||
-                            loading ||
-                            !watermark.trim() ||
-                            (media.type === "video" &&
-                                !videoRef.current?.videoWidth)
-                        }
-                        style={{
-                            width: "100%",
-                            padding: 14,
-                            marginTop: 20,
-                            background: "#2563eb",
-                            color: "white",
-                            border: 0,
-                            borderRadius: 8,
-                            cursor: "pointer",
-                        }}
+                        onClick={startRecording}
+                        disabled={busy}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-on-primary text-sm font-medium disabled:opacity-50"
                     >
-                        {processing
-                            ? "Processing..."
-                            : "Add Watermark & Download"}
+                        <Mic size={16} /> Start recording
                     </button>
-                </>
-            )}
+                ) : (
+                    <button
+                        onClick={stopRecording}
+                        className="flex items-center gap-2 px-4 py-2 rounded-lg bg-error text-on-error text-sm font-medium"
+                    >
+                        <Square size={16} /> Stop ({seconds}s)
+                    </button>
+                )}
 
-            {(status || processing) && (
-                <div style={{ marginTop: 20 }}>
-                    <p>{status}</p>
+                {busy && (
+                    <p className="mt-3 text-xs text-on-surface-variant flex items-center gap-1">
+                        <Loader2 size={14} className="animate-spin" /> Transcribing and translating…
+                    </p>
+                )}
+                {error && (
+                    <p className="mt-3 text-xs px-3 py-2 rounded-lg bg-error-container text-on-error-container">
+                        {error}
+                    </p>
+                )}
+            </div>
 
-                    {media?.type === "video" && processing && (
-                        <div style={{
-                            height: 8,
-                            background: "#ddd",
-                            borderRadius: 10,
-                            overflow: "hidden",
-                        }}>
-                            <div style={{
-                                height: "100%",
-                                width: `${progress}%`,
-                                background: "#2563eb",
-                                transition: "width 0.2s",
-                            }} />
-                        </div>
-                    )}
+            {/* Result */}
+            {current && (
+                <div className={card}>
+                    <div className="flex items-center justify-between mb-3">
+                        <span className="text-xs font-medium text-on-surface-variant flex items-center gap-1">
+                            <Languages size={14} /> Detected: {current.language}
+                        </span>
+                        <button
+                            onClick={() => saveEntry(current)}
+                            disabled={isSaved(current.id)}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-medium disabled:opacity-50"
+                        >
+                            <Save size={14} /> {isSaved(current.id) ? "Saved" : "Save"}
+                        </button>
+                    </div>
+
+                    <p className="text-xs font-medium text-on-surface-variant">English</p>
+                    <p className="text-base mb-3 whitespace-pre-wrap">{current.english || "(no speech detected)"}</p>
+
+                    <p className="text-xs font-medium text-on-surface-variant">
+                        Original ({current.language})
+                    </p>
+                    <p className="text-sm text-on-surface-variant whitespace-pre-wrap" dir="auto">
+                        {current.original || "(no speech detected)"}
+                    </p>
                 </div>
             )}
+
+            {/* Session history */}
+            <div className={card}>
+                <h2 className="text-sm font-semibold mb-2">Session history ({history.length})</h2>
+                {history.length === 0 && (
+                    <p className="text-xs text-on-surface-variant">Recordings from this session appear here.</p>
+                )}
+                <div className="space-y-3">
+                    {history.map((h) => (
+                        <div key={h.id} className="border-t border-outline-variant pt-3">
+                            <div className="flex items-center justify-between text-xs text-on-surface-variant">
+                                <span>
+                                    {fmt(h.createdAt)} · {h.duration}s · {h.language}
+                                </span>
+
+                                ..
+                                .
+                                .
+                                .
+                                .
+                                .
+                                .
+                                .
+                                .                                <div className="flex items-center gap-3">
+                                    <button onClick={() => setCurrent(h)} className="text-primary">View</button>
+                                    <button
+                                        onClick={() => saveEntry(h)}
+                                        disabled={isSaved(h.id)}
+                                        className="text-primary disabled:opacity-50"
+                                    >
+                                        {isSaved(h.id) ? "Saved" : "Save"}
+                                    </button>
+                                </div>
+                            </div>
+                            {h.audioUrl && <audio controls src={h.audioUrl} className="w-full mt-2 h-8" />}
+                            <p className="text-sm mt-2">{h.english || h.original}</p>
+                        </div>
+                    ))}
+                </div>
+            </div>
+
+            {/* Saved in localStorage */}
+            <div className={card}>
+                <h2 className="text-sm font-semibold mb-2">Saved in local storage ({saved.length})</h2>
+                {saved.length === 0 && (
+                    <p className="text-xs text-on-surface-variant">Press Save on a result to keep it here.</p>
+                )}
+                <div className="space-y-3">
+                    {saved.map((s) => (
+                        <div key={s.id} className="border-t border-outline-variant pt-3">
+                            <div className="flex items-center justify-between text-xs text-on-surface-variant">
+                                <span>
+                                    {new Date(s.createdAt).toLocaleString()} · {s.language}
+                                </span>
+                                <button onClick={() => deleteSaved(s.id)} className="text-error" aria-label="Delete">
+                                    <Trash2 size={14} />
+                                </button>
+                            </div>
+                            <p className="text-sm mt-2 whitespace-pre-wrap">{s.original}</p>
+                            <p className="text-sm mt-1 text-on-surface-variant whitespace-pre-wrap">
+                                EN: {s.english}
+                            </p>
+                        </div>
+                    ))}
+                </div>
+            </div>
         </div>
     );
 }

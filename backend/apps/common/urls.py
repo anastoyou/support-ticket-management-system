@@ -1,5 +1,6 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
+from .speech import TranscribeView
 from .views import MediaCategoryViewSet, MediaViewSet, NotificationViewSet, SubscribePushView, UnsubscribePushView, GithubWebhookView, DashboardUpdateViewSet
 
 router = DefaultRouter()
@@ -10,6 +11,8 @@ router.register(r'dashboard-updates', DashboardUpdateViewSet, basename='dashboar
 
 urlpatterns = [
     path('', include(router.urls)),
+
+    path('speech/transcribe/', TranscribeView.as_view(), name='speech-transcribe'),
 
     path(
         'push/subscribe/',
