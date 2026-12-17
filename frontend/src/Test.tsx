@@ -2,6 +2,7 @@
 import { useSelector } from "react-redux";
 import { Mic, Square, Save, Trash2, Loader2, Languages } from "lucide-react";
 import type { RootState } from "./store";
+import { AudioInput } from '@/components/AudioInput';
 
 type Entry = {
     id: string;
@@ -42,7 +43,8 @@ export default function Test() {
     const [current, setCurrent] = useState<Entry | null>(null);
     const [history, setHistory] = useState<Entry[]>([]); // session history
     const [saved, setSaved] = useState<SavedEntry[]>(loadSaved); // localStorage
-
+    const [title, setTitle] = useState('')
+    const [remarks, setRemarks] = useState('')
     useEffect(() => {
         return () => {
             if (timerRef.current) clearInterval(timerRef.current);
@@ -253,6 +255,13 @@ export default function Test() {
                     ))}
                 </div>
             </div>
+
+
+
+
+            <AudioInput value={title} onChange={setTitle} placeholder="Title" />
+
+            <AudioInput multiline rows={3} value={remarks} onChange={setRemarks} placeholder="Remarks..." />
         </div>
     );
 }
