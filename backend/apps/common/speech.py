@@ -40,6 +40,7 @@ def _get_model():
                 size,
                 device="cpu",
                 compute_type="int8",
+                cpu_threads=int(os.getenv("WHISPER_THREADS", min(8, os.cpu_count() or 4))),
                 download_root=str(model_dir),
             )
         return _model
@@ -92,15 +93,20 @@ class TranscribeView(APIView):
             common = dict(
                 language=None,
                 multilingual=True,
-                beam_size=5,
+                beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "2")),  # 5 is ~2x slower for little gain
                 vad_filter=True,
                 condition_on_previous_text=False,
+                without_timestamps=True,
             )
             segments, info = model.transcribe(audio_data, task="transcribe", **common)
             original = " ".join(s.text.strip() for s in segments).strip()
 
-            segs, _ = model.transcribe(audio_data, task="translate", **common)
-            english = " ".join(s.text.strip() for s in segs).strip()
+            if info.language == "en":
+                # Already English: a second (translate) pass would just repeat the work.
+                english = original
+            else:
+                segs, _ = model.transcribe(audio_data, task="translate", **common)
+                english = " ".join(s.text.strip() for s in segs).strip()
 
             return Response({
                 "language_code": info.language,
