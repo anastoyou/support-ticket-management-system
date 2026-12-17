@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+﻿import { useEffect, useRef, useState } from "react";
 import { useSelector } from "react-redux";
 import { Mic, Square, Save, Trash2, Loader2, Languages } from "lucide-react";
 import type { RootState } from "./store";
@@ -8,7 +8,6 @@ type Entry = {
     createdAt: string;
     duration: number;
     language: string;
-    original: string;
     english: string;
     audioUrl?: string; // only exists during the session
 };
@@ -63,7 +62,7 @@ export default function Test() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.detail || `Server error ${res.status}`);
-        return data as { language: string; original: string; english: string };
+        return data as { language: string; english: string };
     };
 
     const startRecording = async () => {
@@ -109,7 +108,6 @@ export default function Test() {
                 createdAt: new Date().toISOString(),
                 duration,
                 language: result.language,
-                original: result.original,
                 english: result.english,
                 audioUrl: URL.createObjectURL(blob),
             };
@@ -197,14 +195,7 @@ export default function Test() {
                     </div>
 
                     <p className="text-xs font-medium text-on-surface-variant">English</p>
-                    <p className="text-base mb-3 whitespace-pre-wrap">{current.english || "(no speech detected)"}</p>
-
-                    <p className="text-xs font-medium text-on-surface-variant">
-                        Original ({current.language})
-                    </p>
-                    <p className="text-sm text-on-surface-variant whitespace-pre-wrap" dir="auto">
-                        {current.original || "(no speech detected)"}
-                    </p>
+                    <p className="text-base whitespace-pre-wrap">{current.english || "(no speech detected)"}</p>
                 </div>
             )}
 
@@ -222,15 +213,7 @@ export default function Test() {
                                     {fmt(h.createdAt)} · {h.duration}s · {h.language}
                                 </span>
 
-                                ..
-                                .
-                                .
-                                .
-                                .
-                                .
-                                .
-                                .
-                                .                                <div className="flex items-center gap-3">
+                                <div className="flex items-center gap-3">
                                     <button onClick={() => setCurrent(h)} className="text-primary">View</button>
                                     <button
                                         onClick={() => saveEntry(h)}
@@ -242,7 +225,7 @@ export default function Test() {
                                 </div>
                             </div>
                             {h.audioUrl && <audio controls src={h.audioUrl} className="w-full mt-2 h-8" />}
-                            <p className="text-sm mt-2">{h.english || h.original}</p>
+                            <p className="text-sm mt-2">{h.english}</p>
                         </div>
                     ))}
                 </div>
@@ -265,10 +248,7 @@ export default function Test() {
                                     <Trash2 size={14} />
                                 </button>
                             </div>
-                            <p className="text-sm mt-2 whitespace-pre-wrap">{s.original}</p>
-                            <p className="text-sm mt-1 text-on-surface-variant whitespace-pre-wrap">
-                                EN: {s.english}
-                            </p>
+                            <p className="text-sm mt-2 whitespace-pre-wrap">{s.english}</p>
                         </div>
                     ))}
                 </div>

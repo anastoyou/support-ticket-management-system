@@ -1,4 +1,4 @@
-"""
+﻿"""
 Local speech-to-text (Whisper via faster-whisper). No paid API, no internet at run time.
 
 The model lives inside the project at  backend/models/whisper-<size>/
@@ -98,21 +98,15 @@ class TranscribeView(APIView):
                 condition_on_previous_text=False,
                 without_timestamps=True,
             )
-            segments, info = model.transcribe(audio_data, task="transcribe", **common)
-            original = " ".join(s.text.strip() for s in segments).strip()
-
-            if info.language == "en":
-                # Already English: a second (translate) pass would just repeat the work.
-                english = original
-            else:
-                segs, _ = model.transcribe(audio_data, task="translate", **common)
-                english = " ".join(s.text.strip() for s in segs).strip()
+            # One pass only: task="translate" outputs English for any spoken language
+            # (and just transcribes when the speech is already English).
+            segs, info = model.transcribe(audio_data, task="translate", **common)
+            english = " ".join(s.text.strip() for s in segs).strip()
 
             return Response({
                 "language_code": info.language,
                 "language": LANGUAGE_NAMES.get(info.language, info.language),
                 "probability": round(info.language_probability, 3),
-                "original": original,
                 "english": english,
             })
         except ImportError:
