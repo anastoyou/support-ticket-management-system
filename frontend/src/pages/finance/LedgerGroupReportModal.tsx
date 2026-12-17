@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   X, Printer, Download, Copy, Check, FileText,
-  Boxes, Building2, User, UserCheck, Layers, CheckCircle2,
-  DollarSign, Receipt, Search, ShieldCheck, Loader2, Pencil, Store
+  Boxes, Building2, User, Layers,
+  Receipt, Search, ShieldCheck, Loader2, Pencil, Store
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import html2canvas from 'html2canvas';
@@ -55,6 +55,7 @@ interface TicketExpenseRow {
   workerId: number | string;
   workerName: string;
   workerEmployeeNo?: string;
+  isCredit: boolean;
   bundleId: number | string;
   expNo: string | number;
   ticketNo?: string;
@@ -95,6 +96,84 @@ const REPORT_SIGNATURE_TIERS = [
   { title: 'Finance', role: 'Finance Manager' },
   { title: 'CEO / CCOO / Director', role: '' },
 ] as const;
+
+const CREDIT_SUFFIX = ' [CREDIT BILLS]';
+
+// On-screen payee name; the text suffix used by print/PDF/Excel becomes a chip here
+const PayeeName: React.FC<{ name: string; isCredit: boolean }> = ({ name, isCredit }) => (
+  <span className="inline-flex items-center gap-1.5 flex-wrap">
+    <span className="whitespace-nowrap">{isCredit ? name.replace(CREDIT_SUFFIX, '') : name}</span>
+    {isCredit && (
+      <span className="px-2 py-0.5 rounded text-xs font-medium bg-secondary-container text-on-secondary-container whitespace-nowrap">
+        Credit bills
+      </span>
+    )}
+  </span>
+);
+
+const StatCard: React.FC<{ label: string; value: string | number; helper: string; icon: React.ElementType }> = ({ label, value, helper, icon: Icon }) => (
+  <div className="p-3 sm:p-4 rounded border border-outline-variant bg-surface-container min-w-0">
+    <div className="flex items-center justify-between gap-2 text-on-surface-variant">
+      <span className="text-xs font-medium">{label}</span>
+      <Icon className="w-4 h-4 shrink-0" />
+    </div>
+    <div className="text-lg sm:text-2xl font-semibold text-on-surface tabular-nums mt-1">{value}</div>
+    <div className="text-xs text-on-surface-variant mt-0.5">{helper}</div>
+  </div>
+);
+
+const OptionToggle: React.FC<{ label: string; checked: boolean; onChange: (checked: boolean) => void }> = ({ label, checked, onChange }) => (
+  <label className="flex items-center gap-2 text-xs font-medium text-on-surface cursor-pointer select-none whitespace-nowrap">
+    <input
+      type="checkbox"
+      checked={checked}
+      onChange={(e) => onChange(e.target.checked)}
+      className="w-4 h-4 rounded accent-primary cursor-pointer"
+    />
+    <span>{label}</span>
+  </label>
+);
+
+const ReportTab: React.FC<{ label: string; active: boolean; onClick: () => void; icon: React.ElementType }> = ({ label, active, onClick, icon: Icon }) => (
+  <button
+    type="button"
+    aria-pressed={active}
+    onClick={onClick}
+    className={`px-3 py-2.5 -mb-px border-b-2 text-xs font-medium flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${active
+      ? 'border-primary text-primary'
+      : 'border-transparent text-on-surface-variant hover:text-on-surface'
+      }`}
+  >
+    <Icon className="w-4 h-4" />
+    <span>{label}</span>
+  </button>
+);
+
+const ReportSectionHeader: React.FC<{ title: string; children?: React.ReactNode }> = ({ title, children }) => (
+  <div className="flex items-baseline justify-between flex-wrap gap-x-4 gap-y-1">
+    <h3 className="text-sm font-semibold text-on-surface">{title}</h3>
+    <div className="text-xs text-on-surface-variant">{children}</div>
+  </div>
+);
+
+// Resolves the office staff payee of a credit bill from the first usable candidate.
+// The prefixed id keeps credit bills separate from the same person's own worker expenses.
+const resolveCreditPayee = (...candidates: any[]): { id: string; name: string; employeeNo: string } => {
+  const userObj = candidates.find(c => c && typeof c === 'object');
+  const userId = candidates.map(c => getUserId(c)).find(id => id != null);
+  const baseName = userObj?.full_name || userObj?.username || (userId != null ? `Office Staff ${userId}` : 'Unassigned Office Staff');
+  return {
+    id: `credit-${userId ?? 'unassigned'}`,
+    name: `${baseName}${CREDIT_SUFFIX}`,
+    employeeNo: userObj?.employee_no || ''
+  };
+};
+
+// Technicians first, then credit bill payees, each alphabetical
+const comparePayees = (
+  a: { isCredit: boolean; workerName: string },
+  b: { isCredit: boolean; workerName: string }
+) => Number(a.isCredit) - Number(b.isCredit) || a.workerName.localeCompare(b.workerName);
 
 export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
   group,
@@ -477,15 +556,33 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
       const matchedBundle = (rawClaimId != null ? groupBundlesMap.get(String(rawClaimId)) : undefined)
         || (exp.expense_id != null ? expenseToBundleMap.get(exp.expense_id) : undefined);
 
-      const wObj = (typeof exp.worker === 'object' && exp.worker ? exp.worker : null)
-        || exp.worker_detail
-        || matchedBundle?.worker_detail
-        || (typeof matchedBundle?.worker === 'object' ? matchedBundle.worker : null);
+      // Credit bills are paid to the assigned office staff, not the technician who raised the expense
+      const isCredit = Boolean(exp.is_credit || matchedBundle?.is_credit_bundle);
+      let workerId: string | number;
+      let workerName: string;
+      let workerEmpNo: string;
 
-      const resolvedWorkerId = getUserId(wObj) ?? getUserId(exp.worker) ?? getUserId(matchedBundle?.worker_detail) ?? getUserId(matchedBundle?.worker);
-      const workerId = resolvedWorkerId != null ? resolvedWorkerId : 'unknown';
-      const workerName = wObj?.full_name || wObj?.username || matchedBundle?.worker_detail?.full_name || matchedBundle?.worker_detail?.username || (workerId !== 'unknown' ? `Technician ${workerId}` : 'Unknown Technician');
-      const workerEmpNo = wObj?.employee_no || matchedBundle?.worker_detail?.employee_no || '';
+      if (isCredit) {
+        const payee = resolveCreditPayee(
+          matchedBundle?.is_credit_bundle ? matchedBundle.worker_detail : null,
+          exp.credit_assigned_to_detail,
+          exp.credit_assigned_to,
+          matchedBundle?.is_credit_bundle ? matchedBundle.worker : null
+        );
+        workerId = payee.id;
+        workerName = payee.name;
+        workerEmpNo = payee.employeeNo;
+      } else {
+        const wObj = (typeof exp.worker === 'object' && exp.worker ? exp.worker : null)
+          || exp.worker_detail
+          || matchedBundle?.worker_detail
+          || (typeof matchedBundle?.worker === 'object' ? matchedBundle.worker : null);
+
+        const resolvedWorkerId = getUserId(wObj) ?? getUserId(exp.worker) ?? getUserId(matchedBundle?.worker_detail) ?? getUserId(matchedBundle?.worker);
+        workerId = resolvedWorkerId != null ? resolvedWorkerId : 'unknown';
+        workerName = wObj?.full_name || wObj?.username || matchedBundle?.worker_detail?.full_name || matchedBundle?.worker_detail?.username || (workerId !== 'unknown' ? `Technician ${workerId}` : 'Unknown Technician');
+        workerEmpNo = wObj?.employee_no || matchedBundle?.worker_detail?.employee_no || '';
+      }
 
       const rawTicket = (exp.ticket_details || (exp as any).ticket) as any;
       const ticketId = exp.ticket_details?.ticket_id ||
@@ -536,6 +633,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
           workerId,
           workerName,
           workerEmployeeNo: workerEmpNo,
+          isCredit,
           bundleId,
           expNo,
           ticketNo,
@@ -594,8 +692,10 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
 
           const wObj = bundle.worker_detail || (typeof bundle.worker === 'object' ? bundle.worker : null);
           const resolvedWorkerId = getUserId(wObj) ?? getUserId(bundle.worker);
-          const workerId = resolvedWorkerId != null ? resolvedWorkerId : 'unknown';
-          const workerName = wObj?.full_name || wObj?.username || (workerId !== 'unknown' ? `Technician ${workerId}` : 'Unknown Technician');
+          const isCredit = Boolean(bundle.is_credit_bundle);
+          const creditPayee = isCredit ? resolveCreditPayee(wObj, bundle.worker) : null;
+          const workerId = creditPayee?.id ?? resolvedWorkerId ?? 'unknown';
+          const workerName = creditPayee?.name || wObj?.full_name || wObj?.username || (workerId !== 'unknown' ? `Technician ${workerId}` : 'Unknown Technician');
           const workerEmpNo = wObj?.employee_no || '';
           const location = bundle.ticket_details?.store_name || l.store_detail?.store_name || 'General';
           const rawStoreType = (bundle.ticket_details as any)?.store_type ||
@@ -626,6 +726,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
               workerId,
               workerName,
               workerEmployeeNo: workerEmpNo,
+              isCredit,
               bundleId,
               expNo,
               ticketNo,
@@ -768,6 +869,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
       workerId: string | number;
       workerName: string;
       workerEmployeeNo?: string;
+      isCredit: boolean;
       rows: TicketExpenseRow[];
       subtotalByType: Record<string, number>;
       totalAmount: number;
@@ -782,6 +884,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
           workerId: row.workerId,
           workerName: row.workerName,
           workerEmployeeNo: row.workerEmployeeNo,
+          isCredit: row.isCredit,
           rows: [],
           subtotalByType: {},
           totalAmount: 0,
@@ -806,8 +909,12 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
       entry.locationRows = groupRowsByLocation(entry.rows, allChildExpenseColumns, isVerticalOrientation);
     }
 
-    return Array.from(map.values()).sort((a, b) => a.workerName.localeCompare(b.workerName));
+    return Array.from(map.values()).sort(comparePayees);
   }, [structuredRows, allChildExpenseColumns, isVerticalOrientation]);
+
+  const creditPayeeCount = workerGroupedRows.filter(w => w.isCredit).length;
+  const technicianCount = workerGroupedRows.length - creditPayeeCount;
+  const creditTotal = workerGroupedRows.reduce((sum, w) => sum + (w.isCredit ? w.totalAmount : 0), 0);
 
   // Overall Grand Totals for User-wise Report
   const userwiseGrandTotals = useMemo(() => {
@@ -1142,6 +1249,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
         workerId: string | number;
         workerName: string;
         workerEmployeeNo?: string;
+        isCredit: boolean;
         labourCharge: number;
         expense: number;
         total: number;
@@ -1188,6 +1296,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
           workerId: row.workerId,
           workerName: row.workerName,
           workerEmployeeNo: row.workerEmployeeNo,
+          isCredit: row.isCredit,
           labourCharge: 0,
           expense: 0,
           total: 0,
@@ -1216,7 +1325,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
 
     const list = Array.from(batchMap.values()).map(b => ({
       ...b,
-      workerList: Array.from(b.workers.values()).sort((a, b) => a.workerName.localeCompare(b.workerName))
+      workerList: Array.from(b.workers.values()).sort(comparePayees)
     })).sort((a, b) => a.section.localeCompare(b.section));
 
     const grandLabour = list.reduce((s, x) => s + x.labourCharge, 0);
@@ -1250,6 +1359,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
         workerId: w.workerId,
         workerName: w.workerName,
         workerEmployeeNo: w.workerEmployeeNo,
+        isCredit: w.isCredit,
         bundleCount: sortedBundleIds.length,
         bundleIds: sortedBundleIds,
         bundleNumbersStr,
@@ -1556,7 +1666,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
           </div>
           <div class="meta-item">
             <span>TOTAL TECHNICIANS</span>
-            <strong>${workerGroupedRows.length} Workers</strong>
+            <strong>${technicianCount} Workers${creditPayeeCount > 0 ? ` + ${creditPayeeCount} Credit` : ''}</strong>
           </div>
           <div class="meta-item">
             <span>LOCATIONS COVERED</span>
@@ -2337,9 +2447,9 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
       doc.setFont('helvetica', 'normal');
       if (isVerticalOrientation) {
         doc.setFontSize(7.5);
-        doc.text(`Techs: ${workerGroupedRows.length} | Locs: ${userwiseGrandTotals.uniqueLocationsCount} | Batches: ${dynamicLedgerBatches.length} | Tickets: ${structuredRows.length}`, 88, 30.5);
+        doc.text(`Techs: ${technicianCount}${creditPayeeCount > 0 ? ` + ${creditPayeeCount} Credit` : ''} | Locs: ${userwiseGrandTotals.uniqueLocationsCount} | Batches: ${dynamicLedgerBatches.length} | Tickets: ${structuredRows.length}`, 88, 30.5);
       } else {
-        doc.text(`Technicians: ${workerGroupedRows.length}   |   Locations: ${userwiseGrandTotals.uniqueLocationsCount}   |   Batches: ${dynamicLedgerBatches.length}   |   Tickets: ${structuredRows.length}`, 95, 30.5);
+        doc.text(`Technicians: ${technicianCount}${creditPayeeCount > 0 ? ` + ${creditPayeeCount} Credit` : ''}   |   Locations: ${userwiseGrandTotals.uniqueLocationsCount}   |   Batches: ${dynamicLedgerBatches.length}   |   Tickets: ${structuredRows.length}`, 95, 30.5);
       }
 
       const appendPdfSignatures = () => {
@@ -3778,19 +3888,20 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
 
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
-      <div className="bg-surface-container border border-outline-variant rounded max-w-7xl w-full shadow-2xl overflow-hidden flex flex-col h-full max-h-[94dvh] print:max-h-none print:shadow-none print:border-0 print:p-0">
+    <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center sm:p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Report for ${currentGroupName}`}
+        className="bg-surface-container border border-outline-variant sm:rounded max-w-7xl w-full shadow-xl overflow-hidden flex flex-col h-dvh sm:h-full sm:max-h-[94dvh]"
+      >
 
         {/* MODAL HEADER */}
-        <div className="px-5 py-3.5 border-b border-outline-variant bg-surface-container-low flex items-center justify-between flex-wrap gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
-              <FileText className="w-5 h-5" />
-            </div>
-            <div>
-
+        <div className="px-4 sm:px-5 py-3 flex items-start sm:items-center justify-between gap-3 shrink-0">
+          <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="min-w-0">
               {isEditingName ? (
-                <div className="mt-1 flex flex-col gap-1">
+                <div className="flex flex-col gap-1">
                   <div className="flex items-center gap-1.5">
                     <input
                       type="text"
@@ -3809,14 +3920,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                       }}
                       disabled={isSavingName}
                       autoFocus
-                      className="px-2.5 py-1 text-sm font-semibold rounded border border-primary bg-surface-container-low text-on-surface focus:outline-none focus:ring-1 focus:ring-primary w-64 sm:w-80 shadow-2xs"
+                      className="px-3 py-1.5 text-sm font-medium rounded border border-outline bg-surface-container text-on-surface focus:outline-none focus:border-primary w-full sm:w-80"
                       placeholder="Enter new group name..."
                     />
                     <button
                       type="button"
                       onClick={handleSaveGroupName}
                       disabled={isSavingName}
-                      className="px-2.5 py-1 rounded bg-primary text-on-primary text-xs font-semibold hover:bg-primary/90 transition-colors flex items-center gap-1 disabled:opacity-50 cursor-pointer shadow-xs"
+                      className="px-3 py-2 rounded bg-primary hover:bg-primary-container text-on-primary text-xs font-medium transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                       title="Save Group Name"
                     >
                       {isSavingName ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
@@ -3832,19 +3943,20 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                       disabled={isSavingName}
                       className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
                       title="Cancel"
+                      aria-label="Cancel rename"
                     >
                       <X className="w-4 h-4" />
                     </button>
                   </div>
                   {nameError && (
-                    <span className="text-[11px] text-rose-500 font-medium">
+                    <span className="text-xs text-error font-medium">
                       {nameError}
                     </span>
                   )}
                 </div>
               ) : (
-                <div className="flex items-center gap-2 mt-0.5 group">
-                  <h2 className="text-base sm:text-lg font-bold text-on-surface">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-lg sm:text-xl font-semibold tracking-tight text-on-surface truncate">
                     {currentGroupName}
                   </h2>
                   <button
@@ -3854,317 +3966,179 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                       setNameError(null);
                       setIsEditingName(true);
                     }}
-                    className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-primary transition-colors cursor-pointer opacity-80 hover:opacity-100"
-                    title="Rename Ledger Group"
+                    className="p-1 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
+                    title="Rename ledger group"
+                    aria-label="Rename ledger group"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono text-on-surface-variant font-medium">
-                  Ledger - {group.groupId}
-                </span>
-              </div>
+              <p className="text-xs text-on-surface-variant mt-0.5">
+                Ledger group {group.groupId} · {group.approvedCount} of {group.totalCount} ledgers approved
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleExportMultiSheetExcel}
+                className="border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium px-3 py-2 rounded flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                title="Download the report as an Excel workbook"
+              >
+                <Download className="w-4 h-4" />
+                <span>Excel</span>
+              </button>
+              <button
+                type="button"
+                disabled={isCapturing}
+                onClick={() => handleDownloadPdf()}
+                className="border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium px-3 py-2 rounded flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                title="Download the current report as a PDF"
+              >
+                {isCapturing ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
+                disabled={isCapturing}
+                onClick={() => handlePrintProfessionalReport()}
+                className="bg-primary hover:bg-primary-container text-on-primary text-xs font-medium px-3 py-2 rounded flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                title="Print the current report"
+              >
+                {isCapturing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
+                <span>Print</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 print:hidden">
-            {/* Global Vertical (Portrait) Orientation Checkbox */}
-            <label className="flex items-center gap-2 px-2.5 py-1.5 rounded bg-surface-container border border-outline-variant text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-              <input
-                type="checkbox"
-                checked={groupByLocation}
-                onChange={(e) => setGroupByLocation(e.target.checked)}
-                className="w-4 h-4 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-              />
-              <Building2 className="w-3.5 h-3.5 text-primary" />
-              <span>Group by Location</span>
-            </label>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close report"
+            className="p-1.5 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
-            {/* Ledger Batch vs Store Type Grouping Switcher in Header */}
-            {/* <div className="flex items-center bg-surface-container border border-outline-variant rounded p-0.5 shadow-2xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('storewise');
-                  setStoreReportGrouping('batch');
-                }}
-                className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'storewise' && storeReportGrouping === 'batch'
-                  ? 'bg-primary text-on-primary shadow-xs'
-                  : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                title="Group report by Ledger Batch"
-              >
-                <Boxes className="w-3.5 h-3.5" />
-                <span>By Ledger Batch</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('storewise');
-                  setStoreReportGrouping('store_type');
-                }}
-                className={`px-2.5 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'storewise' && storeReportGrouping === 'store_type'
-                  ? 'bg-primary text-on-primary shadow-xs'
-                  : 'text-on-surface-variant hover:text-on-surface'
-                  }`}
-                title="Group report by Store Type"
-              >
-                <Store className="w-3.5 h-3.5" />
-                <span>By Store Type</span>
-              </button>
-            </div> */}
+        {/* REPORT VIEW TABS */}
+        <div className="px-4 sm:px-5 border-b border-outline-variant flex items-center gap-1 overflow-x-auto overflow-y-hidden scrollbar-thin shrink-0">
+          <Can permission={['finance.worker_wise_settlement', 'reports.can_generate_report'] as any}>
+            <ReportTab
+              label="Worker settlement"
+              icon={User}
+              active={activeTab === 'userwise'}
+              onClick={() => setActiveTab('userwise')}
+            />
+          </Can>
+          <Can permission={['finance.location_wise_expenses', 'reports.can_generate_report'] as any}>
+            <ReportTab
+              label="By ledger batch"
+              icon={Boxes}
+              active={activeTab === 'storewise' && storeReportGrouping === 'batch'}
+              onClick={() => {
+                setActiveTab('storewise');
+                setStoreReportGrouping('batch');
+              }}
+            />
+          </Can>
+          <Can permission={['finance.location_wise_expenses', 'reports.can_generate_report'] as any}>
+            <ReportTab
+              label="By store type"
+              icon={Store}
+              active={activeTab === 'storewise' && storeReportGrouping === 'store_type'}
+              onClick={() => {
+                setActiveTab('storewise');
+                setStoreReportGrouping('store_type');
+              }}
+            />
+          </Can>
+        </div>
 
+        {/* REPORT OPTIONS */}
+        <div className="px-4 sm:px-5 py-2 border-b border-outline-variant bg-surface-container-low flex items-center flex-wrap gap-x-5 gap-y-2 shrink-0">
+          {activeTab === 'userwise' ? (
+            <>
+              <OptionToggle label="Summary" checked={showWorkerSummary} onChange={setShowWorkerSummary} />
+              <OptionToggle label="Detailed statement" checked={showWorkerDetailed} onChange={setShowWorkerDetailed} />
+            </>
+          ) : storeReportGrouping === 'batch' && (
+            <OptionToggle label="Workers in summary" checked={showWorkerDetailsInSummary} onChange={setShowWorkerDetailsInSummary} />
+          )}
+          <OptionToggle label="Group by location" checked={groupByLocation} onChange={setGroupByLocation} />
 
-
-            {activeTab === 'userwise' ? (
-              <>
-                {/* <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-                  <input
-                    type="checkbox"
-                    checked={showWorkerSummary}
-                    onChange={(e) => setShowWorkerSummary(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-                  />
-                  <UserCheck className="w-3.5 h-3.5 text-primary" />
-                  <span>Worker Summary Report</span>
-                </label>
-
-                <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-                  <input
-                    type="checkbox"
-                    checked={showWorkerDetailed}
-                    onChange={(e) => setShowWorkerDetailed(e.target.checked)}
-                    className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-                  />
-                  <FileText className="w-3.5 h-3.5 text-primary" />
-                  <span>Worker Wise Detailed Statement</span>
-                </label> */}
-              </>
-            ) : (
-              <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-                <input
-                  type="checkbox"
-                  checked={showWorkerDetailsInSummary}
-                  onChange={(e) => setShowWorkerDetailsInSummary(e.target.checked)}
-                  className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-                />
-                <UserCheck className="w-3.5 h-3.5 text-primary" />
-                <span>Worker Details in Summary</span>
-              </label>
-            )}
-
-            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs mr-1">
-              <input
-                type="checkbox"
-                checked={isVerticalOrientation}
-                onChange={(e) => setIsVerticalOrientation(e.target.checked)}
-                className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-              />
-              <FileText className="w-3.5 h-3.5 text-primary" />
-              <span>Vertical Orientation</span>
-            </label>
-
-            {/* <button
-              onClick={handleCopySummary}
-              className="px-3 py-1.5 rounded border border-outline text-xs font-medium text-on-surface hover:bg-surface-container-high transition-colors flex items-center gap-1.5 cursor-pointer shadow-2xs"
-              title="Copy summary to clipboard"
-            >
-              {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5 text-on-surface-variant" />}
-              <span>{copied ? 'Copied!' : 'Copy'}</span>
-            </button> */}
-
-            <button
-              onClick={handleExportMultiSheetExcel}
-              className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs hover:shadow cursor-pointer"
-              title="Download exact multi-sheet weekly.xlsx Excel file"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Excel (.xlsx)</span>
-            </button>
-
-            <button
-              disabled={isCapturing}
-              onClick={() => handleDownloadPdf()}
-              className="px-3 py-1.5 rounded bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-all shadow-xs hover:shadow cursor-pointer disabled:opacity-50"
-              title="Download professional vector PDF report"
-            >
-              {isCapturing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
-              <span>PDF</span>
-            </button>
-
-            <button
-              disabled={isCapturing}
-              onClick={() => handlePrintProfessionalReport()}
-              className="px-3.5 py-1.5 rounded bg-primary text-on-primary text-xs font-semibold hover:bg-primary-container transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
-              title="Print professional formatted tabular report"
-            >
-              {isCapturing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
-              <span>Print</span>
-            </button>
-
-            <button
-              onClick={onClose}
-              className="p-1.5 rounded hover:bg-surface-container-high text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer ml-1"
-            >
-              <X className="w-5 h-5" />
-            </button>
+          <div className="flex items-center gap-2 text-xs text-on-surface-variant" role="group" aria-label="Page orientation">
+            <span>Page</span>
+            <div className="flex rounded border border-outline overflow-hidden">
+              {[{ label: 'Portrait', vertical: true }, { label: 'Landscape', vertical: false }].map(opt => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  aria-pressed={isVerticalOrientation === opt.vertical}
+                  onClick={() => setIsVerticalOrientation(opt.vertical)}
+                  className={`px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${isVerticalOrientation === opt.vertical
+                    ? 'bg-primary text-on-primary'
+                    : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
+                    }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
+
+          {activeTab === 'storewise' && (
+            <div className="relative w-full sm:w-64 sm:ml-auto">
+              <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search ticket, store or worker"
+                aria-label="Search the detailed report"
+                className="w-full bg-surface-container border border-outline text-on-surface text-xs rounded pl-8 pr-3 py-2 focus:outline-none focus:border-primary"
+              />
+            </div>
+          )}
         </div>
 
         {/* MODAL BODY */}
-        <div className="p-5 overflow-y-auto space-y-5 flex-1 bg-surface scrollbar-thin">
+        <div className="p-4 sm:p-5 overflow-y-auto space-y-6 flex-1 bg-surface scrollbar-thin">
 
           {/* Top Metric Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="p-3.5 rounded bg-surface-container border border-outline-variant shadow-2xs">
-              <div className="flex items-center justify-between text-on-surface-variant">
-                <span className="text-[11px] font-medium">Grand Settlement Total</span>
-                <DollarSign className="w-4 h-4 text-emerald-600" />
-              </div>
-              <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                KD {userwiseGrandTotals.grandTotal.toFixed(3)}
-              </div>
-              <span className="text-[10px] text-on-surface-variant mt-0.5 block font-medium">
-                {structuredRows.length} itemized ticket entries
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded bg-surface-container border border-outline-variant shadow-2xs">
-              <div className="flex items-center justify-between text-on-surface-variant">
-                <span className="text-[11px] font-medium">Locations Covered</span>
-                <Building2 className="w-4 h-4 text-primary" />
-              </div>
-              <div className="text-xl font-bold text-primary mt-1">
-                {userwiseGrandTotals.uniqueLocationsCount} Locations
-              </div>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 block font-medium">
-                Across {dynamicLedgerBatches.length} ledger batches
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded bg-surface-container border border-outline-variant shadow-2xs">
-              <div className="flex items-center justify-between text-on-surface-variant">
-                <span className="text-[11px] font-medium">Technicians Payout</span>
-                <User className="w-4 h-4 text-purple-600" />
-              </div>
-              <div className="text-xl font-bold text-on-surface mt-1">
-                {workerGroupedRows.length} Technicians
-              </div>
-              <span className="text-[10px] text-on-surface-variant mt-0.5 block">
-                {group.totalBundlesCount} worker claims
-              </span>
-            </div>
-
-            <div className="p-3.5 rounded bg-surface-container border border-outline-variant shadow-2xs">
-              <div className="flex items-center justify-between text-on-surface-variant">
-                <span className="text-[11px] font-medium">Ledger Batches</span>
-                <Boxes className="w-4 h-4 text-amber-600" />
-              </div>
-              <div className="text-xl font-bold text-on-surface mt-1">
-                {dynamicLedgerBatches.length} Batches
-              </div>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 block font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" />
-                All Batches Approved
-              </span>
-            </div>
-          </div>
-
-          {/* REPORT VIEW TABS */}
-          <div className="flex items-center justify-between flex-wrap gap-3 border-b border-outline-variant pb-2">
-            <div className="flex items-center gap-2 overflow-x-auto">
-              <Can permission={['finance.worker_wise_settlement', 'reports.can_generate_report'] as any}>
-                <button
-                  onClick={() => setActiveTab('userwise')}
-                  className={`px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'userwise'
-                    ? 'bg-primary text-on-primary shadow-2xs'
-                    : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
-                    }`}
-                >
-                  <User className="w-3.5 h-3.5" />
-                  <span>Worker-wise Settlement(For Cash Office)</span>
-                </button>
-              </Can>
-
-              <Can permission={['finance.location_wise_expenses', 'reports.can_generate_report'] as any}>
-                <button
-                  onClick={() => {
-                    setActiveTab('storewise');
-                    setStoreReportGrouping('batch');
-                  }}
-                  className={`px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'storewise' && storeReportGrouping === 'batch'
-                    ? 'bg-primary text-on-primary shadow-2xs'
-                    : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
-                    }`}
-                >
-                  <Boxes className="w-3.5 h-3.5" />
-                  <span>Expenses by Ledger Batch</span>
-                </button>
-              </Can>
-
-              <Can permission={['finance.location_wise_expenses', 'reports.can_generate_report'] as any}>
-                <button
-                  onClick={() => {
-                    setActiveTab('storewise');
-                    setStoreReportGrouping('store_type');
-                  }}
-                  className={`px-3 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${activeTab === 'storewise' && storeReportGrouping === 'store_type'
-                    ? 'bg-primary text-on-primary shadow-2xs'
-                    : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
-                    }`}
-                >
-                  <Store className="w-3.5 h-3.5" />
-                  <span>Expenses by Store Type</span>
-                </button>
-              </Can>
-            </div>
-
-            {/* Search Input, Worker View Toggles */}
-            <div className="flex items-center gap-2.5 print:hidden flex-wrap">
-              {activeTab === 'userwise' && (
-                <div className="flex items-center gap-2">
-                  <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-                    <input
-                      type="checkbox"
-                      checked={showWorkerSummary}
-                      onChange={(e) => setShowWorkerSummary(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-                    />
-                    <UserCheck className="w-3.5 h-3.5 text-primary" />
-                    <span>Worker Summary Report</span>
-                  </label>
-
-                  <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-surface-container border border-outline text-xs font-semibold text-on-surface cursor-pointer hover:bg-surface-container-high transition-colors select-none shadow-2xs">
-                    <input
-                      type="checkbox"
-                      checked={showWorkerDetailed}
-                      onChange={(e) => setShowWorkerDetailed(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded text-primary focus:ring-primary accent-primary cursor-pointer"
-                    />
-                    <FileText className="w-3.5 h-3.5 text-primary" />
-                    <span>Worker Wise Detailed Statement</span>
-                  </label>
-                </div>
-              )}
-
-              <div className="relative w-60">
-                <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant" />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Search ticket, store, worker..."
-                  className="w-full pl-8 pr-3 py-1.5 rounded border border-outline bg-surface-container text-xs text-on-surface focus:outline-none focus:border-primary"
-                />
-              </div>
-            </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <StatCard
+              label="Total settlement"
+              value={`KD ${userwiseGrandTotals.grandTotal.toFixed(3)}`}
+              helper={creditPayeeCount > 0
+                ? `Workers ${(userwiseGrandTotals.grandTotal - creditTotal).toFixed(3)} · Credit bills ${creditTotal.toFixed(3)}`
+                : `${structuredRows.length} expense entries`}
+              icon={Receipt}
+            />
+            <StatCard
+              label="Technicians"
+              value={technicianCount}
+              helper={`${creditPayeeCount > 0 ? `+ ${creditPayeeCount} credit bill ${creditPayeeCount === 1 ? 'payee' : 'payees'} · ` : ''}${group.totalBundlesCount} bundles`}
+              icon={User}
+            />
+            <StatCard
+              label="Locations"
+              value={userwiseGrandTotals.uniqueLocationsCount}
+              helper={`${dynamicStoreTypes.length} store ${dynamicStoreTypes.length === 1 ? 'type' : 'types'}`}
+              icon={Building2}
+            />
+            <StatCard
+              label="Ledger batches"
+              value={dynamicLedgerBatches.length}
+              helper={`${group.approvedCount} of ${group.totalCount} ledgers approved`}
+              icon={Boxes}
+            />
           </div>
 
           {/* HTML2CANVAS CAPTURE CONTAINER */}
-          <div ref={printAreaRef} className="space-y-4 bg-surface p-1">
+          <div ref={printAreaRef} className="space-y-4">
 
             {/* ========================================== */}
             {/* TAB 1: WEEKLY EXPENSE PAYOUT REPORT USERWISE */}
@@ -4174,69 +4148,57 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 {/* 1. FIRST SECTION: CONSOLIDATED TECHNICIAN PAYOUT STATEMENT */}
                 {showWorkerSummary && (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <span className="flex items-center gap-2">
-                        <div className="rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          <UserCheck className="w-5 h-5" />
-                        </div>
-                        {/* <FileText className="w-4 h-4" /> */}
-                        Worker Summary Report
-                      </span>
-                      <div className="flex items-center gap-3">
+                    <ReportSectionHeader title="Worker summary">
+                      Total payout KD {consolidatedUserData.grandTotal.toFixed(3)}
+                    </ReportSectionHeader>
 
-                        <span className="text-xs font-semibold px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                          Total Payout: KD {consolidatedUserData.grandTotal.toFixed(3)}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface">
-                        <thead className="bg-surface-container-high text-on-surface-variant uppercase text-[11px] font-bold tracking-wider border-b border-outline-variant">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b border-outline-variant">
                           <tr>
                             <th className="px-4 py-3 text-center w-12">SL</th>
                             <th className="px-5 py-3">Worker</th>
-                            <th className="px-4 py-3 text-center">Bundles(ID)</th>
+                            <th className="px-4 py-3 text-center">Bundles (ID)</th>
                             <th className="px-4 py-3 text-center">Tickets</th>
                             <th className="px-4 py-3 text-center">Locations</th>
-                            <th className="px-5 py-3 text-right bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">Amount to be Given (KD)</th>
+                            <th className="px-5 py-3 text-right text-on-surface">Amount to be given</th>
                             <th className="px-5 py-3 text-center w-36">Paid</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-outline-variant/60">
                           {consolidatedUserData.list.map((item) => (
                             <tr key={item.workerId || item.workerName} className="hover:bg-surface-container-high/40 transition-colors">
-                              <td className="px-4 py-3 text-center font-mono text-on-surface-variant">
+                              <td className="px-4 py-3 text-center tabular-nums text-on-surface-variant">
                                 {item.sl}
                               </td>
-                              <td className="px-5 py-3 font-semibold text-on-surface">
+                              <td className="px-5 py-3 font-semibold text-on-surface whitespace-nowrap">
                                 <div className="flex items-center gap-2.5">
                                   <User className="w-4 h-4 text-primary shrink-0" />
                                   <div>
-                                    <span className="font-bold text-on-surface">{item.workerName}</span>
+                                    <span className="font-semibold text-on-surface"><PayeeName name={item.workerName} isCredit={item.isCredit} /></span>
                                     {item.workerEmployeeNo && (
-                                      <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] bg-surface-container-high text-on-surface-variant font-mono">
+                                      <span className="ml-2 px-1.5 py-0.5 rounded text-xs bg-surface-container-high text-on-surface-variant tabular-nums">
                                         {item.workerEmployeeNo}
                                       </span>
                                     )}
                                   </div>
                                 </div>
                               </td>
-                              <td className="px-4 py-3 text-center font-mono font-medium text-on-surface">
+                              <td className="px-4 py-3 text-center tabular-nums font-medium text-on-surface">
                                 <span>{item.bundleCount}</span>
                                 {item.bundleNumbersStr && (
-                                  <span className="ml-1.5 text-[11px] font-semibold text-primary">
+                                  <span className="ml-1.5 text-xs font-semibold text-primary">
                                     ({item.bundleNumbersStr})
                                   </span>
                                 )}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono font-medium text-on-surface">
+                              <td className="px-4 py-3 text-center tabular-nums font-medium text-on-surface">
                                 {item.ticketCount}
                               </td>
-                              <td className="px-4 py-3 text-center font-mono font-medium text-on-surface">
+                              <td className="px-4 py-3 text-center tabular-nums font-medium text-on-surface">
                                 {item.locationCount}
                               </td>
-                              <td className="px-5 py-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/5 text-sm">
+                              <td className="px-5 py-3 text-right tabular-nums font-semibold text-on-surface text-sm">
                                 KD {item.totalAmount.toFixed(3)}
                               </td>
                               <td className="px-5 py-3 text-center">
@@ -4245,21 +4207,21 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                             </tr>
                           ))}
                         </tbody>
-                        <tfoot className="bg-surface-container-high font-extrabold border-t-2 border-outline-variant text-xs">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs">
                           <tr>
-                            <td colSpan={2} className="px-5 py-3.5 text-on-surface uppercase tracking-wider">
-                              GRAND TOTAL
+                            <td colSpan={2} className="px-5 py-3.5 text-on-surface">
+                              Grand total
                             </td>
-                            <td className="px-4 py-3.5 text-center font-mono text-on-surface">
+                            <td className="px-4 py-3.5 text-center tabular-nums text-on-surface">
                               {consolidatedUserData.totalBundles}
                             </td>
-                            <td className="px-4 py-3.5 text-center font-mono text-on-surface">
+                            <td className="px-4 py-3.5 text-center tabular-nums text-on-surface">
                               {consolidatedUserData.totalTickets}
                             </td>
-                            <td className="px-4 py-3.5 text-center font-mono text-on-surface">
+                            <td className="px-4 py-3.5 text-center tabular-nums text-on-surface">
                               {userwiseGrandTotals.uniqueLocationsCount}
                             </td>
-                            <td className="px-5 py-3.5 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm bg-emerald-500/15 font-black">
+                            <td className="px-5 py-3.5 text-right tabular-nums text-primary text-sm">
                               KD {consolidatedUserData.grandTotal.toFixed(3)}
                             </td>
                             <td className="px-5 py-3.5 text-center"></td>
@@ -4273,56 +4235,35 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 {/* 2. SECOND SECTION: ITEMIZED / LOCATION-GROUPED EXPENSE STATEMENT BY CATEGORIES */}
                 {showWorkerDetailed && (
                   <div className="space-y-4 pt-2">
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <span className="flex items-center gap-2">
-                        <FileText className="w-4 h-4" />
-                        Worker Wise Detailed Statement
-                        {/* - {groupByLocation ? 'Location-Grouped' : 'Itemized'} */}
-                      </span>
-                      <div className="flex items-center gap-3">
+                    <ReportSectionHeader title="Worker detailed statement">
+                      {groupByLocation
+                        ? `Grouped by location (${userwiseGrandTotals.uniqueLocationsCount} locations)`
+                        : 'One row per expense, so locations repeat'}
+                    </ReportSectionHeader>
 
-                        <div className="flex items-center gap-3">
-                          <div className="flex items-center gap-3">
-
-                            <span
-                              className={
-                                groupByLocation
-                                  ? "text-[11px] font-normal text-on-surface-variant"
-                                  : "text-[10px] font-normal text-red-600 animate-pulse"
-                              }
-                            >
-                              {groupByLocation
-                                ? `Grouped by location (${userwiseGrandTotals.uniqueLocationsCount} locations)`
-                                : "⚠ Location Will Be repeated"}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <div className="border border-outline-variant rounded overflow-auto max-h-[65dvh] scrollbar-thin bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface border-collapse">
-                        <thead className="bg-surface-container-high text-on-surface-variant text-[11px] font-bold border-b-2 border-outline-variant sticky top-0 z-10">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b border-outline-variant sticky top-0 z-10">
                           <tr>
                             {groupByLocation ? (
                               <>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center bg-surface-container-low font-bold">Worker</th>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-bold">SL</th>
-                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-bold min-w-[150px]">TICKET -NO</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-bold">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">SUMMARY[Exp]</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center bg-surface-container-low font-semibold">Worker</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-semibold">SL</th>
+                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-semibold min-w-[150px]">Ticket no.</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-semibold">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Summary</th>
                               </>
                             ) : (
                               <>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center bg-surface-container-low font-bold">Worker</th>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SLNo</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">BUNDLE ID</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">TICKET -NO</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">ISSUE TITLE</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ledger Group</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center bg-surface-container-low font-semibold">Worker</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SL</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">Bundle</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ticket no.</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">Issue</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ledger batch</th>
                               </>
                             )}
 
@@ -4331,14 +4272,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               <th
                                 key={cat.parentName}
                                 colSpan={cat.children.length}
-                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-lowest font-bold text-primary dark:text-primary-container uppercase tracking-wider text-[10px]"
+                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-low font-medium text-on-surface"
                               >
                                 {cat.parentName}
                               </th>
                             ))}
 
-                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-bold bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">
-                              TOTAL
+                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-semibold text-on-surface">
+                              Total
                             </th>
                           </tr>
 
@@ -4348,7 +4289,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               cat.children.map(child => (
                                 <th
                                   key={`${cat.parentName}_${child}`}
-                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-[10px] text-on-surface-variant whitespace-nowrap"
+                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-xs text-on-surface-variant whitespace-nowrap"
                                 >
                                   {child}
                                 </th>
@@ -4373,20 +4314,20 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       {locIdx === 0 && (
                                         <td
                                           rowSpan={wGroup.locationRows.length}
-                                          className="px-3 py-2.5 font-bold text-on-surface border-r border-outline-variant bg-surface-container-lowest align-top"
+                                          className="px-3 py-2.5 font-semibold text-on-surface border-r border-outline-variant bg-surface-container-lowest align-top"
                                         >
                                           <div className="sticky top-12 space-y-0.5">
-                                            <span className="font-semibold text-primary">{wGroup.workerName}</span>
+                                            <span className="font-semibold text-primary"><PayeeName name={wGroup.workerName} isCredit={wGroup.isCredit} /></span>
                                             {wGroup.workerEmployeeNo && (
-                                              <span className="block text-[10px] font-mono text-on-surface-variant">{wGroup.workerEmployeeNo}</span>
+                                              <span className="block text-xs tabular-nums text-on-surface-variant">{wGroup.workerEmployeeNo}</span>
                                             )}
                                           </div>
                                         </td>
                                       )}
-                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {locIdx + 1}
                                       </td>
-                                      <td className="px-3.5 py-2.5 border-r border-outline-variant font-mono text-[11px]">
+                                      <td className="px-3.5 py-2.5 border-r border-outline-variant tabular-nums text-xs">
                                         <div className="flex flex-col gap-0.5 whitespace-nowrap font-semibold text-primary">
                                           {locRow.ticketLines && locRow.ticketLines.length > 0 ? (
                                             locRow.ticketLines.map((line, lIdx) => (
@@ -4397,16 +4338,16 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                           )}
                                         </div>
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant font-bold text-on-surface">
+                                      <td className="px-3 py-2 border-r border-outline-variant font-semibold text-on-surface">
                                         <div className="flex items-center gap-1.5">
                                           <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
                                           <span>{locRow.location}</span>
                                         </div>
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {locRow.subDeptStr || '-'}
                                       </td>
-                                      <td className="px-4 py-2 border-r border-outline-variant text-on-surface text-[11px] max-w-sm truncate" title={locRow.summary}>
+                                      <td className="px-4 py-2 border-r border-outline-variant text-on-surface text-xs max-w-sm truncate" title={locRow.summary}>
                                         <span className="font-medium text-on-surface">{locRow.summary}</span>
                                       </td>
 
@@ -4415,7 +4356,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -4426,7 +4367,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {locRow.total.toFixed(3)}
                                       </td>
                                     </tr>
@@ -4437,29 +4378,29 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       {rIdx === 0 && (
                                         <td
                                           rowSpan={wGroup.rows.length}
-                                          className="px-3 py-2.5 font-bold text-on-surface border-r border-outline-variant bg-surface-container-lowest align-top"
+                                          className="px-3 py-2.5 font-semibold text-on-surface border-r border-outline-variant bg-surface-container-lowest align-top"
                                         >
                                           <div className="sticky top-12 space-y-0.5">
-                                            <span className="font-semibold text-primary">{wGroup.workerName}</span>
+                                            <span className="font-semibold text-primary"><PayeeName name={wGroup.workerName} isCredit={wGroup.isCredit} /></span>
                                             {wGroup.workerEmployeeNo && (
-                                              <span className="block text-[10px] font-mono text-on-surface-variant">{wGroup.workerEmployeeNo}</span>
+                                              <span className="block text-xs tabular-nums text-on-surface-variant">{wGroup.workerEmployeeNo}</span>
                                             )}
                                           </div>
                                         </td>
                                       )}
-                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {rIdx + 1}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-center font-mono text-primary font-semibold text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-center tabular-nums text-primary font-semibold text-xs">
                                         #{row.bundleId}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant font-mono font-medium text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant tabular-nums font-medium text-xs whitespace-nowrap">
                                         <div className="flex flex-col">
                                           {row.ticketObj && setSelectedTicketForModal ? (
                                             <button
                                               type="button"
                                               onClick={() => setSelectedTicketForModal(row.ticketObj)}
-                                              className="text-primary hover:underline cursor-pointer font-bold text-left"
+                                              className="text-primary hover:underline cursor-pointer font-semibold text-left"
                                             >
                                               {row.expNo}
                                             </button>
@@ -4467,7 +4408,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                             <span>{row.expNo}</span>
                                           )}
                                           {row.expenseIds?.[0] && String(row.expNo) !== `EXP-${row.expenseIds[0]}` && (
-                                            <span className="text-[10px] text-on-surface-variant font-mono">
+                                            <span className="text-xs text-on-surface-variant tabular-nums">
                                               (EXP-{row.expenseIds[0]})
                                             </span>
                                           )}
@@ -4476,14 +4417,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <td className="px-3 py-2 border-r border-outline-variant font-medium text-on-surface">
                                         {row.location}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {row.subDepartment}
                                       </td>
                                       <td className="px-4 py-2 border-r border-outline-variant font-normal text-on-surface truncate max-w-xs" title={row.issueTitle}>
                                         {row.issueTitle}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
-                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-[10px] border border-outline-variant/60 font-medium">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
+                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-xs border border-outline-variant/60 font-medium whitespace-nowrap">
                                           {row.ledgerBatch}
                                         </span>
                                       </td>
@@ -4493,7 +4434,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -4504,7 +4445,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {row.total.toFixed(3)}
                                       </td>
                                     </tr>
@@ -4512,23 +4453,23 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                 )}
 
                                 {/* Worker Subtotal Row */}
-                                <tr className="bg-surface-container-high/70 font-semibold border-b-2 border-outline-variant text-[11px]">
+                                <tr className="bg-surface-container-high/70 font-semibold border-b-2 border-outline-variant text-xs">
                                   {groupByLocation ? (
                                     <>
-                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant text-right text-on-surface-variant font-bold">
+                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant text-right text-on-surface-variant font-semibold">
                                         Subtotal
                                       </td>
-                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant font-bold text-primary">
+                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant font-semibold text-primary">
                                         {wGroup.locationRows.length} Locations ({new Set(wGroup.rows.map(r => r.ticketNo || r.expNo).filter(Boolean)).size} Tickets)
                                       </td>
                                       <td colSpan={2} className="px-3 py-2 border-r border-outline-variant"></td>
                                     </>
                                   ) : (
                                     <>
-                                      <td colSpan={4} className="px-3 py-2 border-r border-outline-variant text-right text-on-surface-variant font-bold">
+                                      <td colSpan={4} className="px-3 py-2 border-r border-outline-variant text-right text-on-surface-variant font-semibold">
                                         Subtotal
                                       </td>
-                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant font-bold text-primary">
+                                      <td colSpan={2} className="px-3 py-2 border-r border-outline-variant font-semibold text-primary">
                                         {wGroup.uniqueLocationsCount} Locations ({new Set(wGroup.rows.map(r => r.ticketNo || r.expNo).filter(Boolean)).size} Tickets, {wGroup.rows.length} Expenses)
                                       </td>
                                       <td colSpan={3} className="px-3 py-2 border-r border-outline-variant"></td>
@@ -4540,14 +4481,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                     return (
                                       <td
                                         key={`subtotal_${colName}`}
-                                        className="px-2.5 py-2 text-right border-r border-outline-variant font-bold font-mono text-on-surface"
+                                        className="px-2.5 py-2 text-right border-r border-outline-variant font-semibold tabular-nums text-on-surface"
                                       >
                                         {sAmt > 0 ? sAmt.toFixed(3) : '-'}
                                       </td>
                                     );
                                   })}
 
-                                  <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10">
+                                  <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums">
                                     {wGroup.totalAmount.toFixed(3)}
                                   </td>
                                 </tr>
@@ -4557,24 +4498,24 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                         </tbody>
 
                         {/* TFOOT: GRAND TOTAL ROW */}
-                        <tfoot className="bg-surface-container-high font-bold border-t-2 border-outline-variant text-xs sticky bottom-0 z-10 shadow-lg">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs sticky bottom-0 z-10">
                           <tr className="border-t border-outline-variant">
                             {groupByLocation ? (
                               <>
-                                <td colSpan={2} className="px-4 py-3 text-on-surface font-extrabold uppercase tracking-wider">
-                                  GRAND TOTAL
+                                <td colSpan={2} className="px-4 py-3 text-on-surface font-semibold">
+                                  Grand total
                                 </td>
-                                <td colSpan={2} className="px-3 py-3 border-r border-outline-variant font-extrabold text-primary">
+                                <td colSpan={2} className="px-3 py-3 border-r border-outline-variant font-semibold text-primary">
                                   {userwiseGrandTotals.uniqueLocationsCount} Locations ({structuredRows.length} Tickets)
                                 </td>
                                 <td colSpan={2} className="px-3 py-3 border-r border-outline-variant"></td>
                               </>
                             ) : (
                               <>
-                                <td colSpan={4} className="px-4 py-3 text-on-surface font-extrabold uppercase tracking-wider">
-                                  GRAND TOTAL
+                                <td colSpan={4} className="px-4 py-3 text-on-surface font-semibold">
+                                  Grand total
                                 </td>
-                                <td className="px-3 py-3 border-r border-outline-variant font-extrabold text-primary">
+                                <td className="px-3 py-3 border-r border-outline-variant font-semibold text-primary">
                                   {userwiseGrandTotals.uniqueLocationsCount} Locations
                                 </td>
                                 <td colSpan={3} className="px-3 py-3 border-r border-outline-variant"></td>
@@ -4586,14 +4527,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               return (
                                 <td
                                   key={`grand_${colName}`}
-                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-extrabold font-mono text-on-surface"
+                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-semibold tabular-nums text-on-surface"
                                 >
                                   {gAmt > 0 ? gAmt.toFixed(3) : '-'}
                                 </td>
                               );
                             })}
 
-                            <td className="px-3.5 py-3 text-right font-extrabold text-emerald-600 dark:text-emerald-400 font-mono text-sm bg-emerald-500/15">
+                            <td className="px-3.5 py-3 text-right font-semibold text-primary tabular-nums text-sm">
                               KD {userwiseGrandTotals.grandTotal.toFixed(3)}
                             </td>
                           </tr>
@@ -4605,8 +4546,8 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
 
                 {!showWorkerSummary && !showWorkerDetailed && (
                   <div className="p-12 text-center text-on-surface-variant border border-dashed border-outline-variant rounded bg-surface-container">
-                    <p className="text-xs font-medium text-on-surface">No reports selected.</p>
-                    <p className="text-xs mt-1">Please select "Worker Summary Report" or "Worker Wise Detailed Statement" from the options above.</p>
+                    <p className="text-xs font-medium text-on-surface">No report selected</p>
+                    <p className="text-xs mt-1">Turn on Summary or Detailed statement above.</p>
                   </div>
                 )}
               </div>
@@ -4620,7 +4561,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 {/* Storewise Grouping Mode Switcher */}
                 {/* <div className="flex items-center justify-between flex-wrap gap-3 bg-surface-container-high/60 p-2.5 rounded-lg border border-outline-variant">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-on-surface flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-on-surface flex items-center gap-1.5">
                       <Layers className="w-4 h-4 text-primary" />
                       Report Grouping:
                     </span>
@@ -4629,7 +4570,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                         type="button"
                         onClick={() => setStoreReportGrouping('batch')}
                         className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${storeReportGrouping === 'batch'
-                          ? 'bg-primary text-on-primary shadow-xs'
+                          ? 'border-primary bg-primary text-on-primary'
                           : 'text-on-surface-variant hover:text-on-surface'
                           }`}
                       >
@@ -4640,7 +4581,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                         type="button"
                         onClick={() => setStoreReportGrouping('store_type')}
                         className={`px-3 py-1 rounded text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer ${storeReportGrouping === 'store_type'
-                          ? 'bg-primary text-on-primary shadow-xs'
+                          ? 'border-primary bg-primary text-on-primary'
                           : 'text-on-surface-variant hover:text-on-surface'
                           }`}
                       >
@@ -4649,7 +4590,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                       </button>
                     </div>
                   </div>
-                  <span className="text-[11px] text-on-surface-variant">
+                  <span className="text-xs text-on-surface-variant">
                     {storeReportGrouping === 'store_type'
                       ? `Categorized by ${dynamicStoreTypes.length} Store Types across all branches`
                       : `Categorized by ${dynamicLedgerBatches.length} Ledger Batches`}
@@ -4659,28 +4600,18 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 {/* 1. FIRST SHEET / SUMMARY SECTION */}
                 {storeReportGrouping === 'store_type' ? (
                   <>
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <span className="flex items-center gap-2">
-                        <div className="rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          <Store className="w-5 h-5" />
-                        </div>
-                        Store Type Summary Statement
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs font-semibold px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                          Total Payout: KD {consolidatedStoreTypeData.grandTotal.toFixed(3)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <ReportSectionHeader title="Store type summary">
+                      Total payout KD {consolidatedStoreTypeData.grandTotal.toFixed(3)}
+                    </ReportSectionHeader>
+                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface">
-                        <thead className="bg-surface-container-high text-on-surface-variant uppercase text-[11px] font-bold tracking-wider border-b border-outline-variant">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b border-outline-variant">
                           <tr>
-                            <th className="px-5 py-3">Store Type</th>
-                            <th className="px-5 py-3 text-center">Stores Count</th>
-                            <th className="px-5 py-3 text-right">Labour Charge</th>
+                            <th className="px-5 py-3">Store type</th>
+                            <th className="px-5 py-3 text-center">Stores</th>
+                            <th className="px-5 py-3 text-right">Labour charge</th>
                             <th className="px-5 py-3 text-right">Expense</th>
-                            <th className="px-5 py-3 text-right bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">Total</th>
+                            <th className="px-5 py-3 text-right text-on-surface">Total</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-outline-variant/60">
@@ -4692,38 +4623,38 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   <span>{item.storeTypeLabel}</span>
                                 </div>
                               </td>
-                              <td className="px-5 py-3 text-center font-mono font-medium text-on-surface">
-                                <span className="px-2 py-0.5 rounded bg-surface-container-highest text-[11px] font-semibold">
-                                  {item.storesCount} {item.storesCount === 1 ? 'Store' : 'Stores'}
+                              <td className="px-5 py-3 text-center tabular-nums font-medium text-on-surface">
+                                <span className="px-2 py-0.5 rounded bg-surface-container-highest text-xs font-semibold">
+                                  {item.storesCount}
                                 </span>
                               </td>
-                              <td className="px-5 py-3 text-right font-mono font-medium text-on-surface">
+                              <td className="px-5 py-3 text-right tabular-nums font-medium text-on-surface">
                                 {item.labourCharge > 0 ? item.labourCharge.toFixed(3) : '-'}
                               </td>
-                              <td className="px-5 py-3 text-right font-mono font-medium text-on-surface">
+                              <td className="px-5 py-3 text-right tabular-nums font-medium text-on-surface">
                                 {item.expense.toFixed(3)}
                               </td>
-                              <td className="px-5 py-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/5">
+                              <td className="px-5 py-3 text-right tabular-nums font-semibold text-on-surface">
                                 KD {item.total.toFixed(3)}
                               </td>
                             </tr>
                           ))}
                         </tbody>
-                        <tfoot className="bg-surface-container-high font-extrabold border-t-2 border-outline-variant text-xs">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs">
                           <tr>
-                            <td className="px-5 py-3.5 text-on-surface uppercase tracking-wider">
-                              GRAND TOTAL
+                            <td className="px-5 py-3.5 text-on-surface">
+                              Grand total
                             </td>
-                            <td className="px-5 py-3.5 text-center font-mono font-bold text-primary">
-                              {consolidatedStoreTypeData.totalStoresCount} Stores
+                            <td className="px-5 py-3.5 text-center tabular-nums font-semibold text-primary">
+                              {consolidatedStoreTypeData.totalStoresCount}
                             </td>
-                            <td className="px-5 py-3.5 text-right font-mono text-on-surface">
+                            <td className="px-5 py-3.5 text-right tabular-nums text-on-surface">
                               {consolidatedStoreTypeData.grandLabour > 0 ? consolidatedStoreTypeData.grandLabour.toFixed(3) : '-'}
                             </td>
-                            <td className="px-5 py-3.5 text-right font-mono text-on-surface">
+                            <td className="px-5 py-3.5 text-right tabular-nums text-on-surface">
                               {consolidatedStoreTypeData.grandExpense.toFixed(3)}
                             </td>
-                            <td className="px-5 py-3.5 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm bg-emerald-500/15">
+                            <td className="px-5 py-3.5 text-right tabular-nums text-primary text-sm">
                               KD {consolidatedStoreTypeData.grandTotal.toFixed(3)}
                             </td>
                           </tr>
@@ -4733,42 +4664,32 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                   </>
                 ) : (
                   <>
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <span className="flex items-center gap-2">
-                        <div className="rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          <UserCheck className="w-5 h-5" />
-                        </div>
-                        Location Summary Report
-                      </span>
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs font-semibold px-2.5 py-1 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                          Total Payout: KD {consolidatedUserData.grandTotal.toFixed(3)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <ReportSectionHeader title="Ledger batch summary">
+                      Total payout KD {consolidatedBatchData.grandTotal.toFixed(3)}
+                    </ReportSectionHeader>
+                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface border-collapse">
-                        <thead className="bg-surface-container-high text-on-surface-variant uppercase text-[11px] font-bold tracking-wider border-b-2 border-outline-variant">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b-2 border-outline-variant">
                           <tr>
-                            <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-5 py-3 border-r border-outline-variant text-left font-bold">
-                              Section (Ledger Batch)
+                            <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-5 py-3 border-r border-outline-variant text-left font-semibold">
+                              Ledger batch
                             </th>
                             {expenseColumnsHierarchy.map(cat => (
                               <th
                                 key={cat.parentName}
                                 colSpan={cat.children.length}
-                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-lowest font-bold text-primary uppercase tracking-wider text-[10px]"
+                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-low font-medium text-on-surface"
                               >
                                 {cat.parentName}
                               </th>
                             ))}
                             {consolidatedBatchData.grandUnitemized > 0.001 && (
-                              <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-3 py-2.5 text-right border-r border-outline-variant font-bold">
+                              <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-3 py-2.5 text-right border-r border-outline-variant font-semibold">
                                 Other
                               </th>
                             )}
-                            <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-5 py-3 text-right font-bold bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">
-                              TOTAL
+                            <th rowSpan={allChildExpenseColumns.length > 0 ? 2 : 1} className="px-5 py-3 text-right font-semibold text-on-surface">
+                              Total
                             </th>
                           </tr>
                           {allChildExpenseColumns.length > 0 && (
@@ -4777,7 +4698,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                 cat.children.map(child => (
                                   <th
                                     key={`${cat.parentName}_${child}`}
-                                    className="px-3 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-[10px] text-on-surface-variant whitespace-nowrap"
+                                    className="px-3 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-xs text-on-surface-variant whitespace-nowrap"
                                   >
                                     {child}
                                   </th>
@@ -4801,7 +4722,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   return (
                                     <td
                                       key={colName}
-                                      className="px-3 py-3 text-right border-r border-outline-variant font-mono font-medium text-on-surface whitespace-nowrap"
+                                      className="px-3 py-3 text-right border-r border-outline-variant tabular-nums font-medium text-on-surface whitespace-nowrap"
                                     >
                                       {amt > 0 ? (
                                         <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -4812,23 +4733,23 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   );
                                 })}
                                 {consolidatedBatchData.grandUnitemized > 0.001 && (
-                                  <td className="px-3 py-3 text-right border-r border-outline-variant font-mono font-medium text-on-surface whitespace-nowrap">
+                                  <td className="px-3 py-3 text-right border-r border-outline-variant tabular-nums font-medium text-on-surface whitespace-nowrap">
                                     {item.unitemizedAmount > 0.001 ? item.unitemizedAmount.toFixed(3) : '-'}
                                   </td>
                                 )}
-                                <td className="px-5 py-3 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-500/5 whitespace-nowrap">
+                                <td className="px-5 py-3 text-right tabular-nums font-semibold text-on-surface whitespace-nowrap">
                                   KD {item.total.toFixed(3)}
                                 </td>
                               </tr>
                               {showWorkerDetailsInSummary && item.workerList && item.workerList.map((w) => (
-                                <tr key={`${item.section}_${w.workerId || w.workerName}`} className="bg-surface-container-lowest/50 hover:bg-surface-container-high/30 transition-colors text-[11px]">
+                                <tr key={`${item.section}_${w.workerId || w.workerName}`} className="bg-surface-container-lowest/50 hover:bg-surface-container-high/30 transition-colors text-xs">
                                   <td className="px-5 py-2 pl-11 text-on-surface border-r border-outline-variant">
                                     <div className="flex items-center gap-2">
-                                      <span className="text-primary font-bold">•</span>
+                                      <span className="text-primary font-semibold">•</span>
                                       <User className="w-3.5 h-3.5 text-primary/70 shrink-0" />
-                                      <span className="font-semibold text-on-surface">{w.workerName}</span>
+                                      <span className="font-semibold text-on-surface"><PayeeName name={w.workerName} isCredit={w.isCredit} /></span>
                                       {w.workerEmployeeNo && (
-                                        <span className="text-[10px] text-on-surface-variant font-mono">({w.workerEmployeeNo})</span>
+                                        <span className="text-xs text-on-surface-variant tabular-nums">({w.workerEmployeeNo})</span>
                                       )}
                                     </div>
                                   </td>
@@ -4837,18 +4758,18 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                     return (
                                       <td
                                         key={colName}
-                                        className="px-3 py-2 text-right border-r border-outline-variant font-mono text-on-surface-variant whitespace-nowrap"
+                                        className="px-3 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface-variant whitespace-nowrap"
                                       >
                                         {wAmt > 0 ? wAmt.toFixed(3) : <span className="text-on-surface-variant/40">-</span>}
                                       </td>
                                     );
                                   })}
                                   {consolidatedBatchData.grandUnitemized > 0.001 && (
-                                    <td className="px-3 py-2 text-right border-r border-outline-variant font-mono text-on-surface-variant whitespace-nowrap">
+                                    <td className="px-3 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface-variant whitespace-nowrap">
                                       {w.unitemizedAmount > 0.001 ? w.unitemizedAmount.toFixed(3) : '-'}
                                     </td>
                                   )}
-                                  <td className="px-5 py-2 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-500/5 whitespace-nowrap">
+                                  <td className="px-5 py-2 text-right tabular-nums font-semibold text-on-surface whitespace-nowrap">
                                     KD {w.total.toFixed(3)}
                                   </td>
                                 </tr>
@@ -4856,28 +4777,28 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                             </React.Fragment>
                           ))}
                         </tbody>
-                        <tfoot className="bg-surface-container-high font-extrabold border-t-2 border-outline-variant text-xs">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs">
                           <tr>
-                            <td className="px-5 py-3.5 text-on-surface uppercase tracking-wider border-r border-outline-variant">
-                              GRAND TOTAL
+                            <td className="px-5 py-3.5 text-on-surface border-r border-outline-variant">
+                              Grand total
                             </td>
                             {allChildExpenseColumns.map(colName => {
                               const gAmt = consolidatedBatchData.grandAmountsByType[colName] || 0;
                               return (
                                 <td
                                   key={`summary_grand_${colName}`}
-                                  className="px-3 py-3.5 text-right border-r border-outline-variant font-mono text-on-surface whitespace-nowrap"
+                                  className="px-3 py-3.5 text-right border-r border-outline-variant tabular-nums text-on-surface whitespace-nowrap"
                                 >
                                   {gAmt > 0 ? gAmt.toFixed(3) : '-'}
                                 </td>
                               );
                             })}
                             {consolidatedBatchData.grandUnitemized > 0.001 && (
-                              <td className="px-3 py-3.5 text-right border-r border-outline-variant font-mono text-on-surface whitespace-nowrap">
+                              <td className="px-3 py-3.5 text-right border-r border-outline-variant tabular-nums text-on-surface whitespace-nowrap">
                                 {consolidatedBatchData.grandUnitemized.toFixed(3)}
                               </td>
                             )}
-                            <td className="px-5 py-3.5 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm bg-emerald-500/15 whitespace-nowrap">
+                            <td className="px-5 py-3.5 text-right tabular-nums text-primary text-sm whitespace-nowrap">
                               KD {consolidatedBatchData.grandTotal.toFixed(3)}
                             </td>
                           </tr>
@@ -4891,13 +4812,13 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 {storeReportGrouping === 'store_type' ? (
                   <div className="space-y-4 pt-2">
                     {/* Dynamic Store Type Selector Pills */}
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-surface-container p-2.5 rounded border border-outline-variant print:hidden">
+                    <div className="print:hidden">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           onClick={() => setSelectedStoreTypeFilter('all')}
-                          className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${selectedStoreTypeFilter === 'all'
-                            ? 'bg-primary text-on-primary shadow-xs'
-                            : 'bg-surface-container-high text-on-surface-variant hover:text-on-surface'
+                          className={`px-2.5 py-1 rounded border text-xs font-medium transition-colors cursor-pointer ${selectedStoreTypeFilter === 'all'
+                            ? 'border-primary bg-primary text-on-primary'
+                            : 'border-outline-variant bg-surface-container text-on-surface hover:bg-surface-container-high'
                             }`}
                         >
                           All Store Types ({structuredRows.length} tickets | {allExpenses.length} exp)
@@ -4909,60 +4830,46 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                             <button
                               key={tName}
                               onClick={() => setSelectedStoreTypeFilter(tName)}
-                              className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${selectedStoreTypeFilter === tName
-                                ? 'bg-primary text-on-primary shadow-xs'
-                                : 'bg-surface-container-high text-on-surface-variant hover:text-on-surface'
+                              className={`px-2.5 py-1 rounded border text-xs font-medium transition-colors cursor-pointer ${selectedStoreTypeFilter === tName
+                                ? 'border-primary bg-primary text-on-primary'
+                                : 'border-outline-variant bg-surface-container text-on-surface hover:bg-surface-container-high'
                                 }`}
                             >
-                              {tName} ({count} tickets · {storeCount} stores)
+                              {tName} ({count} tickets · {storeCount} {storeCount === 1 ? 'store' : 'stores'})
                             </button>
                           );
                         })}
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <h3 className="text-md font-bold tracking-wider flex items-center gap-2">
-                        <Store className="w-4 h-4 text-primary" />
-                        <span>{selectedStoreTypeFilter === 'all' ? 'Store Type Detailed Report' : selectedStoreTypeFilter}</span>
-                      </h3>
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={
-                            groupByLocation
-                              ? "text-[11px] font-normal text-on-surface-variant"
-                              : "text-[10px] font-normal text-red-600 animate-pulse"
-                          }
-                        >
-                          {groupByLocation
-                            ? `Grouped by location (${storewiseTypeTotals.uniqueLocationsCount} locations)`
-                            : "⚠ Location Will Be repeated"}
-                        </span>
-                      </div>
-                    </div>
+                    <ReportSectionHeader title={selectedStoreTypeFilter === 'all' ? 'Store type details' : selectedStoreTypeFilter}>
+                      {groupByLocation
+                        ? `Grouped by location (${storewiseTypeTotals.uniqueLocationsCount} locations)`
+                        : 'One row per expense, so locations repeat'}
+                    </ReportSectionHeader>
 
                     {/* Table with Multi-Level Headers for Store Type */}
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <div className="border border-outline-variant rounded overflow-auto max-h-[65dvh] scrollbar-thin bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface border-collapse">
-                        <thead className="bg-surface-container-high text-on-surface-variant text-[11px] font-bold border-b-2 border-outline-variant sticky top-0 z-10">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b border-outline-variant sticky top-0 z-10">
                           <tr>
                             {groupByLocation ? (
                               <>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-bold">SL</th>
-                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-bold min-w-[150px]">TICKET -NO</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-bold">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">SUMMARY[Exp]</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-semibold">SL</th>
+                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-semibold min-w-[150px]">Ticket no.</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-semibold">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Summary</th>
                               </>
                             ) : (
                               <>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SLNO</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">BUNDLE ID</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">TICKET -NO</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">Issue Title (Consolidation)</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Store Type</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SL</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">Bundle</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ticket no.</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">Issue</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Store type</th>
                               </>
                             )}
 
@@ -4971,14 +4878,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               <th
                                 key={cat.parentName}
                                 colSpan={cat.children.length}
-                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-lowest font-bold text-primary uppercase tracking-wider text-[10px]"
+                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-low font-medium text-on-surface"
                               >
                                 {cat.parentName}
                               </th>
                             ))}
 
-                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-bold bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">
-                              TOTAL
+                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-semibold text-on-surface">
+                              Total
                             </th>
                           </tr>
 
@@ -4987,7 +4894,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               cat.children.map(child => (
                                 <th
                                   key={`${cat.parentName}_${child}`}
-                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-[10px] text-on-surface-variant whitespace-nowrap"
+                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-xs text-on-surface-variant whitespace-nowrap"
                                 >
                                   {child}
                                 </th>
@@ -5008,7 +4915,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               storewiseFilteredByStoreType.map(typeGroup => (
                                 <React.Fragment key={typeGroup.typeName}>
                                   {/* STORE TYPE HEADER ROW */}
-                                  <tr className="bg-primary/10 border-y border-primary/25 font-bold text-primary print:break-before-page">
+                                  <tr className="bg-primary/5 border-y border-outline-variant text-on-surface">
                                     <td
                                       colSpan={5 + allChildExpenseColumns.length + 1}
                                       className="px-4 py-2.5 text-xs tracking-wide"
@@ -5016,12 +4923,12 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-2">
                                           <Store className="w-4 h-4 text-primary" />
-                                          <span className="font-bold">🔹 STORE TYPE: {typeGroup.typeName}</span>
-                                          <span className="text-[11px] font-normal text-on-surface-variant">
-                                            — {typeGroup.rows.length} Tickets
+                                          <span className="font-semibold">{typeGroup.typeName}</span>
+                                          <span className="text-xs font-normal text-on-surface-variant">
+                                            {typeGroup.rows.length} Tickets
                                           </span>
                                         </div>
-                                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                                        <span className="text-xs font-semibold text-on-surface tabular-nums">
                                           Subtotal: KD {typeGroup.typeTotal.toFixed(3)}
                                         </span>
                                       </div>
@@ -5031,10 +4938,10 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   {/* STORE TYPE LOCATION ROWS */}
                                   {typeGroup.locationRows.map((locRow, idx) => (
                                     <tr key={locRow.location || idx} className="hover:bg-surface-container-high/40 transition-colors">
-                                      <td className="px-2.5 py-2.5 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2.5 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {idx + 1}
                                       </td>
-                                      <td className="px-3.5 py-2.5 border-r border-outline-variant font-mono text-[11px]">
+                                      <td className="px-3.5 py-2.5 border-r border-outline-variant tabular-nums text-xs">
                                         <div className="flex flex-col gap-0.5 whitespace-nowrap font-semibold text-primary">
                                           {locRow.ticketLines && locRow.ticketLines.length > 0 ? (
                                             locRow.ticketLines.map((line, lIdx) => (
@@ -5045,16 +4952,16 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                           )}
                                         </div>
                                       </td>
-                                      <td className="px-4 py-2.5 border-r border-outline-variant font-bold text-on-surface">
+                                      <td className="px-4 py-2.5 border-r border-outline-variant font-semibold text-on-surface">
                                         <div className="flex items-center gap-1.5">
                                           <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
                                           <span>{locRow.location}</span>
                                         </div>
                                       </td>
-                                      <td className="px-3 py-2.5 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2.5 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {locRow.subDeptStr || '-'}
                                       </td>
-                                      <td className="px-4 py-2.5 border-r border-outline-variant text-on-surface text-[11px] max-w-sm truncate" title={locRow.summary}>
+                                      <td className="px-4 py-2.5 border-r border-outline-variant text-on-surface text-xs max-w-sm truncate" title={locRow.summary}>
                                         <span className="font-medium text-on-surface">{locRow.summary}</span>
                                       </td>
 
@@ -5063,7 +4970,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2.5 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2.5 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -5074,15 +4981,15 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2.5 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {locRow.total.toFixed(3)}
                                       </td>
                                     </tr>
                                   ))}
 
                                   {/* STORE TYPE SUBTOTAL ROW */}
-                                  <tr className="bg-surface-container-high/60 font-bold border-t border-b border-outline-variant text-[11px]">
-                                    <td colSpan={5} className="px-4 py-2 text-right text-on-surface font-semibold uppercase">
+                                  <tr className="bg-surface-container-high/60 font-semibold border-t border-b border-outline-variant text-xs">
+                                    <td colSpan={5} className="px-4 py-2 text-right text-on-surface font-semibold">
                                       Type Subtotal ({typeGroup.typeName}):
                                     </td>
                                     {allChildExpenseColumns.map(colName => {
@@ -5090,7 +4997,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       return (
                                         <td
                                           key={colName}
-                                          className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-on-surface"
+                                          className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface"
                                         >
                                           {sum > 0 ? (
                                             <span className="font-semibold">{sum.toFixed(3)}</span>
@@ -5100,7 +5007,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         </td>
                                       );
                                     })}
-                                    <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10">
+                                    <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums">
                                       KD {typeGroup.typeTotal.toFixed(3)}
                                     </td>
                                   </tr>
@@ -5118,7 +5025,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               storewiseFilteredByStoreType.map(typeGroup => (
                                 <React.Fragment key={typeGroup.typeName}>
                                   {/* STORE TYPE HEADER ROW */}
-                                  <tr className="bg-primary/10 border-y border-primary/25 font-bold text-primary print:break-before-page">
+                                  <tr className="bg-primary/5 border-y border-outline-variant text-on-surface">
                                     <td
                                       colSpan={7 + allChildExpenseColumns.length + 1}
                                       className="px-4 py-2 text-xs tracking-wide"
@@ -5126,12 +5033,12 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-2">
                                           <Store className="w-4 h-4 text-primary" />
-                                          <span className="font-bold">🔹 STORE TYPE: {typeGroup.typeName}</span>
-                                          <span className="text-[11px] font-normal text-on-surface-variant">
-                                            — {typeGroup.rows.length} Tickets
+                                          <span className="font-semibold">{typeGroup.typeName}</span>
+                                          <span className="text-xs font-normal text-on-surface-variant">
+                                            {typeGroup.rows.length} Tickets
                                           </span>
                                         </div>
-                                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                                        <span className="text-xs font-semibold text-on-surface tabular-nums">
                                           Subtotal: KD {typeGroup.typeTotal.toFixed(3)}
                                         </span>
                                       </div>
@@ -5141,18 +5048,18 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   {/* STORE TYPE ROWS */}
                                   {typeGroup.rows.map((row, idx) => (
                                     <tr key={row.uniqueKey || idx} className="hover:bg-surface-container-high/40 transition-colors">
-                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {idx + 1}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-center font-mono text-primary font-semibold text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-center tabular-nums text-primary font-semibold text-xs">
                                         #{row.bundleId}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant font-mono font-medium text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant tabular-nums font-medium text-xs whitespace-nowrap">
                                         {row.ticketObj && setSelectedTicketForModal ? (
                                           <button
                                             type="button"
                                             onClick={() => setSelectedTicketForModal(row.ticketObj)}
-                                            className="text-primary hover:underline cursor-pointer font-bold"
+                                            className="text-primary hover:underline cursor-pointer font-semibold"
                                           >
                                             {row.expNo}
                                           </button>
@@ -5163,14 +5070,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <td className="px-3 py-2 border-r border-outline-variant font-medium text-on-surface">
                                         {row.location}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {row.subDepartment}
                                       </td>
                                       <td className="px-4 py-2 border-r border-outline-variant font-normal text-on-surface truncate max-w-xs" title={row.issueTitle}>
                                         {row.issueTitle}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
-                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-[10px] border border-outline-variant/60 font-medium">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
+                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-xs border border-outline-variant/60 font-medium whitespace-nowrap">
                                           {row.storeTypeLabel || row.storeType || '-'}
                                         </span>
                                       </td>
@@ -5180,7 +5087,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -5191,15 +5098,15 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {row.total.toFixed(3)}
                                       </td>
                                     </tr>
                                   ))}
 
                                   {/* STORE TYPE SUBTOTAL ROW */}
-                                  <tr className="bg-surface-container-high/60 font-bold border-t border-b border-outline-variant text-[11px]">
-                                    <td colSpan={7} className="px-4 py-2 text-right text-on-surface font-semibold uppercase">
+                                  <tr className="bg-surface-container-high/60 font-semibold border-t border-b border-outline-variant text-xs">
+                                    <td colSpan={7} className="px-4 py-2 text-right text-on-surface font-semibold">
                                       Type Subtotal ({typeGroup.typeName}):
                                     </td>
                                     {allChildExpenseColumns.map(colName => {
@@ -5207,7 +5114,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       return (
                                         <td
                                           key={colName}
-                                          className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-on-surface"
+                                          className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface"
                                         >
                                           {sum > 0 ? (
                                             <span className="font-semibold">{sum.toFixed(3)}</span>
@@ -5217,7 +5124,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         </td>
                                       );
                                     })}
-                                    <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10">
+                                    <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums">
                                       KD {typeGroup.typeTotal.toFixed(3)}
                                     </td>
                                   </tr>
@@ -5227,9 +5134,9 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                           )}
                         </tbody>
 
-                        <tfoot className="bg-surface-container-high font-bold border-t-2 border-outline-variant text-xs sticky bottom-0 z-10 shadow-lg">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs sticky bottom-0 z-10">
                           <tr>
-                            <td colSpan={groupByLocation ? 5 : 7} className="px-4 py-3 text-on-surface font-extrabold uppercase">
+                            <td colSpan={groupByLocation ? 5 : 7} className="px-4 py-3 text-on-surface font-semibold">
                               {groupByLocation ? `Total (${storewiseTypeTotals.uniqueLocationsCount} Locations)` : 'Total'}
                             </td>
 
@@ -5238,14 +5145,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               return (
                                 <td
                                   key={`store_type_total_${colName}`}
-                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-extrabold font-mono text-on-surface"
+                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-semibold tabular-nums text-on-surface"
                                 >
                                   {amt > 0 ? amt.toFixed(3) : '-'}
                                 </td>
                               );
                             })}
 
-                            <td className="px-3.5 py-3 text-right font-extrabold text-emerald-600 dark:text-emerald-400 font-mono text-sm bg-emerald-500/15">
+                            <td className="px-3.5 py-3 text-right font-semibold text-primary tabular-nums text-sm">
                               KD {storewiseTypeTotals.grandTotal.toFixed(3)}
                             </td>
                           </tr>
@@ -5256,13 +5163,13 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                 ) : (
                   <div className="space-y-4 pt-2">
                     {/* Dynamic Ledger Batch Selector Pills */}
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-surface-container p-2.5 rounded border border-outline-variant print:hidden">
+                    <div className="print:hidden">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           onClick={() => setSelectedBatchFilter('all')}
-                          className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${selectedBatchFilter === 'all'
-                            ? 'bg-primary text-on-primary shadow-xs'
-                            : 'bg-surface-container-high text-on-surface-variant hover:text-on-surface'
+                          className={`px-2.5 py-1 rounded border text-xs font-medium transition-colors cursor-pointer ${selectedBatchFilter === 'all'
+                            ? 'border-primary bg-primary text-on-primary'
+                            : 'border-outline-variant bg-surface-container text-on-surface hover:bg-surface-container-high'
                             }`}
                         >
                           All Batches ({structuredRows.length} tickets | {allExpenses.length} exp)
@@ -5274,9 +5181,9 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                             <button
                               key={bName}
                               onClick={() => setSelectedBatchFilter(bName)}
-                              className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors cursor-pointer ${selectedBatchFilter === bName
-                                ? 'bg-primary text-on-primary shadow-xs'
-                                : 'bg-surface-container-high text-on-surface-variant hover:text-on-surface'
+                              className={`px-2.5 py-1 rounded border text-xs font-medium transition-colors cursor-pointer ${selectedBatchFilter === bName
+                                ? 'border-primary bg-primary text-on-primary'
+                                : 'border-outline-variant bg-surface-container text-on-surface hover:bg-surface-container-high'
                                 }`}
                             >
                               {bName} ({count} tickets | {expCount} exp)
@@ -5286,48 +5193,34 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between flex-wrap gap-2.5 bg-primary/10 border border-primary/25 rounded px-4 py-2.5 text-xs text-primary font-bold">
-                      <h3 className="text-md font-bold tracking-wider flex items-center gap-2">
-                        <Boxes className="w-4 h-4 text-primary" />
-                        <span>{selectedBatchFilter === 'all' ? 'Location Detailed Report' : selectedBatchFilter}</span>
-                      </h3>
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={
-                            groupByLocation
-                              ? "text-[11px] font-normal text-on-surface-variant"
-                              : "text-[10px] font-normal text-red-600 animate-pulse"
-                          }
-                        >
-                          {groupByLocation
-                            ? `Grouped by location (${userwiseGrandTotals.uniqueLocationsCount} locations)`
-                            : "⚠ Location Will Be repeated"}
-                        </span>
-                      </div>
-                    </div>
+                    <ReportSectionHeader title={selectedBatchFilter === 'all' ? 'Ledger batch details' : selectedBatchFilter}>
+                      {groupByLocation
+                        ? `Grouped by location (${locationGroupedRows.length} locations)`
+                        : 'One row per expense, so locations repeat'}
+                    </ReportSectionHeader>
 
                     {/* Table with Multi-Level Headers */}
-                    <div className="border border-outline-variant rounded overflow-x-auto bg-surface-container shadow-2xs">
+                    <div className="border border-outline-variant rounded overflow-auto max-h-[65dvh] scrollbar-thin bg-surface-container">
                       <table className="w-full text-xs text-left text-on-surface border-collapse">
-                        <thead className="bg-surface-container-high text-on-surface-variant text-[11px] font-bold border-b-2 border-outline-variant sticky top-0 z-10">
+                        <thead className="bg-surface-container-low text-on-surface-variant text-xs font-medium border-b border-outline-variant sticky top-0 z-10">
                           <tr>
                             {groupByLocation ? (
                               <>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-bold">SL</th>
-                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-bold min-w-[150px]">TICKET -NO</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-bold">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-bold">SUMMARY[Exp]</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center w-12 font-semibold">SL</th>
+                                <th rowSpan={2} className="px-3.5 py-2.5 border-r border-outline-variant text-left font-semibold min-w-[150px]">Ticket no.</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-left font-semibold">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant text-left font-semibold">Summary</th>
                               </>
                             ) : (
                               <>
-                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SLNO</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">BUNDLE ID</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">TICKET -NO</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">LOCATION</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">SUB DEPARTMENT</th>
-                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">Issue Title (Consolidation)</th>
-                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ledger Group</th>
+                                <th rowSpan={2} className="px-2.5 py-2.5 border-r border-outline-variant text-center">SL</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant text-center">Bundle</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ticket no.</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Location</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Sub department</th>
+                                <th rowSpan={2} className="px-4 py-2.5 border-r border-outline-variant">Issue</th>
+                                <th rowSpan={2} className="px-3 py-2.5 border-r border-outline-variant">Ledger batch</th>
                               </>
                             )}
 
@@ -5336,14 +5229,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               <th
                                 key={cat.parentName}
                                 colSpan={cat.children.length}
-                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-lowest font-bold text-primary uppercase tracking-wider text-[10px]"
+                                className="px-3 py-1.5 text-center border-r border-outline-variant bg-surface-container-low font-medium text-on-surface"
                               >
                                 {cat.parentName}
                               </th>
                             ))}
 
-                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-bold bg-emerald-500/10 text-emerald-800 dark:text-emerald-300">
-                              TOTAL
+                            <th rowSpan={2} className="px-3.5 py-2.5 text-right font-semibold text-on-surface">
+                              Total
                             </th>
                           </tr>
 
@@ -5352,7 +5245,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               cat.children.map(child => (
                                 <th
                                   key={`${cat.parentName}_${child}`}
-                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-[10px] text-on-surface-variant whitespace-nowrap"
+                                  className="px-2.5 py-1.5 text-right border-r border-outline-variant bg-surface-container-low font-medium text-xs text-on-surface-variant whitespace-nowrap"
                                 >
                                   {child}
                                 </th>
@@ -5373,7 +5266,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               storewiseFilteredByBatch.map(batch => (
                                 <React.Fragment key={batch.batchName}>
                                   {/* BATCH HEADER ROW */}
-                                  <tr className="bg-primary/10 border-y border-primary/25 font-bold text-primary print:break-before-page">
+                                  <tr className="bg-primary/5 border-y border-outline-variant text-on-surface">
                                     <td
                                       colSpan={5 + allChildExpenseColumns.length + 1}
                                       className="px-4 py-2.5 text-xs tracking-wide"
@@ -5381,12 +5274,12 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-2">
                                           <Boxes className="w-4 h-4 text-primary" />
-                                          <span className="font-bold">🔹 LEDGER BATCH: {batch.batchName}</span>
-                                          <span className="text-[11px] font-normal text-on-surface-variant">
-                                            — {batch.rows.length} Tickets
+                                          <span className="font-semibold">{batch.batchName}</span>
+                                          <span className="text-xs font-normal text-on-surface-variant">
+                                            {batch.rows.length} Tickets
                                           </span>
                                         </div>
-                                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                                        <span className="text-xs font-semibold text-on-surface tabular-nums">
                                           Subtotal: KD {batch.batchTotal.toFixed(3)}
                                         </span>
                                       </div>
@@ -5396,10 +5289,10 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   {/* BATCH LOCATION ROWS */}
                                   {batch.locationRows.map((locRow, idx) => (
                                     <tr key={locRow.location || idx} className="hover:bg-surface-container-high/40 transition-colors">
-                                      <td className="px-2.5 py-2.5 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2.5 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {idx + 1}
                                       </td>
-                                      <td className="px-3.5 py-2.5 border-r border-outline-variant font-mono text-[11px]">
+                                      <td className="px-3.5 py-2.5 border-r border-outline-variant tabular-nums text-xs">
                                         <div className="flex flex-col gap-0.5 whitespace-nowrap font-semibold text-primary">
                                           {locRow.ticketLines && locRow.ticketLines.length > 0 ? (
                                             locRow.ticketLines.map((line, lIdx) => (
@@ -5410,16 +5303,16 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                           )}
                                         </div>
                                       </td>
-                                      <td className="px-4 py-2.5 border-r border-outline-variant font-bold text-on-surface">
+                                      <td className="px-4 py-2.5 border-r border-outline-variant font-semibold text-on-surface">
                                         <div className="flex items-center gap-1.5">
                                           <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
                                           <span>{locRow.location}</span>
                                         </div>
                                       </td>
-                                      <td className="px-3 py-2.5 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2.5 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {locRow.subDeptStr || '-'}
                                       </td>
-                                      <td className="px-4 py-2.5 border-r border-outline-variant text-on-surface text-[11px] max-w-sm truncate" title={locRow.summary}>
+                                      <td className="px-4 py-2.5 border-r border-outline-variant text-on-surface text-xs max-w-sm truncate" title={locRow.summary}>
                                         <span className="font-medium text-on-surface">{locRow.summary}</span>
                                       </td>
 
@@ -5428,7 +5321,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2.5 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2.5 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -5439,15 +5332,15 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2.5 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {locRow.total.toFixed(3)}
                                       </td>
                                     </tr>
                                   ))}
 
                                   {/* BATCH SUBTOTAL ROW */}
-                                  <tr className="bg-surface-container-high/60 font-bold border-t border-b border-outline-variant text-[11px]">
-                                    <td colSpan={5} className="px-4 py-2 text-right text-on-surface font-semibold uppercase">
+                                  <tr className="bg-surface-container-high/60 font-semibold border-t border-b border-outline-variant text-xs">
+                                    <td colSpan={5} className="px-4 py-2 text-right text-on-surface font-semibold">
                                       Batch Subtotal ({batch.batchName}):
                                     </td>
                                     {allChildExpenseColumns.map(colName => {
@@ -5455,7 +5348,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       return (
                                         <td
                                           key={colName}
-                                          className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-on-surface"
+                                          className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface"
                                         >
                                           {sum > 0 ? (
                                             <span className="font-semibold">{sum.toFixed(3)}</span>
@@ -5465,7 +5358,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         </td>
                                       );
                                     })}
-                                    <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10">
+                                    <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums">
                                       KD {batch.batchTotal.toFixed(3)}
                                     </td>
                                   </tr>
@@ -5483,7 +5376,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               storewiseFilteredByBatch.map(batch => (
                                 <React.Fragment key={batch.batchName}>
                                   {/* BATCH HEADER ROW */}
-                                  <tr className="bg-primary/10 border-y border-primary/25 font-bold text-primary print:break-before-page">
+                                  <tr className="bg-primary/5 border-y border-outline-variant text-on-surface">
                                     <td
                                       colSpan={7 + allChildExpenseColumns.length + 1}
                                       className="px-4 py-2 text-xs tracking-wide"
@@ -5491,12 +5384,12 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-2">
                                           <Boxes className="w-4 h-4 text-primary" />
-                                          <span className="font-bold">🔹 LEDGER BATCH: {batch.batchName}</span>
-                                          <span className="text-[11px] font-normal text-on-surface-variant">
-                                            — {batch.rows.length} Tickets
+                                          <span className="font-semibold">{batch.batchName}</span>
+                                          <span className="text-xs font-normal text-on-surface-variant">
+                                            {batch.rows.length} Tickets
                                           </span>
                                         </div>
-                                        <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 font-mono">
+                                        <span className="text-xs font-semibold text-on-surface tabular-nums">
                                           Subtotal: KD {batch.batchTotal.toFixed(3)}
                                         </span>
                                       </div>
@@ -5506,18 +5399,18 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                   {/* BATCH ROWS */}
                                   {batch.rows.map((row, idx) => (
                                     <tr key={row.uniqueKey || idx} className="hover:bg-surface-container-high/40 transition-colors">
-                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center font-mono text-on-surface-variant text-[11px]">
+                                      <td className="px-2.5 py-2 border-r border-outline-variant text-center tabular-nums text-on-surface-variant text-xs">
                                         {idx + 1}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-center font-mono text-primary font-semibold text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-center tabular-nums text-primary font-semibold text-xs">
                                         #{row.bundleId}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant font-mono font-medium text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant tabular-nums font-medium text-xs whitespace-nowrap">
                                         {row.ticketObj && setSelectedTicketForModal ? (
                                           <button
                                             type="button"
                                             onClick={() => setSelectedTicketForModal(row.ticketObj)}
-                                            className="text-primary hover:underline cursor-pointer font-bold"
+                                            className="text-primary hover:underline cursor-pointer font-semibold"
                                           >
                                             {row.expNo}
                                           </button>
@@ -5528,14 +5421,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       <td className="px-3 py-2 border-r border-outline-variant font-medium text-on-surface">
                                         {row.location}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
                                         {row.subDepartment}
                                       </td>
                                       <td className="px-4 py-2 border-r border-outline-variant font-normal text-on-surface truncate max-w-xs" title={row.issueTitle}>
                                         {row.issueTitle}
                                       </td>
-                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-[11px]">
-                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-[10px] border border-outline-variant/60 font-medium">
+                                      <td className="px-3 py-2 border-r border-outline-variant text-on-surface-variant text-xs">
+                                        <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-xs border border-outline-variant/60 font-medium whitespace-nowrap">
                                           {row.ledgerBatch}
                                         </span>
                                       </td>
@@ -5545,7 +5438,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         return (
                                           <td
                                             key={colName}
-                                            className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-[11px] text-on-surface"
+                                            className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-xs text-on-surface"
                                           >
                                             {amt !== undefined && amt > 0 ? (
                                               <span className="font-semibold">{amt.toFixed(3)}</span>
@@ -5556,15 +5449,15 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         );
                                       })}
 
-                                      <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px] bg-emerald-500/5">
+                                      <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums text-xs">
                                         {row.total.toFixed(3)}
                                       </td>
                                     </tr>
                                   ))}
 
                                   {/* BATCH SUBTOTAL ROW */}
-                                  <tr className="bg-surface-container-high/60 font-bold border-t border-b border-outline-variant text-[11px]">
-                                    <td colSpan={7} className="px-4 py-2 text-right text-on-surface font-semibold uppercase">
+                                  <tr className="bg-surface-container-high/60 font-semibold border-t border-b border-outline-variant text-xs">
+                                    <td colSpan={7} className="px-4 py-2 text-right text-on-surface font-semibold">
                                       Batch Subtotal ({batch.batchName}):
                                     </td>
                                     {allChildExpenseColumns.map(colName => {
@@ -5572,7 +5465,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                       return (
                                         <td
                                           key={colName}
-                                          className="px-2.5 py-2 text-right border-r border-outline-variant font-mono text-on-surface"
+                                          className="px-2.5 py-2 text-right border-r border-outline-variant tabular-nums text-on-surface"
                                         >
                                           {sum > 0 ? (
                                             <span className="font-semibold">{sum.toFixed(3)}</span>
@@ -5582,7 +5475,7 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                                         </td>
                                       );
                                     })}
-                                    <td className="px-3.5 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400 font-mono bg-emerald-500/10">
+                                    <td className="px-3.5 py-2 text-right font-semibold text-on-surface tabular-nums">
                                       KD {batch.batchTotal.toFixed(3)}
                                     </td>
                                   </tr>
@@ -5592,9 +5485,9 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                           )}
                         </tbody>
 
-                        <tfoot className="bg-surface-container-high font-bold border-t-2 border-outline-variant text-xs sticky bottom-0 z-10 shadow-lg">
+                        <tfoot className="bg-surface-container-low font-semibold border-t border-outline-variant text-xs sticky bottom-0 z-10">
                           <tr>
-                            <td colSpan={groupByLocation ? 5 : 7} className="px-4 py-3 text-on-surface font-extrabold uppercase">
+                            <td colSpan={groupByLocation ? 5 : 7} className="px-4 py-3 text-on-surface font-semibold">
                               {groupByLocation ? `Total (${locationGroupedRows.length} Locations)` : 'Total'}
                             </td>
 
@@ -5603,14 +5496,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
                               return (
                                 <td
                                   key={`store_total_${colName}`}
-                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-extrabold font-mono text-on-surface"
+                                  className="px-2.5 py-3 text-right border-r border-outline-variant font-semibold tabular-nums text-on-surface"
                                 >
                                   {amt > 0 ? amt.toFixed(3) : '-'}
                                 </td>
                               );
                             })}
 
-                            <td className="px-3.5 py-3 text-right font-extrabold text-emerald-600 dark:text-emerald-400 font-mono text-sm bg-emerald-500/15">
+                            <td className="px-3.5 py-3 text-right font-semibold text-primary tabular-nums text-sm">
                               KD {storewiseTotals.total.toFixed(3)}
                             </td>
                           </tr>
@@ -5630,14 +5523,14 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
 
         {/* MODAL FOOTER */}
         <div className="px-5 py-3 border-t border-outline-variant bg-surface-container-low flex items-center justify-between shrink-0">
-          <span className="text-[11px] text-on-surface-variant">
+          <span className="text-xs text-on-surface-variant">
             Official Financial Settlement Document • {currentGroupName}
           </span>
           <button
             onClick={onClose}
-            className="px-4 py-1.5 rounded bg-surface-container-high hover:bg-surface-container-highest text-on-surface text-xs font-semibold transition-colors cursor-pointer"
+            className="border border-outline bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-medium px-3 py-2 rounded transition-colors cursor-pointer"
           >
-            Close Report
+            Close
           </button>
         </div>
       </div>
