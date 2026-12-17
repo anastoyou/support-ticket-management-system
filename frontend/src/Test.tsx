@@ -54,6 +54,7 @@ export default function Test() {
 
     // Send audio to the local backend (faster-whisper, model stored in backend/models)
     const transcribe = async (blob: Blob) => {
+        if (!token) throw new Error("You are not logged in. Please log in first.");
         const form = new FormData();
         form.append("audio", blob, "recording.webm");
 
@@ -63,6 +64,7 @@ export default function Test() {
             body: form,
         });
         const data = await res.json().catch(() => ({}));
+        if (res.status === 401) throw new Error("Your login session has expired. Please log out and log in again.");
         if (!res.ok) throw new Error(data.detail || `Server error ${res.status}`);
         return data as { language: string; english: string };
     };

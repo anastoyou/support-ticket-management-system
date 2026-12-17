@@ -246,8 +246,15 @@ const App: React.FC = () => {
 
 
 
+          <Route path="/test" element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <Test />
+              </DashboardLayout>
+            </ProtectedRoute>
+          } />
+
           <Route path="*" element={<Navigate to="/" replace />} />
-          <Route path="test" element={<Test />} />
         </Routes>
         <PwaInstallPrompt />
       </Router>
