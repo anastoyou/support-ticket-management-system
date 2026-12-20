@@ -168,7 +168,7 @@ function Can({
                                 items-center
                                 justify-center
                                 cursor-pointer
-                                z-[10001]
+                                z-10000
                                 shadow-md
                             `}
                             title="Permission"
@@ -195,7 +195,7 @@ function Can({
                                 text-sm
                                 text-white
                                 whitespace-nowrap
-                                z-[10000]
+                                z-10000
                             "
                         >
                             {copied ? "Copied!" : displayValue}
@@ -241,7 +241,7 @@ function Can({
                     items-center
                     justify-center
                     cursor-pointer
-                    z-[10001]
+                    z-10000
                     shadow-md
                     ${badgeColor}
                 `}
@@ -269,7 +269,7 @@ function Can({
                     text-sm
                     text-white
                     whitespace-nowrap
-                    z-[10000]
+                    z-10000
                 "
             >
                 {copied ? "Copied!" : `Required: ${displayValue}`}

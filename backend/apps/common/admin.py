@@ -41,6 +41,7 @@ class DashboardUpdateAdmin(SearchableModelAdmin):
         'is_active',
         'priority',
         'hide_after',
+        'new_user_days',
         'is_visible',
         'created_at',
     )
@@ -91,6 +92,7 @@ class DashboardUpdateAdmin(SearchableModelAdmin):
                 'is_active',
                 'priority',
                 'hide_after',
+                'new_user_days',
             )
         }),
         ('Metadata', {

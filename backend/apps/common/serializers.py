@@ -93,6 +93,7 @@ class DashboardUpdateSerializer(serializers.ModelSerializer):
             'video_url',
             'is_vertical',
             'hide_after',
+            'new_user_days',
             'is_active',
             'priority',
             'created_at',

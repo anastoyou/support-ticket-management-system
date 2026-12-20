@@ -1,3 +1,4 @@
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.dispatch import receiver
 from django.db import models
@@ -32,6 +33,18 @@ class DashboardUpdate(models.Model):
     hide_after = models.DateTimeField(
         blank=True,
         null=True
+    )
+
+    new_user_days = models.PositiveSmallIntegerField(
+        blank=True,
+        null=True,
+        validators=[MinValueValidator(1)],
+        verbose_name="Show only to new users for (days)",
+        help_text=(
+            "If set, each user sees this update only during their first N days, "
+            "counted from when their account was created. "
+            "Leave empty to show it to everyone in the selected roles."
+        )
     )
 
     is_active = models.BooleanField(default=True)

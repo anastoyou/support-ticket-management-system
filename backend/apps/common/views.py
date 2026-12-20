@@ -722,6 +722,12 @@ class DashboardUpdateViewSet(viewsets.ModelViewSet):
             Q(hide_after__isnull=True) | Q(hide_after__gt=now)
         )
 
+        # Onboarding updates: visible only during the user's first N days.
+        account_age_days = (now - user.date_joined).days
+        qs = qs.filter(
+            Q(new_user_days__isnull=True) | Q(new_user_days__gt=account_age_days)
+        )
+
         if user and not user.is_anonymous and hasattr(user, 'role') and user.role:
             qs = qs.filter(
                 Q(roles__isnull=True) | Q(roles=user.role)
