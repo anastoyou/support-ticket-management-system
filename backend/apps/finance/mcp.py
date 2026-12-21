@@ -1,5 +1,7 @@
 """MCP tools and query collections for worker claims and ticket expenses."""
 
+import re
+
 from django.db import transaction
 from django.db.models import Count, Q, Sum
 from mcp_server import MCPToolset, ModelQueryToolset
@@ -12,6 +14,9 @@ from apps.finance.services import create_audit_event
 # Only bundles in this status may have their expense remarks rewritten through MCP.
 REMARK_EDITABLE_BUNDLE_STATUS = "Draft"
 MAX_REMARK_LENGTH = 1000
+
+# Ticket work order numbers such as FH1-221026-0939A or MH2-251026-1225P must not appear in remarks.
+WORK_ORDER_PATTERN = re.compile(r"\b[A-Z]{1,4}\d{0,3}-\d{6}-\d{3,5}[A-Z]?\b", re.IGNORECASE)
 
 _BUNDLE_EDITOR_ROLES = {
     "administrator",
@@ -260,9 +265,10 @@ class FinanceTools(MCPToolset):
         If the user has not given a bundle id, ask them for it. Check `editable`: remarks
         can only be changed while the bundle is in Draft status and the user may edit it.
         Then write a short, specific remark per expense (what was bought or paid for,
-        for which ticket and location) and send them with bulk_update_expense_remarks.
-        When an expense type has a `remark_template`, follow it and replace {LOCATION}
-        with the store name.
+        and the `location` name) and send them with bulk_update_expense_remarks.
+        Never put the ticket/work order number (e.g. MH2-251026-1225P) in a remark:
+        use the location name instead. When an expense type has a `remark_template`,
+        follow it and replace {LOCATION} with the location name.
         """
         user = require_mcp_user(self.request)
         bundle = _get_bundle(bundle_id)
@@ -304,8 +310,7 @@ class FinanceTools(MCPToolset):
                     "amount": float(e.amount),
                     "expense_date": e.expense_date.isoformat() if e.expense_date else None,
                     "worker": e.worker.full_name or e.worker.username,
-                    "store": store.store_name if store else None,
-                    "ticket_work_order": ticket.work_order_no if ticket else None,
+                    "location": store.store_name if store else None,
                     "ticket_title": ticket.title if ticket else None,
                     "ticket_description": ticket.description if ticket else None,
                     "work_nature": ticket.nature.nature_name if ticket and ticket.nature else None,
@@ -332,8 +337,8 @@ class FinanceTools(MCPToolset):
         Call get_bundle_expenses_for_remarks first to read the expenses and write the
         remarks. The whole call is refused if the bundle is not in Draft status or the
         user may not edit it. Individual expenses are skipped when they are not in the
-        bundle, are listed twice, have an empty or too-long remark, or already have the
-        same remark. Always report `not_updated` to the user: each expense id with its reason.
+        bundle, are listed twice, have an empty or too-long remark, contain a ticket/work
+        order number (use the location name instead), or already have the same remark. Always report `not_updated` to the user: each expense id with its reason.
         """
         user = require_mcp_user(self.request)
         if not updates:
@@ -375,6 +380,9 @@ class FinanceTools(MCPToolset):
                     continue
                 if len(text) > MAX_REMARK_LENGTH:
                     not_updated.append({"expense_id": expense_id, "reason": f"Remark is longer than {MAX_REMARK_LENGTH} characters."})
+                    continue
+                if WORK_ORDER_PATTERN.search(text):
+                    not_updated.append({"expense_id": expense_id, "reason": "Remark contains a ticket number; use the location name instead."})
                     continue
                 old_text = expense.remarks or ""
                 if old_text.strip() == text:
