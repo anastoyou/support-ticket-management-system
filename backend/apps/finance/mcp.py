@@ -1,9 +1,14 @@
 """MCP tools and query collections for worker claims and ticket expenses."""
 
+import base64
+import io
+import json
+import logging
 import re
 
 from django.db import transaction
 from django.db.models import Count, Q, Sum
+from mcp.types import CallToolResult, ImageContent, TextContent
 from mcp_server import MCPToolset, ModelQueryToolset
 from pydantic import BaseModel, Field
 
@@ -13,7 +18,15 @@ from apps.finance.services import create_audit_event
 
 # Only bundles in this status may have their expense remarks rewritten through MCP.
 REMARK_EDITABLE_BUNDLE_STATUS = "Draft"
-MAX_REMARK_LENGTH = 1000
+logger = logging.getLogger(__name__)
+
+# Remarks should be short and meaningful, not a paragraph.
+MAX_REMARK_LENGTH = 150
+
+# Bill images sent to the LLM are downscaled to keep the tool result small but readable.
+MAX_BILLS_PER_EXPENSE = 3
+BILL_MAX_SIDE_PX = 1600
+BILL_JPEG_QUALITY = 80
 
 # Ticket work order numbers such as FH1-221026-0939A or MH2-251026-1225P must not appear in remarks.
 WORK_ORDER_PATTERN = re.compile(r"\b[A-Z]{1,4}\d{0,3}-\d{6}-\d{3,5}[A-Z]?\b", re.IGNORECASE)
@@ -130,6 +143,49 @@ def _bundle_not_editable_reason(user, bundle) -> str | None:
             f"only be updated while the bundle is in '{REMARK_EDITABLE_BUNDLE_STATUS}'."
         )
     return None
+
+
+def _is_material_expense(expense) -> bool:
+    etype = expense.expense_type
+    names = [etype.expense_name if etype else "", etype.parent.expense_name if etype and etype.parent else ""]
+    return any("material" in (n or "").lower() for n in names)
+
+
+def _get_accessible_expense(user, expense_id) -> Expense:
+    """Return the expense if the user may see it (own/finance scope, or via a bundle they can edit)."""
+    key = str(expense_id).strip().lstrip("#")
+    if not key.isdigit():
+        raise ValueError(f"Invalid expense id '{expense_id}'.")
+    expense = (
+        Expense.objects.select_related("expense_type", "expense_type__parent", "claim", "responsible_store", "ticket__store")
+        .filter(expense_id=int(key))
+        .first()
+    )
+    if expense is not None:
+        if _scoped_expenses_queryset(user).filter(expense_id=expense.expense_id).exists():
+            return expense
+        if expense.claim and _bundle_edit_denial_reason(user, expense.claim) is None:
+            return expense
+    raise ValueError(f"Expense #{key} not found or not accessible.")
+
+
+def _load_bill_image(media) -> ImageContent:
+    """Read a receipt from storage, apply EXIF/UI rotation, downscale and return it as JPEG image content."""
+    from PIL import Image, ImageOps
+
+    with media.file_url.open("rb") as fh:
+        img = Image.open(io.BytesIO(fh.read()))
+        img.load()
+    img = ImageOps.exif_transpose(img)
+    if media.rotation:
+        # UI rotation is clockwise degrees; PIL rotates counter-clockwise.
+        img = img.rotate(-int(media.rotation), expand=True)
+    if img.mode not in ("RGB", "L"):
+        img = img.convert("RGB")
+    img.thumbnail((BILL_MAX_SIDE_PX, BILL_MAX_SIDE_PX))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=BILL_JPEG_QUALITY, optimize=True)
+    return ImageContent(type="image", data=base64.b64encode(buf.getvalue()).decode(), mimeType="image/jpeg")
 
 
 class WorkerClaimQueryToolset(ModelQueryToolset):
@@ -264,11 +320,19 @@ class FinanceTools(MCPToolset):
         Use this first when the user asks to fill in or fix expense remarks for a bundle.
         If the user has not given a bundle id, ask them for it. Check `editable`: remarks
         can only be changed while the bundle is in Draft status and the user may edit it.
-        Then write a short, specific remark per expense (what was bought or paid for,
-        and the `location` name) and send them with bulk_update_expense_remarks.
-        Never put the ticket/work order number (e.g. MH2-251026-1225P) in a remark:
-        use the location name instead. When an expense type has a `remark_template`,
-        follow it and replace {LOCATION} with the location name.
+        Then write one remark per expense and send them with bulk_update_expense_remarks.
+
+        Remark style: short and meaningful, a few words (max 150 characters), e.g.
+        "PVC pipe & elbow fittings - FAHAHEEL" or "Taxi fare to SALMIYA". Say what was
+        bought or paid for, then the `location` name. No long sentences, no amounts,
+        no dates. Never put the ticket/work order number (e.g. MH2-251026-1225P) in a
+        remark: use the location name instead. When an expense type has a
+        `remark_template`, follow it and replace {LOCATION} with the location name.
+
+        Material purchases (`is_material` true): name the most expensive item on the
+        bill, e.g. "Water pump 1HP - FAHAHEEL". If the current remark does not say what
+        the item was, or anything is unclear, call get_expense_bill with the expense id
+        to read the bill first (`has_bill` tells you if one was uploaded).
         """
         user = require_mcp_user(self.request)
         bundle = _get_bundle(bundle_id)
@@ -289,6 +353,7 @@ class FinanceTools(MCPToolset):
                 "ticket__store",
                 "ticket__nature",
             )
+            .annotate(bill_count=Count("receipts"))
             .order_by("expense_date", "expense_id")
         )
 
@@ -302,6 +367,8 @@ class FinanceTools(MCPToolset):
                     "expense_id": e.expense_id,
                     "expense_type": etype.expense_name if etype else None,
                     "expense_category": etype.parent.expense_name if etype and etype.parent else None,
+                    "is_material": _is_material_expense(e),
+                    "has_bill": e.bill_count > 0,
                     "remark_template": (
                         etype.default_fill_template
                         if etype and etype.default_fill and etype.default_fill_template
@@ -328,6 +395,46 @@ class FinanceTools(MCPToolset):
             "missing_remarks_count": sum(1 for x in expenses if not x["current_remarks"].strip()),
             "expenses": expenses,
         }
+
+    def get_expense_bill(self, expense_id: str) -> CallToolResult:
+        """
+        Show the uploaded bill/receipt image(s) of one expense, to clarify what was
+        bought when the expense or its remark is unclear. Read the bill and, for
+        material purchases, find the most expensive item to use in the remark
+        (item name plus a key size/spec if useful, e.g. "Water pump 1HP").
+        Returns the expense details followed by up to 3 bill images.
+        """
+        user = require_mcp_user(self.request)
+        expense = _get_accessible_expense(user, expense_id)
+        store = expense.responsible_store or (expense.ticket.store if expense.ticket else None)
+        bills = list(expense.receipts.order_by("uploaded_date", "media_id")[:MAX_BILLS_PER_EXPENSE])
+
+        images = []
+        problems = []
+        for media in bills:
+            try:
+                images.append(_load_bill_image(media))
+            except FileNotFoundError:
+                problems.append(f"Bill '{media.file_name}' (media #{media.media_id}) file is missing from storage.")
+            except Exception:
+                logger.exception("Could not load bill media #%s for expense #%s", media.media_id, expense.expense_id)
+                problems.append(f"Bill '{media.file_name}' (media #{media.media_id}) could not be read as an image.")
+
+        info = {
+            "expense_id": expense.expense_id,
+            "bundle_id": expense.claim_id,
+            "expense_type": expense.expense_type.expense_name if expense.expense_type else None,
+            "is_material": _is_material_expense(expense),
+            "amount": float(expense.amount),
+            "location": store.store_name if store else None,
+            "current_remarks": expense.remarks or "",
+            "bill_count": expense.receipts.count(),
+            "bills_shown": len(images),
+            "problems": problems,
+        }
+        if not bills:
+            info["note"] = "No bill was uploaded for this expense. Write the remark from the expense type and ticket details."
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(info, indent=2)), *images])
 
     def bulk_update_expense_remarks(self, bundle_id: str, updates: list[ExpenseRemarkUpdate]) -> dict:
         """
@@ -379,7 +486,7 @@ class FinanceTools(MCPToolset):
                     not_updated.append({"expense_id": expense_id, "reason": "Remark is empty."})
                     continue
                 if len(text) > MAX_REMARK_LENGTH:
-                    not_updated.append({"expense_id": expense_id, "reason": f"Remark is longer than {MAX_REMARK_LENGTH} characters."})
+                    not_updated.append({"expense_id": expense_id, "reason": f"Remark is longer than {MAX_REMARK_LENGTH} characters; keep it short."})
                     continue
                 if WORK_ORDER_PATTERN.search(text):
                     not_updated.append({"expense_id": expense_id, "reason": "Remark contains a ticket number; use the location name instead."})
