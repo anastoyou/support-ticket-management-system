@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import logging
+import random
 import re
 
 from django.db import transaction
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from apps.common.mcp_utils import get_scoped_tickets_queryset, require_mcp_user
 from apps.finance.models import Expense, WorkerClaim
+from apps.stores.models import Store
 from apps.finance.services import create_audit_event
 
 # Only bundles in this status may have their expense remarks rewritten through MCP.
@@ -143,6 +145,78 @@ def _bundle_not_editable_reason(user, bundle) -> str | None:
             f"only be updated while the bundle is in '{REMARK_EDITABLE_BUNDLE_STATUS}'."
         )
     return None
+
+
+def _normal_case_place(name: str) -> str:
+    """'COSTO KTN' -> 'Costo Ktn', 'JAHRA-2' -> 'Jahra-2', 'JLEEB 2' -> 'Jleeb 2'."""
+    return re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), name.strip())
+
+
+def _expense_location(expense) -> str | None:
+    store = expense.responsible_store or (expense.ticket.store if expense.ticket else None)
+    return _normal_case_place(store.store_name) if store and store.store_name else None
+
+
+def _clean_remark_text(text: str, place_names: list[str]) -> str:
+    """
+    Make the remark read like a plain remark: no markdown (bold/italic/backticks),
+    single spaces, and every known store/location name in normal case instead of ALL CAPS.
+    """
+    text = re.sub(r"(\*\*|__|\*|`)", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    for name in place_names:
+        if not name:
+            continue
+        text = re.sub(
+            rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])",
+            _normal_case_place(name),
+            text,
+            flags=re.IGNORECASE,
+        )
+    return text
+
+
+def _lower_first(text: str) -> str:
+    """Lower-case the first letter unless the first word is an acronym/code (PVC, R404a, T5, AC)."""
+    first_word = text.split(" ", 1)[0]
+    if len(first_word) > 1 and (first_word[1:2].isupper() or any(ch.isdigit() for ch in first_word)):
+        return text
+    return text[:1].lower() + text[1:]
+
+
+# Ways to place the location; rotated so remarks in one bundle do not all look the same.
+_LOCATION_PLACEMENTS = ("start", "middle", "end_at", "middle", "start_in", "end_at")
+
+
+def _reposition_trailing_location(text: str, location: str | None, variant: int) -> str:
+    """
+    If the remark ends with " - LOCATION" (or ", LOCATION" / ": LOCATION"), move the location
+    to another position in the sentence. Other remarks are returned unchanged.
+    """
+    if not location:
+        return text
+    match = re.search(rf"\s*[-–—,:|]\s*{re.escape(location)}\s*\.?\s*$", text, re.IGNORECASE)
+    if not match or match.start() == 0:
+        return text
+    body = text[: match.start()].strip().rstrip(".,;:-")
+    loc = text[match.start():].strip(" -–—,:|.")  # keep the location's original spelling
+
+    for offset in range(len(_LOCATION_PLACEMENTS)):
+        style = _LOCATION_PLACEMENTS[(variant + offset) % len(_LOCATION_PLACEMENTS)]
+        if style == "middle":
+            head, sep, tail = body.partition(" for ")
+            if not sep:
+                continue  # no " for " to anchor on; try the next style
+            candidate = f"{head} at {loc} for {tail}"
+        elif style == "start":
+            candidate = f"At {loc}, {_lower_first(body)}"
+        elif style == "start_in":
+            candidate = f"In {loc}, {_lower_first(body)}"
+        else:  # end_at
+            candidate = f"{body} at {loc}"
+        if len(candidate) <= MAX_REMARK_LENGTH:
+            return candidate
+    return text
 
 
 def _is_material_expense(expense) -> bool:
@@ -327,16 +401,18 @@ class FinanceTools(MCPToolset):
         is taken from `ticket_title`, `ticket_description` and `work_nature`.
         Place the location wherever it reads naturally and vary it between remarks;
         do not always put it at the end or use the same pattern for every expense.
+        Write it as a plain remark in normal sentence case: place names like
+        "Fahaheel" or "Costo Ktn", not ALL CAPS; no bold, markdown, labels or brackets.
         Examples:
-          "PVC pipe and elbow fittings purchased for the hot food wash basin leakage repair at FAHAHEEL"
-          "At SALMIYA, water pump 1HP bought to restore the chiller water line"
-          "FAHAHEEL store: copper wire and breaker for the bakery DB board fault"
-          "Taxi fare from JAHRA to FAHAHEEL for the AC servicing visit"
+          "PVC pipe and elbow fittings purchased for the hot food wash basin leakage repair at Fahaheel"
+          "At Salmiya, water pump 1HP bought to restore the chiller water line"
+          "Copper wire and breaker at Fahaheel for the bakery DB board fault"
+          "Taxi fare from Jahra to Fahaheel for the AC servicing visit"
         No amounts, no dates, no filler words.
 
         Keep the key details from `current_remarks`: the new remark improves the old
         one, it must not lose information. Always carry over travel routes ("from X to
-        Y", e.g. "Taxi fare from FAHAHEEL to SALMIYA for pump repair"), place or store
+        Y", e.g. "Taxi fare from Fahaheel to Salmiya for pump repair"), place or store
         names, item names/sizes, and the names of people, vendors or vehicles. Fix
         spelling ("Metrials" -> "Materials") but keep the meaning. If the old remark is
         already clear and complete, leave that expense out of the update. Never put the ticket/work order number (e.g. MH2-251026-1225P) in a
@@ -344,7 +420,7 @@ class FinanceTools(MCPToolset):
         `remark_template`, follow it and replace {LOCATION} with the location name.
 
         Material purchases (`is_material` true): name the most expensive item on the
-        bill and what work it was for, e.g. "Water pump 1HP bought at FAHAHEEL for the
+        bill and what work it was for, e.g. "Water pump 1HP bought at Fahaheel for the
         chiller water line work". If the current remark does not say what
         the item was, or anything is unclear, call get_expense_bill with the expense id
         to read the bill first (`has_bill` tells you if one was uploaded).
@@ -392,7 +468,7 @@ class FinanceTools(MCPToolset):
                     "amount": float(e.amount),
                     "expense_date": e.expense_date.isoformat() if e.expense_date else None,
                     "worker": e.worker.full_name or e.worker.username,
-                    "location": store.store_name if store else None,
+                    "location": _normal_case_place(store.store_name) if store else None,
                     "ticket_title": ticket.title if ticket else None,
                     "ticket_description": ticket.description if ticket else None,
                     "work_nature": ticket.nature.nature_name if ticket and ticket.nature else None,
@@ -445,7 +521,7 @@ class FinanceTools(MCPToolset):
             "expense_type": expense.expense_type.expense_name if expense.expense_type else None,
             "is_material": _is_material_expense(expense),
             "amount": float(expense.amount),
-            "location": store.store_name if store else None,
+            "location": _normal_case_place(store.store_name) if store else None,
             "ticket_title": expense.ticket.title if expense.ticket else None,
             "ticket_description": expense.ticket.description if expense.ticket else None,
             "work_nature": expense.ticket.nature.nature_name if expense.ticket and expense.ticket.nature else None,
@@ -469,8 +545,10 @@ class FinanceTools(MCPToolset):
         bundle, are listed twice, have an empty or too-long remark, contain a ticket/work
         order number (use the location name instead), or already have the same remark.
         Each new remark must keep the key details of the old one (from/to locations,
-        names, item details). Show the user each updated expense's old and new remark,
-        and always report `not_updated`: each expense id with its reason.
+        names, item details). A remark ending in " - LOCATION" is rewritten by the
+        server to place the location elsewhere, so the saved text can differ from what
+        you sent: show the user `old_remarks` and the returned `remarks` (the saved text)
+        for each updated expense, and always report `not_updated`: each expense id with its reason.
         """
         user = require_mcp_user(self.request)
         if not updates:
@@ -492,11 +570,23 @@ class FinanceTools(MCPToolset):
                 e.expense_id: e
                 for e in Expense.objects.select_for_update().filter(claim=bundle)
             }
+            # Locations come from a separate, unlocked query (FOR UPDATE cannot span outer joins).
+            locations = {
+                e.expense_id: _expense_location(e)
+                for e in Expense.objects.filter(claim=bundle).select_related("responsible_store", "ticket__store")
+            }
             seen = set()
+            placement_variant = random.randrange(len(_LOCATION_PLACEMENTS))
+            # Longest first so "Costo Ktn" is fixed before a shorter name inside it.
+            place_names = sorted(
+                {n for n in Store.objects.values_list("store_name", flat=True) if n and n.strip()},
+                key=len,
+                reverse=True,
+            )
 
             for item in updates:
                 expense_id = item.expense_id
-                text = (item.remarks or "").strip()
+                text = _clean_remark_text(item.remarks or "", place_names)
 
                 if expense_id in seen:
                     not_updated.append({"expense_id": expense_id, "reason": "Listed more than once in this request; only the first entry was used."})
@@ -516,6 +606,10 @@ class FinanceTools(MCPToolset):
                 if WORK_ORDER_PATTERN.search(text):
                     not_updated.append({"expense_id": expense_id, "reason": "Remark contains a ticket number; use the location name instead."})
                     continue
+                repositioned = _reposition_trailing_location(text, locations.get(expense_id), placement_variant)
+                if repositioned != text:
+                    text = repositioned
+                    placement_variant += 1
                 old_text = expense.remarks or ""
                 if old_text.strip() == text:
                     not_updated.append({"expense_id": expense_id, "reason": "Remark is unchanged."})
