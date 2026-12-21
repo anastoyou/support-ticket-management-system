@@ -9,6 +9,8 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
 ERP_TEMPLATE_HEADERS = [
+    'Location',
+    'Bundle ID',
     'Supplier',
     'Date',
     'Due Date',
@@ -31,7 +33,6 @@ ERP_TEMPLATE_HEADERS = [
     'Territory',
     'Disable Rounded Total',
     'Supplier Invoice No',
-    'Bundle ID',
 ]
 
 ERP_DEFAULTS = {
@@ -164,9 +165,13 @@ def resolve_erp_mapping(expense):
     return OTHER_MAPPING
 
 
-def _build_expense_remarks(expense):
+def _get_expense_location(expense):
     store = expense.responsible_store or (expense.ticket.store if expense.ticket else None)
-    store_name = (store.store_name or '').strip() if store else ''
+    return (store.store_name or '').strip() if store else ''
+
+
+def _build_expense_remarks(expense):
+    store_name = _get_expense_location(expense)
 
     base = (expense.remarks or '').strip()
     if not base:
@@ -230,6 +235,31 @@ def _build_erp_workbook_from_expenses(expenses):
         cell.font = header_font
         cell.alignment = Alignment(horizontal='center', vertical='center')
 
+    # Location column: strong fill + bold text so it stands out
+    location_header_fill = PatternFill(start_color='C00000', end_color='C00000', fill_type='solid')
+    location_fill = PatternFill(start_color='FFC000', end_color='FFC000', fill_type='solid')
+    location_font = Font(bold=True, color='000000', size=11)
+    ws.cell(row=1, column=1).fill = location_header_fill
+
+    # Bundle ID column: its own header colour, and each bundle gets its own
+    # colour so all rows of the same bundle share one shade.
+    bundle_header_fill = PatternFill(start_color='7030A0', end_color='7030A0', fill_type='solid')
+    ws.cell(row=1, column=2).fill = bundle_header_fill
+    bundle_palette = [
+        '9BC2E6',  # blue
+        'A9D08E',  # green
+        'F4B084',  # orange
+        'C9A0DC',  # purple
+        'FFE699',  # yellow
+        '8DD3C7',  # teal
+        'F8A5A5',  # red
+        'BDD7EE',  # light blue
+        'D9D9D9',  # grey
+        'FFCCE5',  # pink
+    ]
+    bundle_font = Font(bold=True, color='000000', size=11)
+    bundle_fills = {}
+
     for exp in expenses:
         item_code, item_name, expense_account = resolve_erp_mapping(exp)
         exp_date = exp.expense_date
@@ -238,6 +268,8 @@ def _build_erp_workbook_from_expenses(expenses):
         bundle_id = exp.claim_id if exp.claim_id else ''
 
         row_values = [
+            _get_expense_location(exp),
+            bundle_id,
             ERP_DEFAULTS['supplier'],
             exp_date,
             exp_date,
@@ -260,14 +292,25 @@ def _build_erp_workbook_from_expenses(expenses):
             ERP_DEFAULTS['territory'],
             ERP_DEFAULTS['disable_rounded_total'],
             ERP_DEFAULTS['supplier_invoice_no'],
-            bundle_id,
         ]
         ws.append(row_values)
 
         row_num = ws.max_row
-        ws.cell(row=row_num, column=2).number_format = 'dd-mm-yyyy'
-        ws.cell(row=row_num, column=3).number_format = 'dd-mm-yyyy'
-        ws.cell(row=row_num, column=11).number_format = '0.000'
+        loc_cell = ws.cell(row=row_num, column=1)
+        loc_cell.fill = location_fill
+        loc_cell.font = location_font
+
+        if bundle_id not in bundle_fills:
+            color = bundle_palette[len(bundle_fills) % len(bundle_palette)]
+            bundle_fills[bundle_id] = PatternFill(start_color=color, end_color=color, fill_type='solid')
+        bundle_cell = ws.cell(row=row_num, column=2)
+        bundle_cell.fill = bundle_fills[bundle_id]
+        bundle_cell.font = bundle_font
+        bundle_cell.alignment = Alignment(horizontal='center')
+
+        ws.cell(row=row_num, column=4).number_format = 'dd-mm-yyyy'
+        ws.cell(row=row_num, column=5).number_format = 'dd-mm-yyyy'
+        ws.cell(row=row_num, column=13).number_format = '0.000'
 
     ws.freeze_panes = 'A2'
 
