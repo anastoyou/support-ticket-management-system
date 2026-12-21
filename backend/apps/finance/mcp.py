@@ -21,7 +21,7 @@ REMARK_EDITABLE_BUNDLE_STATUS = "Draft"
 logger = logging.getLogger(__name__)
 
 # Remarks should be short and meaningful, not a paragraph.
-MAX_REMARK_LENGTH = 150
+MAX_REMARK_LENGTH = 200
 
 # Bill images sent to the LLM are downscaled to keep the tool result small but readable.
 MAX_BILLS_PER_EXPENSE = 3
@@ -322,14 +322,17 @@ class FinanceTools(MCPToolset):
         can only be changed while the bundle is in Draft status and the user may edit it.
         Then write one remark per expense and send them with bulk_update_expense_remarks.
 
-        Remark style: short and meaningful (max 150 characters), in the form
-        "<what was bought/paid> for <the work> - <location>". The work is taken from
-        `ticket_title`, `ticket_description` and `work_nature`, said in a few words.
+        Remark style: one clear, meaningful sentence (max 200 characters) that says
+        what was bought or paid for, what work it was for, and the location. The work
+        is taken from `ticket_title`, `ticket_description` and `work_nature`.
+        Place the location wherever it reads naturally and vary it between remarks;
+        do not always put it at the end or use the same pattern for every expense.
         Examples:
-          "PVC pipe & elbow purchased for wash basin leakage repair - FAHAHEEL"
-          "Water pump 1HP for chiller water line work - SALMIYA"
-          "Taxi fare for AC servicing visit - JAHRA"
-        No long sentences, no amounts, no dates.
+          "PVC pipe and elbow fittings purchased for the hot food wash basin leakage repair at FAHAHEEL"
+          "At SALMIYA, water pump 1HP bought to restore the chiller water line"
+          "FAHAHEEL store: copper wire and breaker for the bakery DB board fault"
+          "Taxi fare from JAHRA to FAHAHEEL for the AC servicing visit"
+        No amounts, no dates, no filler words.
 
         Keep the key details from `current_remarks`: the new remark improves the old
         one, it must not lose information. Always carry over travel routes ("from X to
@@ -341,7 +344,8 @@ class FinanceTools(MCPToolset):
         `remark_template`, follow it and replace {LOCATION} with the location name.
 
         Material purchases (`is_material` true): name the most expensive item on the
-        bill and what work it was for, e.g. "Water pump 1HP for chiller water line work - FAHAHEEL". If the current remark does not say what
+        bill and what work it was for, e.g. "Water pump 1HP bought at FAHAHEEL for the
+        chiller water line work". If the current remark does not say what
         the item was, or anything is unclear, call get_expense_bill with the expense id
         to read the bill first (`has_bill` tells you if one was uploaded).
         """
@@ -413,8 +417,9 @@ class FinanceTools(MCPToolset):
         bought when the expense or its remark is unclear. Read the bill and, for
         material purchases, find the most expensive item to use in the remark
         (item name plus a key size/spec if useful, e.g. "Water pump 1HP").
-        Write the remark as "<item> for <the work> - <location>", taking the work
-        from the ticket title/description returned here, and keep the key details
+        Write one clear sentence (max 200 characters) with the item, the work it was
+        for (from the ticket title/description returned here) and the location placed
+        wherever it reads naturally, not always at the end. Keep the key details
         already in `current_remarks` (from/to locations, names, item details).
         Returns the expense details followed by up to 3 bill images.
         """
