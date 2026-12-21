@@ -157,7 +157,7 @@ def _get_accessible_expense(user, expense_id) -> Expense:
     if not key.isdigit():
         raise ValueError(f"Invalid expense id '{expense_id}'.")
     expense = (
-        Expense.objects.select_related("expense_type", "expense_type__parent", "claim", "responsible_store", "ticket__store")
+        Expense.objects.select_related("expense_type", "expense_type__parent", "claim", "responsible_store", "ticket__store", "ticket__nature")
         .filter(expense_id=int(key))
         .first()
     )
@@ -322,15 +322,26 @@ class FinanceTools(MCPToolset):
         can only be changed while the bundle is in Draft status and the user may edit it.
         Then write one remark per expense and send them with bulk_update_expense_remarks.
 
-        Remark style: short and meaningful, a few words (max 150 characters), e.g.
-        "PVC pipe & elbow fittings - FAHAHEEL" or "Taxi fare to SALMIYA". Say what was
-        bought or paid for, then the `location` name. No long sentences, no amounts,
-        no dates. Never put the ticket/work order number (e.g. MH2-251026-1225P) in a
+        Remark style: short and meaningful (max 150 characters), in the form
+        "<what was bought/paid> for <the work> - <location>". The work is taken from
+        `ticket_title`, `ticket_description` and `work_nature`, said in a few words.
+        Examples:
+          "PVC pipe & elbow purchased for wash basin leakage repair - FAHAHEEL"
+          "Water pump 1HP for chiller water line work - SALMIYA"
+          "Taxi fare for AC servicing visit - JAHRA"
+        No long sentences, no amounts, no dates.
+
+        Keep the key details from `current_remarks`: the new remark improves the old
+        one, it must not lose information. Always carry over travel routes ("from X to
+        Y", e.g. "Taxi fare from FAHAHEEL to SALMIYA for pump repair"), place or store
+        names, item names/sizes, and the names of people, vendors or vehicles. Fix
+        spelling ("Metrials" -> "Materials") but keep the meaning. If the old remark is
+        already clear and complete, leave that expense out of the update. Never put the ticket/work order number (e.g. MH2-251026-1225P) in a
         remark: use the location name instead. When an expense type has a
         `remark_template`, follow it and replace {LOCATION} with the location name.
 
         Material purchases (`is_material` true): name the most expensive item on the
-        bill, e.g. "Water pump 1HP - FAHAHEEL". If the current remark does not say what
+        bill and what work it was for, e.g. "Water pump 1HP for chiller water line work - FAHAHEEL". If the current remark does not say what
         the item was, or anything is unclear, call get_expense_bill with the expense id
         to read the bill first (`has_bill` tells you if one was uploaded).
         """
@@ -402,6 +413,9 @@ class FinanceTools(MCPToolset):
         bought when the expense or its remark is unclear. Read the bill and, for
         material purchases, find the most expensive item to use in the remark
         (item name plus a key size/spec if useful, e.g. "Water pump 1HP").
+        Write the remark as "<item> for <the work> - <location>", taking the work
+        from the ticket title/description returned here, and keep the key details
+        already in `current_remarks` (from/to locations, names, item details).
         Returns the expense details followed by up to 3 bill images.
         """
         user = require_mcp_user(self.request)
@@ -427,6 +441,9 @@ class FinanceTools(MCPToolset):
             "is_material": _is_material_expense(expense),
             "amount": float(expense.amount),
             "location": store.store_name if store else None,
+            "ticket_title": expense.ticket.title if expense.ticket else None,
+            "ticket_description": expense.ticket.description if expense.ticket else None,
+            "work_nature": expense.ticket.nature.nature_name if expense.ticket and expense.ticket.nature else None,
             "current_remarks": expense.remarks or "",
             "bill_count": expense.receipts.count(),
             "bills_shown": len(images),
@@ -445,7 +462,10 @@ class FinanceTools(MCPToolset):
         remarks. The whole call is refused if the bundle is not in Draft status or the
         user may not edit it. Individual expenses are skipped when they are not in the
         bundle, are listed twice, have an empty or too-long remark, contain a ticket/work
-        order number (use the location name instead), or already have the same remark. Always report `not_updated` to the user: each expense id with its reason.
+        order number (use the location name instead), or already have the same remark.
+        Each new remark must keep the key details of the old one (from/to locations,
+        names, item details). Show the user each updated expense's old and new remark,
+        and always report `not_updated`: each expense id with its reason.
         """
         user = require_mcp_user(self.request)
         if not updates:
@@ -505,7 +525,7 @@ class FinanceTools(MCPToolset):
                     actor=user,
                     payload={"bundle_id": bundle.claim_id, "old_remarks": old_text, "new_remarks": text},
                 )
-                updated.append({"expense_id": expense_id, "remarks": text})
+                updated.append({"expense_id": expense_id, "old_remarks": old_text, "remarks": text})
 
             untouched = [eid for eid in bundle_expenses if eid not in seen]
 
