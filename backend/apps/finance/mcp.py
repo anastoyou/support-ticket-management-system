@@ -1,10 +1,34 @@
 """MCP tools and query collections for worker claims and ticket expenses."""
 
+from django.db import transaction
 from django.db.models import Count, Q, Sum
 from mcp_server import MCPToolset, ModelQueryToolset
+from pydantic import BaseModel, Field
 
 from apps.common.mcp_utils import get_scoped_tickets_queryset, require_mcp_user
 from apps.finance.models import Expense, WorkerClaim
+from apps.finance.services import create_audit_event
+
+# Only bundles in this status may have their expense remarks rewritten through MCP.
+REMARK_EDITABLE_BUNDLE_STATUS = "Draft"
+MAX_REMARK_LENGTH = 1000
+
+_BUNDLE_EDITOR_ROLES = {
+    "administrator",
+    "admin",
+    "office administrator",
+    "office admin",
+    "finance",
+    "accountant",
+    "accounts",
+}
+
+
+class ExpenseRemarkUpdate(BaseModel):
+    """One remark change for an expense in the bundle."""
+
+    expense_id: int = Field(description="ID of an expense that belongs to the bundle.")
+    remarks: str = Field(description="New remark text for this expense.")
 
 
 def _can_view_all_finance(user) -> bool:
@@ -54,6 +78,53 @@ def _scoped_expenses_queryset(user):
     if _can_view_all_finance(user):
         return qs
     return qs.filter(Q(worker=user) | Q(added_by=user)).distinct()
+
+
+def _bundle_edit_denial_reason(user, bundle) -> str | None:
+    """Return why `user` may not edit expense remarks on `bundle`, or None if allowed."""
+    role_name = (
+        user.role.role_name.lower().strip()
+        if hasattr(user, "role") and user.role and user.role.role_name
+        else ""
+    )
+    groups_lower = {g.lower().strip() for g in user.groups.values_list("name", flat=True)}
+
+    if getattr(user, "is_superuser", False) or getattr(user, "is_staff", False):
+        return None
+    if role_name in ("management", "management team") or "management" in groups_lower:
+        return "Management role is view-only."
+    if bundle.worker_id == user.pk or bundle.submitted_by_id == user.pk:
+        return None
+    if role_name in _BUNDLE_EDITOR_ROLES or (groups_lower & _BUNDLE_EDITOR_ROLES):
+        return None
+    if any(
+        user.has_perm(p)
+        for p in ("finance.edit_bundle", "finance.change_workerclaim", "finance.create_bundle")
+    ):
+        return None
+    return "You do not have permission to edit this bundle."
+
+
+def _get_bundle(bundle_id) -> WorkerClaim:
+    key = str(bundle_id).strip().lstrip("#")
+    if not key.isdigit():
+        raise ValueError(f"Invalid bundle id '{bundle_id}'. Provide the numeric bundle id.")
+    bundle = WorkerClaim.objects.select_related("worker").filter(claim_id=int(key)).first()
+    if bundle is None:
+        raise ValueError(f"Bundle #{key} not found.")
+    return bundle
+
+
+def _bundle_not_editable_reason(user, bundle) -> str | None:
+    denial = _bundle_edit_denial_reason(user, bundle)
+    if denial:
+        return denial
+    if bundle.status != REMARK_EDITABLE_BUNDLE_STATUS:
+        return (
+            f"Bundle #{bundle.claim_id} is in '{bundle.status}' status. Expense remarks can "
+            f"only be updated while the bundle is in '{REMARK_EDITABLE_BUNDLE_STATUS}'."
+        )
+    return None
 
 
 class WorkerClaimQueryToolset(ModelQueryToolset):
@@ -177,4 +248,157 @@ class FinanceTools(MCPToolset):
             "count": len(expenses),
             "total_amount": sum(x["amount"] for x in expenses),
             "expenses": expenses,
+        }
+
+    def get_bundle_expenses_for_remarks(self, bundle_id: str) -> dict:
+        """
+        Load every expense in a claim bundle, with the context needed to write proper
+        remarks: expense type and its remark template, amount, date, ticket work order,
+        title, description, work nature and store/location.
+
+        Use this first when the user asks to fill in or fix expense remarks for a bundle.
+        If the user has not given a bundle id, ask them for it. Check `editable`: remarks
+        can only be changed while the bundle is in Draft status and the user may edit it.
+        Then write a short, specific remark per expense (what was bought or paid for,
+        for which ticket and location) and send them with bulk_update_expense_remarks.
+        When an expense type has a `remark_template`, follow it and replace {LOCATION}
+        with the store name.
+        """
+        user = require_mcp_user(self.request)
+        bundle = _get_bundle(bundle_id)
+        denial = _bundle_edit_denial_reason(user, bundle)
+        if denial and not _can_view_all_finance(user):
+            # Do not reveal bundles the user cannot see.
+            raise ValueError(f"Bundle #{bundle.claim_id} not found or not accessible.")
+
+        not_editable_reason = _bundle_not_editable_reason(user, bundle)
+        expenses_qs = (
+            Expense.objects.filter(claim=bundle)
+            .select_related(
+                "expense_type",
+                "expense_type__parent",
+                "worker",
+                "responsible_store",
+                "ticket",
+                "ticket__store",
+                "ticket__nature",
+            )
+            .order_by("expense_date", "expense_id")
+        )
+
+        expenses = []
+        for e in expenses_qs:
+            ticket = e.ticket
+            store = e.responsible_store or (ticket.store if ticket else None)
+            etype = e.expense_type
+            expenses.append(
+                {
+                    "expense_id": e.expense_id,
+                    "expense_type": etype.expense_name if etype else None,
+                    "expense_category": etype.parent.expense_name if etype and etype.parent else None,
+                    "remark_template": (
+                        etype.default_fill_template
+                        if etype and etype.default_fill and etype.default_fill_template
+                        else None
+                    ),
+                    "amount": float(e.amount),
+                    "expense_date": e.expense_date.isoformat() if e.expense_date else None,
+                    "worker": e.worker.full_name or e.worker.username,
+                    "store": store.store_name if store else None,
+                    "ticket_work_order": ticket.work_order_no if ticket else None,
+                    "ticket_title": ticket.title if ticket else None,
+                    "ticket_description": ticket.description if ticket else None,
+                    "work_nature": ticket.nature.nature_name if ticket and ticket.nature else None,
+                    "current_remarks": e.remarks or "",
+                }
+            )
+
+        return {
+            "bundle_id": bundle.claim_id,
+            "status": bundle.status,
+            "worker": bundle.worker.full_name or bundle.worker.username,
+            "editable": not_editable_reason is None,
+            "not_editable_reason": not_editable_reason,
+            "expense_count": len(expenses),
+            "missing_remarks_count": sum(1 for x in expenses if not x["current_remarks"].strip()),
+            "expenses": expenses,
+        }
+
+    def bulk_update_expense_remarks(self, bundle_id: str, updates: list[ExpenseRemarkUpdate]) -> dict:
+        """
+        Update the remarks of several expenses in one Draft claim bundle. Only the
+        remarks field changes; amounts, types and approval state stay as they are.
+
+        Call get_bundle_expenses_for_remarks first to read the expenses and write the
+        remarks. The whole call is refused if the bundle is not in Draft status or the
+        user may not edit it. Individual expenses are skipped when they are not in the
+        bundle, are listed twice, have an empty or too-long remark, or already have the
+        same remark. Always report `not_updated` to the user: each expense id with its reason.
+        """
+        user = require_mcp_user(self.request)
+        if not updates:
+            raise ValueError("No remark updates were provided.")
+
+        updated = []
+        not_updated = []
+
+        with transaction.atomic():
+            # Lock the bundle so it cannot be submitted while remarks are being written.
+            bundle = WorkerClaim.objects.select_for_update().filter(
+                claim_id=_get_bundle(bundle_id).claim_id
+            ).first()
+            reason = _bundle_not_editable_reason(user, bundle)
+            if reason:
+                raise PermissionError(reason)
+
+            bundle_expenses = {
+                e.expense_id: e
+                for e in Expense.objects.select_for_update().filter(claim=bundle)
+            }
+            seen = set()
+
+            for item in updates:
+                expense_id = item.expense_id
+                text = (item.remarks or "").strip()
+
+                if expense_id in seen:
+                    not_updated.append({"expense_id": expense_id, "reason": "Listed more than once in this request; only the first entry was used."})
+                    continue
+                seen.add(expense_id)
+
+                expense = bundle_expenses.get(expense_id)
+                if expense is None:
+                    not_updated.append({"expense_id": expense_id, "reason": f"Expense is not part of bundle #{bundle.claim_id}."})
+                    continue
+                if not text:
+                    not_updated.append({"expense_id": expense_id, "reason": "Remark is empty."})
+                    continue
+                if len(text) > MAX_REMARK_LENGTH:
+                    not_updated.append({"expense_id": expense_id, "reason": f"Remark is longer than {MAX_REMARK_LENGTH} characters."})
+                    continue
+                old_text = expense.remarks or ""
+                if old_text.strip() == text:
+                    not_updated.append({"expense_id": expense_id, "reason": "Remark is unchanged."})
+                    continue
+
+                expense.remarks = text
+                expense.save(update_fields=["remarks"])
+                create_audit_event(
+                    "Expense",
+                    expense_id,
+                    "EXPENSE_REMARKS_UPDATED_VIA_AI",
+                    actor=user,
+                    payload={"bundle_id": bundle.claim_id, "old_remarks": old_text, "new_remarks": text},
+                )
+                updated.append({"expense_id": expense_id, "remarks": text})
+
+            untouched = [eid for eid in bundle_expenses if eid not in seen]
+
+        return {
+            "bundle_id": bundle.claim_id,
+            "updated_count": len(updated),
+            "not_updated_count": len(not_updated),
+            "updated": updated,
+            "not_updated": not_updated,
+            "expenses_in_bundle_not_in_request": untouched,
         }
