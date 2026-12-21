@@ -45,8 +45,11 @@ class StoreViewSet(viewsets.ModelViewSet):
         accessible_store_ids = list(
             user.accessible_stores.values_list('store_id', flat=True)
         )
+        # Always include the store the user manages, even if it was never added
+        # to their accessible_stores (otherwise the store-completion PATCH 404s).
+        from django.db.models import Q
         return Store.objects.filter(
-            store_id__in=accessible_store_ids
+            Q(store_id__in=accessible_store_ids) | Q(manager=user)
         ).select_related('area', 'manager').distinct().order_by('store_name')
 
 
