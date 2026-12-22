@@ -1934,7 +1934,8 @@ export const FinanceView: React.FC = () => {
     customApp?: ApprovalInstanceItem,
     customLedgerGroupId?: number | string | null,
     customNewGroupName?: string,
-    customMarkAsCredit?: boolean
+    customMarkAsCredit?: boolean,
+    customVendorId?: number
   ) => {
     const targetApp = customApp || showApprovalModal;
     if (!targetApp) return;
@@ -1965,6 +1966,9 @@ export const FinanceView: React.FC = () => {
       }
       if (typeof customMarkAsCredit === 'boolean') {
         bodyPayload.mark_as_credit = customMarkAsCredit;
+      }
+      if (customVendorId) {
+        bodyPayload.vendor = customVendorId;
       }
 
       if (isDirectExp && expId) {

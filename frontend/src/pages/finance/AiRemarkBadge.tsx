@@ -12,7 +12,11 @@ interface AiRemarkFields {
   ai_remark_at?: string | null;
 }
 
-/** True when the remark was written by the AI assistant and the viewer may see that. */
+/**
+ * True when the remark was written by the AI assistant and the viewer may see that.
+ * hasPermission() = superuser, OR role 'Administrator', OR the permission. The server uses the
+ * same rule (can_see_ai_remarks in backend/apps/finance/services.py); keep the two in step.
+ */
 export const useAiRemarkVisible = (expense?: AiRemarkFields | null): boolean => {
   const { hasPermission } = usePermission();
   return Boolean(expense?.is_ai_remark) && hasPermission(AI_REMARK_PERMISSION);

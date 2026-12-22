@@ -4,7 +4,7 @@ from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
     ApprovalInstance, AuditEvent, Payment,
-    PaymentSettings, BundleTransferLog, BundlePaymentOTP
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP, Vendor
 )
 from apps.common.serializers import MediaSerializer
 from apps.accounts.models import CustomUser
@@ -340,6 +340,34 @@ class EmployeeRateSerializer(serializers.ModelSerializer):
         return rep
 
 
+class VendorSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Vendor
+        fields = ('vendor_id', 'vendor_name', 'phone', 'is_active', 'created_at')
+        read_only_fields = ('vendor_id', 'is_active', 'created_at')
+
+    def validate_vendor_name(self, value):
+        from .models import beautify_vendor_name
+        name = beautify_vendor_name(value)
+        if not name:
+            raise serializers.ValidationError('Vendor name is required.')
+        clash = Vendor.objects.filter(vendor_name__iexact=name)
+        if self.instance is not None:
+            clash = clash.exclude(pk=self.instance.pk)
+        if clash.exists():
+            raise serializers.ValidationError(f"Vendor '{name}' already exists.")
+        return name
+
+    def validate_phone(self, value):
+        return (value or '').strip()
+
+
+def serialize_vendor_summary(vendor):
+    if not vendor:
+        return None
+    return {'vendor_id': vendor.vendor_id, 'vendor_name': vendor.vendor_name, 'phone': vendor.phone}
+
+
 def _strip_ai_remark_fields(rep, allowed):
     """Remove the AI remark marker and original remark unless the viewer may see them."""
     if allowed:
@@ -367,10 +395,14 @@ class ExpenseSerializer(serializers.ModelSerializer):
     expense_type_detail = serializers.SerializerMethodField()
     sub_department_id = serializers.SerializerMethodField()
     sub_department_name = serializers.SerializerMethodField()
+    vendor_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = Expense
         fields = '__all__'
+
+    def get_vendor_detail(self, obj):
+        return serialize_vendor_summary(obj.vendor) if obj.vendor_id else None
 
     def get_receipts(self, obj):
         return [serialize_receipt_summary(r) for r in obj.receipts.all()]
@@ -576,8 +608,9 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Expense
         fields = '__all__'
-        # Only the AI remark tool sets these; users cannot write them through the API.
-        read_only_fields = ('is_ai_remark', 'ref_remark', 'ai_remark_at')
+        # Set only by the AI remark tool (is_ai_remark, ref_remark, ai_remark_at) and by the
+        # credit-bill actions (vendor), so the vendor rule cannot be bypassed via a plain edit.
+        read_only_fields = ('is_ai_remark', 'ref_remark', 'ai_remark_at', 'vendor')
 
     def update(self, instance, validated_data):
         # A user editing the remark by hand makes it no longer AI generated.
@@ -662,6 +695,8 @@ def serialize_claim_expense_summary(exp, show_ai_remarks=False):
         'credit_assigned_to': getattr(exp, 'credit_assigned_to_id', None),
         'credit_assigned_to_detail': serialize_user_summary(getattr(exp, 'credit_assigned_to', None)),
         'credit_marked_at': exp.credit_marked_at.isoformat() if getattr(exp, 'credit_marked_at', None) else None,
+        'vendor': exp.vendor_id,
+        'vendor_detail': serialize_vendor_summary(exp.vendor) if exp.vendor_id else None,
         **({
             'is_ai_remark': bool(exp.is_ai_remark),
             'ref_remark': exp.ref_remark or '',

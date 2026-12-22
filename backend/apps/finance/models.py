@@ -1,3 +1,5 @@
+import re
+
 from django.core.exceptions import ValidationError
 from django.dispatch import receiver
 from django.db.models.signals import m2m_changed
@@ -180,6 +182,61 @@ class WorkerClaim(models.Model):
         return f"Bundle {self.claim_id} ({self.worker.username}) - {ticket_str}"
 
 
+_VENDOR_UPPER_WORDS = {
+    'LLC', 'WLL', 'KSC', 'KSCC', 'KSCP', 'KSCK', 'FZE', 'FZC', 'FZCO', 'LTD', 'PLC',
+    'UAE', 'KSA', 'USA', 'UK', 'AC', 'HVAC', 'IT', 'MEP', 'CCTV', 'LED', 'GCC',
+}
+_VENDOR_LOWER_WORDS = {'and', 'of', 'for', 'the', 'in', 'on', 'at', 'to', 'by', 'with', '&'}
+
+
+def beautify_vendor_name(name):
+    """
+    Title-case a vendor name: 'GULF pipes trading co w.l.l' -> 'Gulf Pipes Trading Co W.L.L'.
+    Company tags/acronyms (W.L.L, LLC, KSC...) stay upper case, joining words (and, of, for)
+    stay lower case except at the start. Kept in step with beautifyVendorName in the frontend.
+    """
+    words = ' '.join((name or '').split()).split(' ')
+    out = []
+    for i, word in enumerate(words):
+        if not word:
+            continue
+        bare = word.replace('.', '').replace(',', '')
+        if '.' in word.strip('.') or bare.upper() in _VENDOR_UPPER_WORDS:
+            out.append(word.upper())
+        elif i > 0 and word.lower() in _VENDOR_LOWER_WORDS:
+            out.append(word.lower())
+        else:
+            # Capitalise each part of hyphenated/slashed words: 'al-rai' -> 'Al-Rai'
+            out.append(re.sub(r"[A-Za-z0-9]+", lambda m: m.group(0)[:1].upper() + m.group(0)[1:].lower(), word))
+    return ' '.join(out)
+
+
+class Vendor(models.Model):
+    """Supplier a Credit Bill is owed to. Required when an expense is moved to Credit Bills."""
+
+    vendor_id = models.AutoField(primary_key=True)
+    vendor_name = models.CharField(max_length=150)
+    phone = models.CharField(max_length=30, blank=True, default='')
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='created_vendors')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['vendor_name']
+        constraints = [
+            models.UniqueConstraint(
+                models.functions.Lower('vendor_name'), name='unique_vendor_name_ci'),
+        ]
+
+    def __str__(self):
+        return self.vendor_name
+
+    def save(self, *args, **kwargs):
+        self.vendor_name = beautify_vendor_name(self.vendor_name)
+        super().save(*args, **kwargs)
+
+
 class Expense(models.Model):
     expense_id = models.AutoField(primary_key=True)
     ticket = models.ForeignKey(
@@ -227,6 +284,14 @@ class Expense(models.Model):
         related_name='marked_credit_expenses',
     )
     credit_marked_at = models.DateTimeField(null=True, blank=True)
+    vendor = models.ForeignKey(
+        Vendor,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='expenses',
+        help_text='Vendor the Credit Bill is owed to. Required while is_credit is True.',
+    )
     erp_reference_id = models.CharField(
         max_length=100,
         blank=True,

@@ -51,6 +51,9 @@ export interface ExpenseItem {
   paid_at?: string;
   paid_by?: any;
   is_credit?: boolean;
+  /** Vendor the Credit Bill is owed to (required when is_credit). */
+  vendor?: number | null;
+  vendor_detail?: { vendor_id: number; vendor_name: string; phone?: string } | null;
   credit_assigned_to?: any;
   credit_assigned_to_detail?: {
     id: number;

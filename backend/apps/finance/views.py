@@ -2,7 +2,7 @@ import re
 from django.db.models import Q, Prefetch, Count, F, Case, When, Value, IntegerField
 from django.http import HttpResponse
 from django.utils import timezone
-from rest_framework import viewsets, exceptions, status
+from rest_framework import viewsets, exceptions, status, mixins, permissions
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.pagination import PageNumberPagination
@@ -13,7 +13,7 @@ from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
     ApprovalInstance, AuditEvent, Payment,
-    PaymentSettings, BundleTransferLog, BundlePaymentOTP
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP, Vendor
 )
 from .serializers import (
     ExpenseTypeSerializer, EmployeeRateSerializer, ExpenseSerializer,
@@ -24,7 +24,7 @@ from .serializers import (
     ApprovalWorkflowSerializer, ApprovalStepSerializer, ApprovalInstanceSerializer,
     AuditEventSerializer, PaymentSerializer,
     PaymentSettingsSerializer, BundleTransferLogSerializer,
-    serialize_store_summary, serialize_user_summary
+    serialize_store_summary, serialize_user_summary, VendorSerializer
 )
 from .services import (
     BundleService, LedgerService, ApprovalService, PaymentService,
@@ -47,6 +47,21 @@ def _parse_optional_bool(val):
     if s in ('false', '0', 'no', 'off'):
         return False
     return None
+
+
+def _require_vendor_for_credit(mark_as_credit, vendor):
+    """
+    Reject a move to Credit Bills without a valid vendor *before* any approval is saved,
+    so an expense is never left approved but not marked as credit.
+    """
+    if not mark_as_credit:
+        return
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from .services import resolve_credit_vendor
+    try:
+        resolve_credit_vendor(vendor)
+    except DjangoValidationError as e:
+        raise exceptions.ValidationError({'detail': e.messages[0] if e.messages else str(e)})
 
 
 class FinancePagination(PageNumberPagination):
@@ -188,6 +203,38 @@ class EmployeeRateViewSet(viewsets.ModelViewSet):
             return queryset
 
         return queryset.filter(worker=user)
+
+
+class VendorViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+    """
+    Vendors for Credit Bills. Any signed-in user can list them; users who can mark expenses
+    as Credit Bills can add a vendor on the spot.
+    """
+    queryset = Vendor.objects.filter(is_active=True).order_by('vendor_name')
+    serializer_class = VendorSerializer
+    permission_classes = [permissions.IsAuthenticated]
+    pagination_class = None
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        search = (self.request.query_params.get('search') or '').strip()
+        if search:
+            queryset = queryset.filter(Q(vendor_name__icontains=search) | Q(phone__icontains=search))
+        return queryset
+
+    def perform_create(self, serializer):
+        user = self.request.user
+        can_add = (
+            _is_office_admin_or_finance_admin(user)
+            or user.has_perm('finance.add_vendor')
+            or user.has_perm('finance.approve_expense')
+            or user.has_perm('finance.mark_credit_expense')
+        )
+        if not can_add:
+            raise exceptions.PermissionDenied({'detail': 'You do not have permission to add vendors.'})
+        vendor = serializer.save(created_by=user)
+        create_audit_event('Vendor', vendor.vendor_id, 'VENDOR_CREATED', actor=user, payload={
+            'vendor_name': vendor.vendor_name, 'phone': vendor.phone}, ip_address=self.request.META.get('REMOTE_ADDR'))
 
 
 class ExpenseViewSet(viewsets.ModelViewSet):
@@ -626,6 +673,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             'credit_assigned_to__role',
             'credit_marked_by',
             'credit_marked_by__role',
+            'vendor',
             'claim'
         ).prefetch_related(
             'receipts',
@@ -804,7 +852,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         comments = request.data.get('comments') or request.data.get('remarks')
         mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
         credit_assigned_to = request.data.get('credit_assigned_to')
+        vendor = request.data.get('vendor')
         user = request.user
+        if action_name == 'APPROVED':
+            _require_vendor_for_credit(mark_as_credit, vendor)
 
         pending_instance = expense.approval_instances.filter(
             status='Pending').order_by('created_at').first()
@@ -818,7 +869,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     comments=comments,
                     mark_as_credit=mark_as_credit,
                     credit_assigned_to=credit_assigned_to,
-                    ip_address=request.META.get('REMOTE_ADDR')
+                    ip_address=request.META.get('REMOTE_ADDR'),
+                    vendor=vendor,
                 )
                 self._refresh_expense_for_serialization(expense)
                 return Response({'status': 'success', 'approval': ApprovalInstanceSerializer(instance, context={'request': request}).data, 'expense': ExpenseSerializer(expense, context={'request': request}).data}, status=status.HTTP_200_OK)
@@ -854,6 +906,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                         credit_assigned_to=credit_assigned_to,
                         ip_address=request.META.get('REMOTE_ADDR'),
                         create_audit=True,
+                        vendor=vendor,
                     )
                 except DjangoValidationError as e:
                     msg = e.messages[0] if hasattr(
@@ -900,6 +953,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         if parsed_is_credit is None:
             parsed_is_credit = True
         credit_assigned_to = request.data.get('credit_assigned_to')
+        vendor = request.data.get('vendor')
+        _require_vendor_for_credit(parsed_is_credit, vendor)
 
         is_approved_or_auto = bool(
             expense.approved
@@ -919,6 +974,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 credit_assigned_to=credit_assigned_to,
                 ip_address=request.META.get('REMOTE_ADDR'),
                 create_audit=True,
+                vendor=vendor,
             )
         except DjangoValidationError as e:
             msg = e.messages[0] if hasattr(
@@ -930,8 +986,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             (expense.credit_assigned_to.full_name or expense.credit_assigned_to.username)
             if expense.credit_assigned_to else ''
         )
+        vendor_label = f" for vendor {expense.vendor.vendor_name}" if expense.vendor_id else ''
         message = (
-            f"Expense #{expense.expense_id} marked as Credit Bill (Payable to {assignee_name} at Main Cash Office)."
+            f"Expense #{expense.expense_id} marked as Credit Bill{vendor_label} (Payable to {assignee_name} at Main Cash Office)."
             if parsed_is_credit
             else f"Expense #{expense.expense_id} unmarked from Credit Bill (Reverted to Worker expense)."
         )
@@ -950,7 +1007,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         comments = request.data.get('comments', 'Bulk approved')
         mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
         credit_assigned_to = request.data.get('credit_assigned_to')
+        vendor = request.data.get('vendor')
         user = request.user
+        _require_vendor_for_credit(mark_as_credit, vendor)
 
         if not expense_ids or not isinstance(expense_ids, list):
             raise exceptions.ValidationError(
@@ -1015,7 +1074,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                         comments=comments,
                         mark_as_credit=mark_as_credit,
                         credit_assigned_to=credit_assigned_to,
-                        ip_address=request.META.get('REMOTE_ADDR')
+                        ip_address=request.META.get('REMOTE_ADDR'),
+                        vendor=vendor,
                     )
                     success_count += 1
                 else:
@@ -1035,6 +1095,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                             credit_assigned_to=credit_assigned_to,
                             ip_address=request.META.get('REMOTE_ADDR'),
                             create_audit=True,
+                            vendor=vendor,
                         )
                     rework_inst = expense.approval_instances.filter(
                         status='Rework').order_by('-actioned_at', '-created_at').first()
@@ -2385,6 +2446,7 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
                     'credit_assigned_to',
                     'credit_assigned_to__role',
                     'credit_marked_by',
+                    'vendor',
                     'claim'
                 ).prefetch_related(
                     'receipts',
@@ -3420,7 +3482,7 @@ def get_optimized_ledger_queryset():
             'expenses',
             queryset=Expense.objects.select_related(
                 'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
+                'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor', 'claim'
             ).prefetch_related('receipts').order_by(F('claim_id').asc(nulls_last=True), 'expense_id')
         ),
         Prefetch(
@@ -3437,7 +3499,7 @@ def get_optimized_ledger_queryset():
                     'expenses',
                     queryset=Expense.objects.select_related(
                         'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                        'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role'
+                        'ticket__department', 'ticket__status', 'expense_type', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor'
                     ).prefetch_related('receipts').order_by('expense_id')
                 ),
                 'approval_instances__step__assigned_role',
@@ -3945,7 +4007,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
 
         ledger_expenses_qs = Expense.objects.select_related(
             'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
+            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor', 'claim'
         ).prefetch_related(
             'receipts', 'worker__sub_departments', 'ledgers',
             'approval_instances__step__assigned_role',
@@ -3971,7 +4033,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
                 'expenses',
                 queryset=Expense.objects.select_related(
                     'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                    'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'claim'
+                    'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor', 'claim'
                 ).prefetch_related(
                     'receipts', 'worker__sub_departments', 'ledgers',
                     'approval_instances__step__assigned_role',
@@ -4407,6 +4469,9 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
             'new_group_name') or request.data.get('new_ledger_group_name')
         mark_as_credit = _parse_optional_bool(request.data.get('mark_as_credit'))
         credit_assigned_to = request.data.get('credit_assigned_to')
+        vendor = request.data.get('vendor')
+        if action_name == 'APPROVED':
+            _require_vendor_for_credit(mark_as_credit, vendor)
 
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
@@ -4448,7 +4513,8 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
                 new_group_name=new_group_name,
                 mark_as_credit=mark_as_credit,
                 credit_assigned_to=credit_assigned_to,
-                ip_address=request.META.get('REMOTE_ADDR')
+                ip_address=request.META.get('REMOTE_ADDR'),
+                vendor=vendor,
             )
             act_inst = instance or target_instance
             if act_inst:

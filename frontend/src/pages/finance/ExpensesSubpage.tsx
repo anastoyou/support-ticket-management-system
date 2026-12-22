@@ -7,6 +7,7 @@ import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './type
 import { isCashOfficeRoleUser, isOfficeAdminOrAdminUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
 import { AiRemarkBadge, AiRemarkHover, AiOriginalRemark } from './AiRemarkBadge';
+import { VendorSelectModal, type VendorItem, type VendorPromptRequest } from './VendorSelectModal';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { MediaPreviewModal, MediaGrid, getMediaUrl, AvatarCircle, isImage, isAudio, isVideo, type Media } from '../ticket/TicketsTypesAndComponents';
 
@@ -225,6 +226,14 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
   const [actioningExpenseId, setActioningExpenseId] = useState<number | null>(null);
   const [actioningActionType, setActioningActionType] = useState<'APPROVED' | 'APPROVED_CREDIT' | 'REWORK' | null>(null);
   const [togglingCreditExpenseId, setTogglingCreditExpenseId] = useState<number | null>(null);
+  // Vendor picker shown before any move to Credit Bills (a vendor is required)
+  const [vendorPrompt, setVendorPrompt] = useState<(VendorPromptRequest & { resolve: (v: VendorItem | null) => void }) | null>(null);
+  const askVendor = (req: VendorPromptRequest) =>
+    new Promise<VendorItem | null>(resolve => setVendorPrompt({ ...req, resolve }));
+  const closeVendorPrompt = (vendor: VendorItem | null) => {
+    vendorPrompt?.resolve(vendor);
+    setVendorPrompt(null);
+  };
   const [updatingExpenseId, setUpdatingExpenseId] = useState<number | null>(null);
   const [submittingExpenseId, setSubmittingExpenseId] = useState<number | null>(null);
 
@@ -1397,6 +1406,18 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       return next;
     });
 
+    let vendorId: number | undefined;
+    if (action === 'APPROVED' && markAsCredit) {
+      const vendor = await askVendor({
+        title: 'Approve as Credit Bill',
+        description: `Select the vendor for Expense #${exp.expense_id}. A vendor is required for Credit Bills.`,
+        confirmLabel: 'Approve as Credit',
+        initialVendorId: exp.vendor ?? null,
+      });
+      if (!vendor) return;
+      vendorId = vendor.vendor_id;
+    }
+
     setActioningExpenseId(exp.expense_id);
     setActioningActionType(action === 'APPROVED' && markAsCredit ? 'APPROVED_CREDIT' : action);
 
@@ -1409,7 +1430,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
             approvalData.app,
             undefined,
             undefined,
-            markAsCredit
+            markAsCredit,
+            vendorId
           );
         } else {
           const directApp: any = {
@@ -1423,7 +1445,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
             directApp,
             undefined,
             undefined,
-            markAsCredit
+            markAsCredit,
+            vendorId
           );
         }
       } else {
@@ -1436,7 +1459,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           body: JSON.stringify({
             action,
             remarks: remark,
-            ...(typeof markAsCredit === 'boolean' ? { mark_as_credit: markAsCredit } : {})
+            ...(typeof markAsCredit === 'boolean' ? { mark_as_credit: markAsCredit } : {}),
+            ...(vendorId ? { vendor: vendorId } : {})
           })
         });
         if (!res.ok) {
@@ -1476,6 +1500,18 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       if (!confirmed) return;
     }
 
+    let vendorId: number | undefined;
+    if (targetCredit) {
+      const vendor = await askVendor({
+        title: 'Move to Credit Bills',
+        description: `Select the vendor for Expense #${exp.expense_id}. A vendor is required to move it to Credit Bills.`,
+        confirmLabel: 'Move to Credit Bill',
+        initialVendorId: exp.vendor ?? null,
+      });
+      if (!vendor) return;
+      vendorId = vendor.vendor_id;
+    }
+
     setTogglingCreditExpenseId(exp.expense_id);
     setBulkActionMsg(null);
     try {
@@ -1485,7 +1521,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           'Authorization': `Token ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ is_credit: targetCredit }),
+        body: JSON.stringify({ is_credit: targetCredit, ...(vendorId ? { vendor: vendorId } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1587,17 +1623,27 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     const ids = idsToApprove || selectedExpenseIdsForBulk;
     if (ids.length === 0) return;
 
-    const confirmed = await confirmPopup({
-      preset: 'approve',
-      title: markAsCredit ? 'Approve Pending Expenses as Credit Bills' : 'Approve Pending Expenses',
-      description: markAsCredit
-        ? `Approve ${ids.length} pending expense(s) AND mark them as Credit Bills linked to you for Main Cash Office collection?`
-        : `Are you sure you want to approve all ${ids.length} pending expense(s)?`,
-      button1: 'Cancel',
-      button2: markAsCredit ? 'Approve as Credit' : 'Approve All',
-      variant: 'primary',
-    });
-    if (!confirmed) return;
+    let vendorId: number | undefined;
+    if (markAsCredit) {
+      // The vendor dialog doubles as the confirmation for a credit approval.
+      const vendor = await askVendor({
+        title: 'Approve Pending Expenses as Credit Bills',
+        description: `Approve ${ids.length} pending expense(s) and mark them as Credit Bills linked to you for Main Cash Office collection. Select the vendor they are owed to.`,
+        confirmLabel: `Approve ${ids.length} as Credit`,
+      });
+      if (!vendor) return;
+      vendorId = vendor.vendor_id;
+    } else {
+      const confirmed = await confirmPopup({
+        preset: 'approve',
+        title: 'Approve Pending Expenses',
+        description: `Are you sure you want to approve all ${ids.length} pending expense(s)?`,
+        button1: 'Cancel',
+        button2: 'Approve All',
+        variant: 'primary',
+      });
+      if (!confirmed) return;
+    }
 
     setBulkApproving(true);
     setBulkActionMsg(null);
@@ -1629,7 +1675,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           body: JSON.stringify({
             expense_ids: chunk,
             comments: markAsCredit ? 'Bulk approved as Credit Bill' : 'Bulk approved',
-            ...(markAsCredit ? { mark_as_credit: true } : {})
+            ...(markAsCredit ? { mark_as_credit: true, vendor: vendorId } : {})
           })
         });
 
@@ -2434,14 +2480,23 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                   const cName = cObj?.full_name || cObj?.username || (exp.credit_assigned_to ? `Office Staff #${exp.credit_assigned_to}` : 'Office Admin');
                                   const cEmp = cObj?.employee_no ? ` (${cObj.employee_no})` : '';
                                   const cRole = cObj?.role || 'Office Administrator';
+                                  const vendorName = exp.vendor_detail?.vendor_name;
                                   return (
-                                    <div
-                                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold max-w-full w-fit"
-                                      title={`Credit Bill • Payable to ${cName}${cEmp} (${cRole}) at Main Cash Office only`}
-                                    >
-                                      <CreditCard className="w-3 h-3 shrink-0" />
-                                      <span className="truncate">{cName}</span>
-                                    </div>
+                                    <>
+                                      <div
+                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold max-w-full w-fit"
+                                        title={`Credit Bill • Payable to ${cName}${cEmp} (${cRole}) at Main Cash Office only`}
+                                      >
+                                        <CreditCard className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">{cName}</span>
+                                      </div>
+                                      {vendorName && (
+                                        <div className="flex items-center gap-1 text-[10px] text-on-surface-variant min-w-0" title={`Vendor: ${vendorName}`}>
+                                          <Building2 className="w-3 h-3 shrink-0" />
+                                          <span className="truncate">{vendorName}</span>
+                                        </div>
+                                      )}
+                                    </>
                                   );
                                 })()}
                               </div>
@@ -4242,6 +4297,20 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           previewIndex={mediaPreviewState.index}
           onClose={() => setMediaPreviewState(null)}
           token={token}
+        />
+      )}
+
+      {/* VENDOR PICKER: required before moving an expense to Credit Bills */}
+      {vendorPrompt && (
+        <VendorSelectModal
+          API_URL={API_URL}
+          token={token}
+          title={vendorPrompt.title}
+          description={vendorPrompt.description}
+          confirmLabel={vendorPrompt.confirmLabel}
+          initialVendorId={vendorPrompt.initialVendorId}
+          onCancel={() => closeVendorPrompt(null)}
+          onConfirm={vendor => closeVendorPrompt(vendor)}
         />
       )}
     </div>

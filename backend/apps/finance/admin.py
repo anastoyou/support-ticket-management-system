@@ -6,7 +6,7 @@ from .models import (
     ExpenseType, EmployeeRate, Expense, Reconciliation, WorkerClaim,
     LedgerBatch, LedgerGroup, Ledger, ApprovalWorkflow, ApprovalStep,
     ApprovalInstance, AuditEvent, Payment,
-    PaymentSettings, BundleTransferLog, BundlePaymentOTP
+    PaymentSettings, BundleTransferLog, BundlePaymentOTP, Vendor
 )
 
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
@@ -16,6 +16,15 @@ from apps.common.admin_mixins import (
     SearchableModelAdmin,
     SearchableTabularInline,
 )
+
+
+@admin.register(Vendor)
+class VendorAdmin(SearchableModelAdmin):
+    list_display = ('vendor_id', 'vendor_name', 'phone', 'is_active', 'created_by', 'created_at')
+    list_filter = ('is_active',)
+    list_editable = ('is_active',)
+    search_fields = ('vendor_name', 'phone')
+    readonly_fields = ('created_by', 'created_at')
 
 
 @admin.register(ExpenseType)

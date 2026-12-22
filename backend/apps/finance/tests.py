@@ -2279,17 +2279,50 @@ class CreditBillMainCashOfficeTestCase(TestCase):
         office_client = APIClient()
         office_client.force_authenticate(user=self.office_admin)
 
+        # 0. A vendor is required: approving as credit without one is refused,
+        #    and nothing is half-applied (expense stays unapproved and not credit).
+        no_vendor_resp = office_client.post(
+            f"/api/finance/expense/{credit_exp.expense_id}/action/",
+            {"action": "APPROVED", "mark_as_credit": True,
+                "comments": "Vendor credit bill"},
+            format="json",
+        )
+        self.assertEqual(no_vendor_resp.status_code, 400, no_vendor_resp.data)
+        self.assertIn("vendor", str(no_vendor_resp.data["detail"]).lower())
+        credit_exp.refresh_from_db()
+        self.assertFalse(credit_exp.approved)
+        self.assertFalse(credit_exp.is_credit)
+
+        # Add the vendor on the spot through the vendors API
+        vendor_resp = office_client.post(
+            "/api/finance/vendors/", {"vendor_name": "  Gulf   Pipes  Trading ", "phone": "55512345"}, format="json")
+        self.assertEqual(vendor_resp.status_code, 201, vendor_resp.data)
+        self.assertEqual(vendor_resp.data["vendor_name"], "Gulf Pipes Trading")
+        dup_resp = office_client.post(
+            "/api/finance/vendors/", {"vendor_name": "gulf pipes trading"}, format="json")
+        self.assertEqual(dup_resp.status_code, 400)
+        vendor_id = vendor_resp.data["vendor_id"]
+
         # 1. Approve credit_exp AND mark as credit in one step
         act_resp = office_client.post(
             f"/api/finance/expense/{credit_exp.expense_id}/action/",
             {"action": "APPROVED", "mark_as_credit": True,
-                "comments": "Vendor credit bill"},
+                "comments": "Vendor credit bill", "vendor": vendor_id},
             format="json",
         )
         self.assertEqual(act_resp.status_code, 200, act_resp.data)
         credit_exp.refresh_from_db()
         self.assertTrue(credit_exp.approved)
         self.assertTrue(credit_exp.is_credit)
+        self.assertEqual(credit_exp.vendor_id, vendor_id)
+        self.assertEqual(act_resp.data["expense"]["vendor_detail"]["vendor_name"], "Gulf Pipes Trading")
+
+        # Moving an approved normal bill to credit also needs a vendor
+        mark_resp = office_client.post(
+            f"/api/finance/expense/{regular_exp.expense_id}/mark-credit/", {"is_credit": True}, format="json")
+        self.assertEqual(mark_resp.status_code, 400)
+        regular_exp.refresh_from_db()
+        self.assertFalse(regular_exp.is_credit)
         self.assertEqual(credit_exp.worker_id, self.worker.pk)
         self.assertEqual(credit_exp.credit_assigned_to_id,
                          self.office_admin.pk)

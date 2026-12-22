@@ -9,7 +9,7 @@ from decimal import Decimal
 from .models import (
     WorkerClaim, Expense, Ledger, LedgerGroup, LedgerBatch,
     ApprovalWorkflow, ApprovalStep, ApprovalInstance,
-    AuditEvent, Payment, PaymentSettings, BundleTransferLog, BundlePaymentOTP
+    AuditEvent, Payment, PaymentSettings, BundleTransferLog, BundlePaymentOTP, Vendor
 )
 from .receipt_generator import generate_signed_payment_receipt_image
 from apps.accounts.models import Role, CustomUser
@@ -56,10 +56,23 @@ AI_REMARK_FIELDS = ('is_ai_remark', 'ref_remark', 'ai_remark_at')
 
 
 def can_see_ai_remarks(user):
-    """Who may see the AI generated remark marker and the original (reference) remark."""
+    """
+    Who may see the AI generated remark marker and the original (reference) remark.
+
+    Must match the frontend's hasPermission() (frontend/src/hooks/usePermission.ts) exactly, so
+    the server never sends these fields to someone the screen would hide them from, or the
+    reverse: superuser, OR role named 'Administrator', OR the permission (directly or via the
+    role's group; the frontend's list comes from user.get_all_permissions(), as has_perm does).
+    """
     if not user or getattr(user, 'is_anonymous', True):
         return False
-    return _is_finance_admin(user) or user.has_perm('finance.can_see_ai_generated_remarks')
+    if getattr(user, 'is_superuser', False):
+        return True
+    role_obj = getattr(user, 'role', None)
+    role_name = (getattr(role_obj, 'role_name', None) or '').lower()
+    if role_name == 'administrator':
+        return True
+    return user.has_perm('finance.can_see_ai_generated_remarks')
 
 
 def _is_cash_officer_capable(user):
@@ -112,6 +125,26 @@ def is_credit_claim(bundle):
     return bool(getattr(bundle, 'is_credit_bundle', False))
 
 
+VENDOR_REQUIRED_MESSAGE = "Select a vendor before moving the expense to Credit Bills."
+
+
+def resolve_credit_vendor(vendor):
+    """Return the active Vendor for an id/instance, or raise ValidationError (vendor is required)."""
+    if isinstance(vendor, Vendor):
+        found = vendor
+    else:
+        if vendor in (None, '', 'null'):
+            raise ValidationError(VENDOR_REQUIRED_MESSAGE)
+        try:
+            vendor_pk = int(vendor)
+        except (TypeError, ValueError):
+            raise ValidationError("Invalid vendor selected.")
+        found = Vendor.objects.filter(pk=vendor_pk).first()
+    if not found or not found.is_active:
+        raise ValidationError("Selected vendor does not exist or is inactive.")
+    return found
+
+
 def apply_expense_credit_mark(
     expense,
     actor,
@@ -119,11 +152,12 @@ def apply_expense_credit_mark(
     credit_assigned_to=None,
     ip_address=None,
     create_audit=True,
+    vendor=None,
 ):
     """
     Marks or unmarks an Expense as a Credit Bill and links the responsible Office Administrator
     who will collect the cash from the Main Cash Office. Preserves `expense.worker` as the
-    original technician on the ticket.
+    original technician on the ticket. A vendor is required when marking as credit.
     """
     if not expense:
         raise ValidationError("Expense not found.")
@@ -151,6 +185,7 @@ def apply_expense_credit_mark(
 
     now = timezone.now()
     if is_credit:
+        credit_vendor = resolve_credit_vendor(vendor)
         target_user = actor
         if credit_assigned_to not in (None, '', 'null'):
             if isinstance(credit_assigned_to, CustomUser):
@@ -171,11 +206,13 @@ def apply_expense_credit_mark(
         expense.credit_assigned_to = target_user
         expense.credit_marked_by = actor
         expense.credit_marked_at = now
+        expense.vendor = credit_vendor
         expense.save(update_fields=[
             'is_credit',
             'credit_assigned_to',
             'credit_marked_by',
             'credit_marked_at',
+            'vendor',
         ])
         if create_audit:
             create_audit_event(
@@ -187,6 +224,8 @@ def apply_expense_credit_mark(
                     'is_credit': True,
                     'credit_assigned_to_id': target_user.pk,
                     'credit_assigned_to_name': target_user.full_name or target_user.username,
+                    'vendor_id': credit_vendor.vendor_id,
+                    'vendor_name': credit_vendor.vendor_name,
                     'original_worker_id': expense.worker_id,
                     'amount': str(expense.amount),
                 },
@@ -194,15 +233,18 @@ def apply_expense_credit_mark(
             )
     else:
         prev_assignee_id = expense.credit_assigned_to_id
+        prev_vendor_id = expense.vendor_id
         expense.is_credit = False
         expense.credit_assigned_to = None
         expense.credit_marked_by = None
         expense.credit_marked_at = None
+        expense.vendor = None
         expense.save(update_fields=[
             'is_credit',
             'credit_assigned_to',
             'credit_marked_by',
             'credit_marked_at',
+            'vendor',
         ])
         if create_audit:
             create_audit_event(
@@ -213,6 +255,7 @@ def apply_expense_credit_mark(
                 payload={
                     'is_credit': False,
                     'previous_credit_assigned_to_id': prev_assignee_id,
+                    'previous_vendor_id': prev_vendor_id,
                     'original_worker_id': expense.worker_id,
                     'amount': str(expense.amount),
                 },
@@ -1012,6 +1055,7 @@ class ApprovalService:
         mark_as_credit=None,
         credit_assigned_to=None,
         ip_address=None,
+        vendor=None,
     ):
         """
         Processes an approval action ('APPROVED', 'REJECTED', 'REWORK') for an ApprovalInstance.
@@ -1063,6 +1107,7 @@ class ApprovalService:
                         credit_assigned_to=credit_assigned_to,
                         ip_address=ip_address,
                         create_audit=True,
+                        vendor=vendor,
                     )
 
                 # Check if there is a next step

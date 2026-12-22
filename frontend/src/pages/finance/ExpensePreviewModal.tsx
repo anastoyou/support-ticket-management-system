@@ -525,6 +525,16 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
                           {' '}• {creditStaffRole}
                         </span>
                       </div>
+                      {expense.vendor_detail && (
+                        <div className="flex items-center gap-1.5 text-xs text-on-surface mt-1">
+                          <Building2 className="w-3 h-3 text-on-surface-variant" />
+                          <span className="text-on-surface-variant">Vendor:</span>
+                          <span className="font-medium">{expense.vendor_detail.vendor_name}</span>
+                          {expense.vendor_detail.phone && (
+                            <span className="text-on-surface-variant">({expense.vendor_detail.phone})</span>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
