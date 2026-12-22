@@ -6,6 +6,7 @@ import {
 import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './types';
 import { isCashOfficeRoleUser, isOfficeAdminOrAdminUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
+import { AiRemarkBadge, AiRemarkHover, AiOriginalRemark } from './AiRemarkBadge';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { MediaPreviewModal, MediaGrid, getMediaUrl, AvatarCircle, isImage, isAudio, isVideo, type Media } from '../ticket/TicketsTypesAndComponents';
 
@@ -2230,6 +2231,23 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                         (typeof rawTicket === 'object' && rawTicket?.sub_department_name) ||
                         (typeof exp.ticket === 'object' && exp.ticket?.nature?.sub_department?.sub_department_name) ||
                         '';
+                      const getShortCode = (name: string): string => {
+                        if (!name?.trim()) return "-";
+
+                        const words = name.trim().split(/\s+/);
+
+                        if (words.length === 1) {
+                          return words[0].substring(0, 3).toUpperCase();
+                        }
+
+                        const initials = words.map(word => word[0]).join("");
+
+                        return initials.length >= 3
+                          ? initials.toUpperCase()
+                          : (initials + words[words.length - 1].substring(1))
+                            .substring(0, 3)
+                            .toUpperCase();
+                      };
                       const storeName = typeof exp.responsible_store === 'object' && exp.responsible_store ? exp.responsible_store.store_name : (exp.store_detail?.store_name || 'General');
                       const rawStatus = exp.status_display || (exp.approved ? 'Approved' : 'Pending Approval');
                       const isExpanded = !!expandedExpenseIds[exp.expense_id];
@@ -2361,6 +2379,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
 
                       return (
                         <React.Fragment key={exp.expense_id}>
+
                           <tr
                             onClick={() => {
                               setLastActiveExpenseId(exp.expense_id);
@@ -2393,12 +2412,13 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 )}
                               </div>
                             </td>
-                            <td className="px-4 py-3 font-medium text-on-surface">{catName}</td>
-                            <td className="px-4 py-3 text-on-surface-variant max-w-[220px]" title={getCleanRemarks(exp.remarks) || undefined}>
+                            <td className="px-4 py-3 font-medium text-on-surface"> <span className='font-semibold text-rose-700' title={subDeptName}> {getShortCode(subDeptName)}</span> - {catName}</td>
+                            <td className="px-4 py-3 text-on-surface-variant max-w-[220px]" title={(!exp.ref_remark && getCleanRemarks(exp.remarks)) || undefined}>
                               {getCleanRemarks(exp.remarks) ? (
-                                <div className="text-[11px] text-on-surface leading-relaxed line-clamp-2 font-normal">
+                                <AiRemarkHover expense={exp} className="text-[11px] text-on-surface leading-relaxed line-clamp-2 font-normal">
+                                  <AiRemarkBadge expense={exp} className="mr-1" />
                                   {getCleanRemarks(exp.remarks)}
-                                </div>
+                                </AiRemarkHover>
                               ) : (
                                 <span className="text-on-surface-variant/40 italic text-[11px]">-</span>
                               )}
@@ -2438,15 +2458,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
                               )}
                             </td>
-                            {/* <td className="px-4 py-3 text-on-surface-variant font-medium">
-                              {subDeptName ? (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-surface-container-high text-on-surface border border-outline-variant/60">
-                                  {subDeptName}
-                                </span>
-                              ) : (
-                                <span className="text-on-surface-variant/40 italic text-[11px]">-</span>
-                              )}
-                            </td> */}
+
                             <td className="px-4 py-3 text-on-surface-variant">{formatToDdMmYyyy(exp.expense_date) || 'N/A'}</td>
                             {/* <td className="px-4 py-3 text-on-surface-variant">{storeName}</td> */}
                             <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
@@ -3729,10 +3741,14 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
               </div>
               {getCleanRemarks(previewExpenseItem.remarks) && (
                 <div className="pt-2">
-                  <span className="text-on-surface-variant font-medium block mb-1">Remarks / Description:</span>
+                  <span className="text-on-surface-variant font-medium flex items-center gap-1.5 mb-1">
+                    Remarks / Description:
+                    <AiRemarkBadge expense={previewExpenseItem} />
+                  </span>
                   <p className="p-2 rounded bg-surface-container-low border border-outline-variant italic text-on-surface text-xs">
                     {getCleanRemarks(previewExpenseItem.remarks)}
                   </p>
+                  <AiOriginalRemark expense={previewExpenseItem} />
                 </div>
               )}
 

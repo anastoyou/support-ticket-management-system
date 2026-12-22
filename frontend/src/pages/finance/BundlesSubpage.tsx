@@ -12,6 +12,7 @@ import type { ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { AvatarCircle, getMediaUrl } from '../ticket/TicketsTypesAndComponents';
 import Can from '../../hooks/Can';
 import { usePermission } from '../../hooks/usePermission';
+import { AiRemarkBadge, AiRemarkHover } from './AiRemarkBadge';
 import { BundleReportModal } from './BundleReportModal';
 import { CreateWorkerBundleModal } from './CreateWorkerBundleModal';
 import { ExpensePreviewModal } from './ExpensePreviewModal';
@@ -2806,11 +2807,12 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                             >
                                               <td className="px-3 py-2 font-semibold text-primary">{exp.expense_id}</td>
                                               <td className="px-3 py-2 text-on-surface font-medium">{catName}</td>
-                                              <td className="px-3 py-2 text-on-surface-variant max-w-[200px]" title={cleanRemarks || undefined}>
+                                              <td className="px-3 py-2 text-on-surface-variant max-w-[200px]" title={(!exp.ref_remark && cleanRemarks) || undefined}>
                                                 {cleanRemarks ? (
-                                                  <div className="text-[11px] text-on-surface leading-tight line-clamp-2">
+                                                  <AiRemarkHover expense={exp} className="text-[11px] text-on-surface leading-tight line-clamp-2">
+                                                    <AiRemarkBadge expense={exp} className="mr-1" />
                                                     {cleanRemarks}
-                                                  </div>
+                                                  </AiRemarkHover>
                                                 ) : (
                                                   <span className="text-on-surface-variant/40 italic text-[11px]">-</span>
                                                 )}

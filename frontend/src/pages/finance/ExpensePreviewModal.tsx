@@ -16,6 +16,7 @@ import type { ExpenseItem, MediaFileItem } from './types';
 import { formatDateDMY } from './types';
 import { getMediaUrl } from '../ticket/TicketsTypesAndComponents';
 import { ZoomableImage } from '@/components/ZoomableImage';
+import { AiRemarkBadge, AiOriginalRemark } from './AiRemarkBadge';
 
 export interface ExpensePreviewModalProps {
   expense: ExpenseItem | null;
@@ -532,12 +533,14 @@ export const ExpensePreviewModal: React.FC<ExpensePreviewModalProps> = ({
 
             {/* Remarks */}
             <div className="p-3.5 rounded-lg bg-surface-container-low border border-outline-variant/80 space-y-1.5 text-xs">
-              <span className="text-[10px] font-semibold text-on-surface-variant uppercase tracking-wider block">
+              <span className="text-[10px] font-semibold text-on-surface-variant uppercase tracking-wider flex items-center gap-1.5">
                 Expense Remarks / Description
+                <AiRemarkBadge expense={expense} />
               </span>
               <p className="text-on-surface text-xs leading-relaxed bg-surface-container p-2.5 rounded border border-outline-variant/60 whitespace-pre-wrap">
                 {remarksText || 'No remarks recorded.'}
               </p>
+              <AiOriginalRemark expense={expense} />
             </div>
 
             {/* Linked Ticket Details */}

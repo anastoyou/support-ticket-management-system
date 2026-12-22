@@ -12,6 +12,10 @@ export interface ExpenseItem {
   amount: string;
   expense_date: string;
   remarks?: string;
+  /** Only sent to users with finance.can_see_ai_generated_remarks. */
+  is_ai_remark?: boolean;
+  ref_remark?: string | null;
+  ai_remark_at?: string | null;
   is_claimed: boolean;
   worker: any;
   worker_detail?: { id: number; username: string; full_name?: string; employee_no?: string; profile_image?: string | null; sub_departments?: SubDepartmentDetailItem[] };

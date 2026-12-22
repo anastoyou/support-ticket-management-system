@@ -52,6 +52,16 @@ def _is_finance_admin(user):
         return False
 
 
+AI_REMARK_FIELDS = ('is_ai_remark', 'ref_remark', 'ai_remark_at')
+
+
+def can_see_ai_remarks(user):
+    """Who may see the AI generated remark marker and the original (reference) remark."""
+    if not user or getattr(user, 'is_anonymous', True):
+        return False
+    return _is_finance_admin(user) or user.has_perm('finance.can_see_ai_generated_remarks')
+
+
 def _is_cash_officer_capable(user):
     if not user or getattr(user, 'is_anonymous', True):
         return False

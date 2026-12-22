@@ -9,6 +9,7 @@ import re
 
 from django.db import transaction
 from django.db.models import Count, Q, Sum
+from django.utils import timezone
 from mcp.types import CallToolResult, ImageContent, TextContent
 from mcp_server import MCPToolset, ModelQueryToolset
 from pydantic import BaseModel, Field
@@ -615,8 +616,14 @@ class FinanceTools(MCPToolset):
                     not_updated.append({"expense_id": expense_id, "reason": "Remark is unchanged."})
                     continue
 
+                # Keep the human-written original: only record it the first time the AI rewrites
+                # this expense (a second AI pass must not overwrite it with an AI remark).
+                if not expense.is_ai_remark or expense.ref_remark is None:
+                    expense.ref_remark = old_text
                 expense.remarks = text
-                expense.save(update_fields=["remarks"])
+                expense.is_ai_remark = True
+                expense.ai_remark_at = timezone.now()
+                expense.save(update_fields=["remarks", "is_ai_remark", "ref_remark", "ai_remark_at"])
                 create_audit_event(
                     "Expense",
                     expense_id,

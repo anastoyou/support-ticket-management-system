@@ -241,6 +241,18 @@ class Expense(models.Model):
         verbose_name='ERP Purchase Invoice',
         help_text='Purchase Invoice number from ERP References CSV (e.g. INV/26/KGPAM/004965).',
     )
+    is_ai_remark = models.BooleanField(
+        default=False,
+        verbose_name='AI generated remark',
+        help_text='True when the current remark was written by the AI assistant. Cleared when a user edits the remark.',
+    )
+    ref_remark = models.TextField(
+        blank=True,
+        null=True,
+        verbose_name='Reference (original) remark',
+        help_text='The remark as it was before the AI assistant first rewrote it.',
+    )
+    ai_remark_at = models.DateTimeField(null=True, blank=True)
 
     @property
     def effective_payee_id(self):
@@ -260,6 +272,7 @@ class Expense(models.Model):
             ('approve_expense', 'Can approve expense'),
             ('reject_expense', 'Can reject expense'),
             ('mark_credit_expense', 'Can mark approved expense as credit bill for office staff collection'),
+            ('can_see_ai_generated_remarks', 'Can see AI generated remark marker and original remark'),
             ('view_ticket', 'Can view ticket'),
             ('change_ticket', 'Can change ticket'),
             ('view_worker', 'Can view worker'),

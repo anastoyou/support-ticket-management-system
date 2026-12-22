@@ -340,6 +340,14 @@ class EmployeeRateSerializer(serializers.ModelSerializer):
         return rep
 
 
+def _strip_ai_remark_fields(rep, allowed):
+    """Remove the AI remark marker and original remark unless the viewer may see them."""
+    if allowed:
+        return
+    for field in ('is_ai_remark', 'ref_remark', 'ai_remark_at'):
+        rep.pop(field, None)
+
+
 class ExpenseSerializer(serializers.ModelSerializer):
     receipts = serializers.SerializerMethodField()
     approval_instances = serializers.SerializerMethodField()
@@ -378,7 +386,16 @@ class ExpenseSerializer(serializers.ModelSerializer):
             rep['worker'] = rep['worker_detail']
         if instance.added_by_id and 'added_by_detail' in rep:
             rep['added_by'] = rep['added_by_detail']
+        _strip_ai_remark_fields(rep, self._can_see_ai_remarks())
         return rep
+
+    def _can_see_ai_remarks(self):
+        # Cached on the serializer root so a list of expenses checks the permission once.
+        root = self.root
+        if not hasattr(root, '_ai_remarks_allowed'):
+            from .services import can_see_ai_remarks
+            root._ai_remarks_allowed = can_see_ai_remarks(self._get_request_user())
+        return root._ai_remarks_allowed
 
     def _get_request_user(self):
         request = self.context.get('request')
@@ -559,6 +576,23 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Expense
         fields = '__all__'
+        # Only the AI remark tool sets these; users cannot write them through the API.
+        read_only_fields = ('is_ai_remark', 'ref_remark', 'ai_remark_at')
+
+    def update(self, instance, validated_data):
+        # A user editing the remark by hand makes it no longer AI generated.
+        # ref_remark is kept so the pre-AI original can still be looked up.
+        if 'remarks' in validated_data and instance.is_ai_remark:
+            if (validated_data.get('remarks') or '').strip() != (instance.remarks or '').strip():
+                instance.is_ai_remark = False
+        return super().update(instance, validated_data)
+
+    def to_representation(self, instance):
+        rep = super().to_representation(instance)
+        request = self.context.get('request')
+        from .services import can_see_ai_remarks
+        _strip_ai_remark_fields(rep, can_see_ai_remarks(getattr(request, 'user', None)))
+        return rep
 
     def validate(self, data):
         ticket = data.get('ticket') or (
@@ -590,7 +624,7 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
         return data
 
 
-def serialize_claim_expense_summary(exp):
+def serialize_claim_expense_summary(exp, show_ai_remarks=False):
     receipts_list = []
     for r in exp.receipts.all():
         receipts_list.append({
@@ -628,6 +662,11 @@ def serialize_claim_expense_summary(exp):
         'credit_assigned_to': getattr(exp, 'credit_assigned_to_id', None),
         'credit_assigned_to_detail': serialize_user_summary(getattr(exp, 'credit_assigned_to', None)),
         'credit_marked_at': exp.credit_marked_at.isoformat() if getattr(exp, 'credit_marked_at', None) else None,
+        **({
+            'is_ai_remark': bool(exp.is_ai_remark),
+            'ref_remark': exp.ref_remark or '',
+            'ai_remark_at': exp.ai_remark_at.isoformat() if exp.ai_remark_at else None,
+        } if show_ai_remarks else {}),
     }
 
 
@@ -858,7 +897,15 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         return None
 
     def get_expenses(self, obj):
-        return [serialize_claim_expense_summary(exp) for exp in obj.expenses.all()]
+        root = self.root
+        if not hasattr(root, '_ai_remarks_allowed'):
+            from .services import can_see_ai_remarks
+            request = self.context.get('request')
+            root._ai_remarks_allowed = can_see_ai_remarks(getattr(request, 'user', None))
+        return [
+            serialize_claim_expense_summary(exp, show_ai_remarks=root._ai_remarks_allowed)
+            for exp in obj.expenses.all()
+        ]
 
     def get_approval_history(self, obj):
         request = self.context.get('request')
