@@ -832,7 +832,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       expense_type: parseInt(selectedExpenseTypeId, 10),
       amount: parseFloat(amount),
       expense_date: expenseDate,
-      responsible_store: selectedStoreId ? parseInt(selectedStoreId, 10) : null,
+      // Store ids are text codes such as "003": send them as-is (parseInt would drop the leading zeros)
+      responsible_store: selectedStoreId ? String(selectedStoreId) : null,
       remarks: remarks.trim() || undefined,
       files: attachedMediaList.map(item => item.file),
       media_rotations: attachedMediaList.map(item => ({ file_name: item.file.name, rotation: item.rotation }))
@@ -1029,7 +1030,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       expense_type: parseInt(selectedExpenseTypeId, 10),
       amount: parseFloat(amount),
       expense_date: expenseDate,
-      responsible_store: selectedTicketStore?.storeId ? parseInt(selectedTicketStore.storeId, 10) : (selectedStoreId ? parseInt(selectedStoreId, 10) : null),
+      // Store ids are text codes such as "003": send them as-is (parseInt would drop the leading zeros)
+      responsible_store: selectedTicketStore?.storeId ? String(selectedTicketStore.storeId) : (selectedStoreId ? String(selectedStoreId) : null),
       remarks: remarks.trim() || undefined,
     };
 
