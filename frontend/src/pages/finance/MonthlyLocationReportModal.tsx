@@ -5,7 +5,8 @@ import {
   FileText, CheckCircle2, AlertCircle, Loader2, BarChart2,
   Layers, DollarSign, ArrowUpDown, ChevronDown, ChevronRight, Store, User
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import type * as XLSX from 'xlsx-js-style';
+import { loadXlsx } from './loadXlsx';
 import { usePermission } from '@/hooks/usePermission';
 import Can from '@/hooks/Can';
 import { DateRangePickerCard } from '@/pages/ticket/DateRangePickerCard';
@@ -1665,7 +1666,15 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
   };
 
   // EXCEL EXPORT
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    let XLSX: typeof import('xlsx-js-style');
+    try {
+      XLSX = await loadXlsx();
+    } catch (err) {
+      console.error('Failed to load the Excel library:', err);
+      alert('Could not load the Excel export. Check your connection and try again.');
+      return;
+    }
     const isComp = reportMode === 'comparison' && comparisonData;
     const isWorkerMode = groupingMode === 'worker';
     const activeMode: ReportMode = isComp ? 'comparison' : 'single';

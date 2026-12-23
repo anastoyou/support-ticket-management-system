@@ -6,8 +6,9 @@ import {
   DollarSign, Receipt, Loader2, ArrowLeft, ArrowRight,
   Boxes, ShieldCheck, Download, Search, UserCheck
 } from 'lucide-react';
-// xlsx-js-style: same API as 'xlsx', but it also writes cell colours
-import * as XLSX from 'xlsx-js-style';
+// xlsx-js-style: same API as 'xlsx', but it also writes cell colours. Loaded on demand.
+import type * as XLSX from 'xlsx-js-style';
+import { loadXlsx } from './loadXlsx';
 
 // Location / Bundle ID colours of the Excel exports. backend/apps/finance/erp_export.py
 // (BUNDLE_PALETTE, bundle_color) uses the same values: keep them in step, so a bundle has
@@ -1154,8 +1155,9 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
 
   // Export the Worker Statement. Location and Bundle ID are the first two columns, in the
   // same order and colours as the Ledger / Ledger Group ERP Template export.
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
     try {
+      const XLSX = await loadXlsx();
       const wb = XLSX.utils.book_new();
       const headerRow = ['Location', 'Bundle ID', 'SL', 'Technician', 'Ticket / WO#', 'Sub Department', 'Ledger Batch', 'Category', 'Date', 'Remarks'];
       if (hasAnyUploadedByOverall) {

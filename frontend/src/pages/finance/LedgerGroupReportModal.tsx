@@ -4,7 +4,8 @@ import {
   Boxes, Building2, User, Layers,
   Receipt, Search, ShieldCheck, Loader2, Pencil, Store
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import type * as XLSX from 'xlsx-js-style';
+import { loadXlsx } from './loadXlsx';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 import { getUserId, type LedgerItem, type ExpenseItem, type LedgerBatchItem, type WorkerClaimItem } from './types';
@@ -3180,8 +3181,9 @@ export const LedgerGroupReportModal: React.FC<LedgerGroupReportModalProps> = ({
   };
 
   // Export Multi-Sheet Excel matching weekly.xlsx dynamically
-  const handleExportMultiSheetExcel = () => {
+  const handleExportMultiSheetExcel = async () => {
     try {
+      const XLSX = await loadXlsx();
       const wb = XLSX.utils.book_new();
 
       // ==========================================
