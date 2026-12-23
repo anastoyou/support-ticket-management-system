@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   DollarSign, Plus, Search, RefreshCw, Filter, ShieldCheck,
@@ -492,6 +492,52 @@ export const FinanceView: React.FC = () => {
 
   // Expanded Ledger Rows & Add Expense Modal
   const [expandedLedgerIds, setExpandedLedgerIds] = useState<Record<number, boolean>>({});
+
+  // Deep-link focus: /finance/bundles?focus_bundle=105 or /finance/ledgers?focus_ledger=12
+  // (used by the Bundle / Ledger chips on the Expenses page)
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [focusLedgerId, setFocusLedgerId] = useState<number | null>(null);
+  const [focusBundleId, setFocusBundleId] = useState<number | null>(null);
+  // The id search that a deep link filled in, so it can be cleared once the item is reached
+  const focusSearchRef = useRef<{ subpage: string; value: string } | null>(null);
+  // Called by the subpage after it has opened and scrolled to the item: drop the navigation state
+  // (focus id + the auto-filled id search; a search the user has since changed is left alone)
+  const handleFocusReached = (kind: 'bundles' | 'ledgers') => {
+    if (kind === 'bundles') setFocusBundleId(null); else setFocusLedgerId(null);
+    const auto = focusSearchRef.current;
+    focusSearchRef.current = null;
+    if (auto && auto.subpage === kind) {
+      setSubpageSearchQueries(prev => (prev[kind] === auto.value ? { ...prev, [kind]: '' } : prev));
+    }
+  };
+  useEffect(() => {
+    const focusBundle = searchParams.get('focus_bundle');
+    const focusLedger = searchParams.get('focus_ledger');
+    const target = subpage === 'bundles' ? focusBundle : subpage === 'ledgers' ? focusLedger : null;
+    if (!target) return;
+
+    // Search for its id (the API finds an id-searched bundle / ledger even outside the
+    // user's date range, so their dates are kept), and clear filters that could hide it
+    focusSearchRef.current = { subpage, value: target };
+    setSubpageSearchQueries(prev => ({ ...prev, [subpage]: target }));
+    setStatusFilter('ALL');
+    setCreditFilter('ALL');
+    if (subpage === 'bundles') setLedgerFilter('ALL');
+
+    // The subpage opens the item's accordion row once the filtered list has loaded
+    const id = Number(target);
+    if (!isNaN(id)) {
+      if (subpage === 'bundles') setFocusBundleId(id);
+      if (subpage === 'ledgers') setFocusLedgerId(id);
+    }
+
+    // Drop the param so a refresh or later navigation doesn't re-apply it
+    const next = new URLSearchParams(searchParams);
+    next.delete('focus_bundle');
+    next.delete('focus_ledger');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subpage, searchParams]);
   const [showAddExpenseModal, setShowAddExpenseModal] = useState<LedgerItem | null>(null);
   const [availableApprovedExpenses, setAvailableApprovedExpenses] = useState<ExpenseItem[]>([]);
   const [loadingAvailableExpenses, setLoadingAvailableExpenses] = useState(false);
@@ -3012,6 +3058,8 @@ export const FinanceView: React.FC = () => {
 
       {subpage === 'bundles' && hasPermission('finance.can_view_bundles') && (
         <BundlesSubpage
+          focusBundleId={focusBundleId}
+          onFocusBundleHandled={() => handleFocusReached('bundles')}
           filteredBundles={filteredBundles}
           bundles={bundles}
           ledgers={ledgers}
@@ -3110,6 +3158,8 @@ export const FinanceView: React.FC = () => {
           handleDeleteLedger={handleDeleteLedger}
           expandedLedgerIds={expandedLedgerIds}
           toggleExpandLedger={toggleExpandLedger}
+          focusLedgerId={focusLedgerId}
+          onFocusLedgerHandled={() => handleFocusReached('ledgers')}
           openEditBundleModal={openEditBundleModal}
           showAddExpenseModal={showAddExpenseModal}
           setShowAddExpenseModal={setShowAddExpenseModal}

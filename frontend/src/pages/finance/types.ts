@@ -54,6 +54,8 @@ export interface ExpenseItem {
   /** Vendor the Credit Bill is owed to (required when is_credit). */
   vendor?: number | null;
   vendor_detail?: { vendor_id: number; vendor_name: string; phone?: string } | null;
+  // Ledger the expense is in, directly or through its claim bundle
+  ledger_detail?: { ledger_id: number; status?: string; ledger_group_id?: number | null; group_name?: string | null } | null;
   credit_assigned_to?: any;
   credit_assigned_to_detail?: {
     id: number;

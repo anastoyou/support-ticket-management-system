@@ -1494,6 +1494,62 @@ class BundleService:
             return bundle
 
     @classmethod
+    def assert_bundle_expense_editable(cls, bundle):
+        """
+        An expense inside a bundle may be edited only while the bundle itself could be edited
+        (same rules as update_bundle): not In Review / Paid, and not in a completed or paid ledger.
+        """
+        if bundle.status not in ['Draft', 'Rework', 'Rejected', 'Approved']:
+            raise ValidationError(
+                f"Bundle {bundle.claim_id} is '{bundle.status}', so its expenses cannot be edited right now.")
+        for lg in bundle.ledgers.all():
+            if LedgerService.is_group_completed(lg.ledger_group) or lg.status == 'Paid':
+                raise ValidationError(
+                    f"Bundle {bundle.claim_id} is in Ledger Batch #{lg.ledger_id}, which is completed/paid, so its expenses cannot be edited.")
+
+    @classmethod
+    def sync_after_expense_amount_change(cls, bundle, actor=None, ip_address=None, expense_id=None, old_amount=None, new_amount=None):
+        """
+        After a bundled expense's amount changes: recalculate the bundle total, send the bundle back
+        to Draft for re-approval, and resync / recalculate any ledgers it is in (as update_bundle does).
+        """
+        with transaction.atomic():
+            bundle = WorkerClaim.objects.select_for_update().get(pk=bundle.pk)
+            bundle.total_claimed_amount = sum(
+                (exp.amount for exp in Expense.objects.filter(claim=bundle)), Decimal('0.000'))
+            bundle.status = 'Draft'
+            bundle.approval_instances.filter(
+                status='Approved').update(status='Pending')
+            bundle.save()
+
+            for lg in bundle.ledgers.all():
+                lg.expenses.set(Expense.objects.filter(claim__in=lg.bundles.all()))
+                if lg.status == 'Approved':
+                    lg.status = 'Draft'
+                    lg.approval_instances.filter(
+                        status='Approved').update(status='Pending')
+                    lg.save(update_fields=['status'])
+                LedgerService.recalculate_ledger_total(lg)
+                if lg.ledger_group_id:
+                    group = lg.ledger_group
+                    group.total_amount = sum(
+                        (l.total_amount for l in group.ledgers.all()), Decimal('0.000'))
+                    group.save(update_fields=['total_amount'])
+
+            create_audit_event(
+                'WorkerClaim', bundle.claim_id, 'BUNDLE_EXPENSE_AMOUNT_CHANGED', actor=actor,
+                payload={
+                    'expense_id': expense_id,
+                    'old_amount': str(old_amount) if old_amount is not None else None,
+                    'new_amount': str(new_amount) if new_amount is not None else None,
+                    'total_amount': str(bundle.total_claimed_amount),
+                    'status': 'Draft',
+                },
+                ip_address=ip_address
+            )
+            return bundle
+
+    @classmethod
     def remove_expense_from_bundle(cls, bundle_id, expense_id, actor=None, ip_address=None):
         """
         Removes an expense from a bundle and resets the bundle status back to 'Draft'.

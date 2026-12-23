@@ -2317,6 +2317,33 @@ class CreditBillMainCashOfficeTestCase(TestCase):
         self.assertEqual(credit_exp.vendor_id, vendor_id)
         self.assertEqual(act_resp.data["expense"]["vendor_detail"]["vendor_name"], "Gulf Pipes Trading")
 
+        # Rename a vendor: name is re-cased, duplicates of another vendor are refused
+        other_resp = office_client.post(
+            "/api/finance/vendors/", {"vendor_name": "al noor electricals"}, format="json")
+        self.assertEqual(other_resp.status_code, 201, other_resp.data)
+        rename_resp = office_client.patch(
+            f"/api/finance/vendors/{vendor_id}/", {"vendor_name": "gulf pipes and fittings"}, format="json")
+        self.assertEqual(rename_resp.status_code, 200, rename_resp.data)
+        self.assertEqual(rename_resp.data["vendor_name"], "Gulf Pipes and Fittings")
+        clash_resp = office_client.patch(
+            f"/api/finance/vendors/{vendor_id}/", {"vendor_name": "AL NOOR electricals"}, format="json")
+        self.assertEqual(clash_resp.status_code, 400)
+
+        # Change the vendor of a Credit Bill on edit; cannot clear it
+        change_resp = office_client.patch(
+            f"/api/finance/expense/{credit_exp.expense_id}/",
+            {"vendor": other_resp.data["vendor_id"]}, format="json")
+        self.assertEqual(change_resp.status_code, 200, change_resp.data)
+        credit_exp.refresh_from_db()
+        self.assertEqual(credit_exp.vendor_id, other_resp.data["vendor_id"])
+        clear_resp = office_client.patch(
+            f"/api/finance/expense/{credit_exp.expense_id}/", {"vendor": None}, format="json")
+        self.assertEqual(clear_resp.status_code, 400)
+        # A normal bill cannot get a vendor by edit
+        normal_vendor_resp = office_client.patch(
+            f"/api/finance/expense/{regular_exp.expense_id}/", {"vendor": vendor_id}, format="json")
+        self.assertEqual(normal_vendor_resp.status_code, 400)
+
         # Moving an approved normal bill to credit also needs a vendor
         mark_resp = office_client.post(
             f"/api/finance/expense/{regular_exp.expense_id}/mark-credit/", {"is_credit": True}, format="json")

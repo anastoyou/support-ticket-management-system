@@ -1191,7 +1191,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                                     : 'another technician'}
                                 </strong>{' '}
                                 instead of the original worker (<strong>{workerName}</strong>). The OTP will be
-                                sent to their Technician Payment page and their verified digital signature will be
+                                sent to their Payment page and their verified digital signature will be
                                 used on the receipt.
                               </span>
                             </div>

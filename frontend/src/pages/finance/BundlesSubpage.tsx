@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Receipt, PlusCircle, FileText, Trash2, Search, X, Check, Paperclip, ExternalLink, Loader2, Eye, Maximize2, ShieldCheck, Layers, AlertCircle,
   Clock, RotateCcw, MessageSquare, CheckCircle, CheckCircle2, DollarSign, ChevronDown, ChevronRight, Rows3, ChevronsUp, RefreshCw, Plus,
@@ -19,6 +20,9 @@ import { ExpensePreviewModal } from './ExpensePreviewModal';
 import { confirmPopup } from '../../components/tailgrids/core/ConfirmationPopup';
 
 interface BundlesSubpageProps {
+  /** Bundle to expand, highlight and scroll to (deep link from the Expenses page) */
+  focusBundleId?: number | null;
+  onFocusBundleHandled?: () => void;
   filteredBundles?: WorkerClaimItem[];
   bundles: WorkerClaimItem[];
   ledgers?: LedgerItem[];
@@ -160,7 +164,9 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
   setSelectedWorkerId,
   serverBundleStats,
   filterDateFrom,
-  filterDateTo
+  filterDateTo,
+  focusBundleId,
+  onFocusBundleHandled
 }) => {
   // Inline Approval State
   const [reworkComments, setReworkComments] = useState<Record<number, string>>({});
@@ -243,6 +249,26 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
   // Last active row state for clicked row highlight
   const [lastActiveRowId, setLastActiveRowId] = useState<number | string | null>(null);
 
+  // Deep-link focus (from the Expenses page "Bundle N" chip): once the bundle is in the list,
+  // open its accordion, highlight it and scroll it into view.
+  const focusingBundleRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusBundleId || focusingBundleRef.current === focusBundleId) return;
+    const list = filteredBundles || bundles || [];
+    if (!list.some(b => b.claim_id === focusBundleId)) return; // wait for the filtered list to load
+    focusingBundleRef.current = focusBundleId;
+    setExpandedBundleIds(prev => ({ ...prev, [focusBundleId]: true }));
+    setLastActiveRowId(focusBundleId);
+    // Scroll once the expanded row has rendered, then clear the navigation state
+    const targetId = focusBundleId;
+    setTimeout(() => {
+      document.querySelector(`[data-bundle-row="${targetId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      focusingBundleRef.current = null;
+      onFocusBundleHandled?.();
+    }, 250);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusBundleId, filteredBundles, bundles]);
+
   // Admin and current user privilege resolution
   const isAdmin = Boolean(
     currentUser?.is_superuser ||
@@ -262,6 +288,12 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
   ).toLowerCase().trim();
 
   const { hasPermission } = usePermission();
+  const navigate = useNavigate();
+  // Deep-link to the ledger page, which expands and scrolls to the ledger as an accordion
+  const goToLedger = (ledgerId: number | string | null | undefined) => {
+    if (ledgerId === null || ledgerId === undefined || ledgerId === '') return;
+    navigate(`/finance/ledgers?focus_ledger=${encodeURIComponent(String(ledgerId))}`);
+  };
 
   const isCashOffice = useMemo(() => {
     if (isAdmin) return true;
@@ -1691,9 +1723,8 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                     <th className="px-4 py-3">Bundle ID</th>
                     <th className="px-4 py-3">Worker Name</th>
                     <th className="px-4 py-3">Claim Date</th>
-                    <th className="px-4 py-3">Ledger Batch</th>
                     <th className="px-4 py-3 text-right">Amount (KD)</th>
-                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3">Status &amp; Ledger</th>
                     <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -1732,9 +1763,6 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                         <td className="px-4 py-3 text-on-surface-variant">
                           <span className="text-xs font-mono">Today</span>
                         </td>
-                        <td className="px-4 py-3 text-on-surface-variant">
-                          <div className="h-4 w-24 bg-slate-300/60 dark:bg-slate-700/60 rounded animate-pulse" />
-                        </td>
                         <td className="px-4 py-3 text-right font-mono font-bold text-primary">
                           {syncingBundleInfo?.amount ? `KD ${syncingBundleInfo.amount.toFixed(3)}` : (
                             <div className="h-4 w-16 bg-slate-300/60 dark:bg-slate-700/60 rounded ml-auto animate-pulse" />
@@ -1754,7 +1782,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                       </tr>
                       {!isPipelineDisabled && isMultiLineView && (
                         <tr className="border-b-2 border-outline-variant/80 bg-primary/5 dark:bg-primary/10">
-                          <td colSpan={8} className="px-4 py-2.5">
+                          <td colSpan={7} className="px-4 py-2.5">
                             <div className="flex items-center gap-2 p-2.5 rounded border border-outline-variant/60 bg-surface-container-low animate-pulse">
                               <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
                               <span className="text-xs text-on-surface-variant font-medium">Preparing approval workflow pipeline...</span>
@@ -1871,6 +1899,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
 
                         <React.Fragment key={b.claim_id ?? `bundle-${idx}`}>
                           <tr
+                            data-bundle-row={b.claim_id}
                             onClick={() => {
                               setLastActiveRowId(b.claim_id);
                               toggleExpandBundle(b.claim_id);
@@ -1931,26 +1960,31 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                               </div>
                             </td>
                             <td className="px-4 py-3 text-on-surface-variant">{formatDateDMY(b.claim_date)}</td>
-                            <td className="px-4 py-3 font-medium">
-                              {b.ledger_details ? (
-                                <span
-                                  className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 inline-flex items-center gap-1"
-                                  title={`Ledger ID ${b.ledger_details.ledger_id} (${b.ledger_details.status})`}
-                                >
-                                  <span>{b.ledger_details.group_name} ({b.ledger_details.status})</span>
-                                </span>
-                              ) : (
-                                <span className="text-[11px] text-on-surface-variant/60 italic">No Ledger</span>
-                              )}
-                            </td>
                             <td className="px-4 py-3 text-right font-semibold">{parseFloat(b.total_claimed_amount).toFixed(3)}</td>
                             <td className="px-4 py-3">
-                              {renderStatusBadge(
-                                isRework ? 'Rework' : isRejected ? 'Rejected' : b.status,
-                                (b.status === 'Submitted' || b.status === 'In Review') && canActionBundle,
-                                (activePendingInstance || activeApp)?.step_name,
-                                hasCurrentUserApproved
-                              )}
+                              {/* Status & Ledger merged: bundle status, then the clickable ledger chip */}
+                              {/* Fixed-width status slot so the ledger chips line up across rows */}
+                              <div className="flex items-start gap-2">
+                                <div className="w-24 shrink-0">
+                                  {renderStatusBadge(
+                                    isRework ? 'Rework' : isRejected ? 'Rejected' : b.status,
+                                    (b.status === 'Submitted' || b.status === 'In Review') && canActionBundle,
+                                    (activePendingInstance || activeApp)?.step_name,
+                                    hasCurrentUserApproved
+                                  )}
+                                </div>
+                                {b.ledger_details && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => { e.stopPropagation(); goToLedger(b.ledger_details?.ledger_id); }}
+                                    className="px-2 py-0.5 rounded text-[11px] font-medium bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-200 dark:border-violet-500/30 hover:bg-violet-100 dark:hover:bg-violet-500/20 hover:underline cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                                    title={`Open Ledger ${b.ledger_details.ledger_id} • ${b.ledger_details.group_name || ''} (${b.ledger_details.status})`}
+                                  >
+                                    Ledger {b.ledger_details.ledger_id}
+                                    <span className="opacity-70">• {b.ledger_details.status}</span>
+                                  </button>
+                                )}
+                              </div>
                             </td>
                             <td className="px-4 py-3 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
                               {isRejectedOrRework ? (
@@ -2156,6 +2190,14 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                         <span>Preview</span>
                                       </button>
                                     </>
+                                  ) : !(setShowPaymentModal && hasPermission('finance.single_payment_process')) ? (
+                                    // No settlement rights: say what the bundle is waiting for instead of an empty cell
+                                    <span
+                                      className="text-[11px] text-on-surface-variant italic whitespace-nowrap"
+                                      title={b.assigned_cash_office_detail?.store_name ? `Assigned to ${b.assigned_cash_office_detail.store_id} — ${b.assigned_cash_office_detail.store_name}` : 'Cash Office settles approved bundles'}
+                                    >
+                                      Awaiting cash settlement{b.assigned_cash_office_detail?.store_id ? ` (CO: ${b.assigned_cash_office_detail.store_id})` : ''}
+                                    </span>
                                   ) : (
                                     setShowPaymentModal && (
                                       <Can permission="finance.single_payment_process">
@@ -2215,7 +2257,9 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                     )
                                   )}
                                 </div>
-                              ) : null}
+                              ) : (
+                                <span className="text-on-surface-variant/50" title="No actions available">—</span>
+                              )}
 
                             </td>
                           </tr>
@@ -2231,7 +2275,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                   : 'bg-white dark:bg-surface-container-lowest'
                                 }`}
                             >
-                              <td colSpan={8} className="px-4 py-2.5">
+                              <td colSpan={7} className="px-4 py-2.5">
                                 <div className={`flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 p-2.5 rounded border ${isOdd
                                   ? 'bg-white dark:bg-surface-container/70 border-outline-variant/80 shadow-xs'
                                   : 'bg-surface-container-low dark:bg-surface-container-low/70 border-outline-variant/60 shadow-2xs'
@@ -2418,7 +2462,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                 : 'bg-primary/5 dark:bg-primary/10 border-l-4 border-l-primary'
                                 }`}
                             >
-                              <td colSpan={8} className="px-6 py-4 border-b border-outline-variant space-y-4">
+                              <td colSpan={7} className="px-6 py-4 border-b border-outline-variant space-y-4">
                                 {/* Visual Stepper Pipeline with "Approval Progress Steps" header */}
                                 {!isPipelineDisabled && b.status !== 'Draft' && (approvalData?.group ? (
                                   <div>

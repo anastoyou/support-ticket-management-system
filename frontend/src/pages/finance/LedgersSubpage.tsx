@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSelector } from 'react-redux';
+import { useNavigate } from 'react-router-dom';
 import type { RootState } from '../../store';
 import {
   Layers, PlusCircle, Trash2, X, AlertCircle, Loader2, Building2, ShieldCheck,
@@ -37,6 +38,9 @@ interface LedgersSubpageProps {
   renderStatusBadge: (status: string, isActionableForMe?: boolean, stepName?: string, hasCurrentUserApproved?: boolean) => React.ReactNode;
   expandedLedgerIds: Record<number, boolean>;
   toggleExpandLedger: (ledgerId: number) => void;
+  /** Ledger to open, highlight and scroll to (deep link from the Expenses page) */
+  focusLedgerId?: number | null;
+  onFocusLedgerHandled?: () => void;
   handleSubmitLedger: (ledgerId: number) => void;
   setShowPaymentModal: (item: LedgerItem | WorkerClaimItem | any) => void;
   handleDeleteLedger: (ledgerId: number) => void;
@@ -103,6 +107,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   renderStatusBadge,
   expandedLedgerIds,
   toggleExpandLedger,
+  focusLedgerId,
+  onFocusLedgerHandled,
   handleSubmitLedger,
   setShowPaymentModal,
   handleDeleteLedger,
@@ -153,7 +159,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   openTransferPaymentModal,
 }) => {
   // Stepper Visibility State (disabled for Cash Office accounts)
-  const [showStepper, setShowStepper] = useState<boolean>(true);
+  const [showStepper, setShowStepper] = useState<boolean>(false);
   const isPipelineDisabled = useMemo(() => isCashOfficeRoleUser(currentUser), [currentUser]);
   const [isAddingToExistingGroup, setIsAddingToExistingGroup] = useState<boolean>(false);
 
@@ -180,6 +186,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   };
 
   const { hasPermission } = usePermission();
+  const navigate = useNavigate();
+  // Deep-link to the bundles page, which expands and scrolls to the bundle as an accordion
+  const goToBundle = (claimId: number | string | null | undefined) => {
+    if (claimId === null || claimId === undefined || claimId === '') return;
+    navigate(`/finance/bundles?focus_bundle=${encodeURIComponent(String(claimId))}`);
+  };
+  const bundleChipCls = 'px-1.5 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 hover:bg-blue-500/20 hover:underline cursor-pointer transition-colors whitespace-nowrap';
 
   const canSinglePay = useMemo(() => {
     if (currentUser?.is_superuser) return true;
@@ -1842,6 +1855,29 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     return sortedGroupedLedgerClusters.slice(start, start + itemsPerPage);
   }, [isServerPaginated, sortedGroupedLedgerClusters, currentPage, itemsPerPage]);
 
+  // Deep-link focus (from the Expenses page "Ledger N" chip): once the ledger is in the list,
+  // open its group in batch-wise view, expand it, highlight it and scroll it into view.
+  const focusingLedgerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!focusLedgerId || focusingLedgerRef.current === focusLedgerId) return;
+    const cluster = groupedLedgerClusters.find(c => c.ledgers.some(l => l.ledger_id === focusLedgerId));
+    if (!cluster) return; // wait for the filtered list to load
+    focusingLedgerRef.current = focusLedgerId;
+    setHierarchyGrouping('batch_wise');
+    setExpandedGroupIds(prev => ({ ...prev, [cluster.groupId]: true }));
+    if (!expandedLedgerIds[focusLedgerId]) toggleExpandLedger(focusLedgerId);
+    setLastActiveRowKey(`ledger_${focusLedgerId}`);
+    // Scroll once the expanded row has rendered, then clear the navigation state
+    // (not cancelled on re-render: clearing the focus id re-runs this effect)
+    const targetId = focusLedgerId;
+    setTimeout(() => {
+      document.querySelector(`[data-ledger-row="${targetId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      focusingLedgerRef.current = null;
+      onFocusLedgerHandled?.();
+    }, 250);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusLedgerId, groupedLedgerClusters]);
+
   const accessibleStores = useSelector((state: RootState) => state.auth.accessibleStores);
 
   const isMainCashOfficeUser = useMemo(() => {
@@ -3102,7 +3138,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
             <span className="hidden sm:block h-5 w-px bg-outline-variant" />
 
             {/* BATCH-WISE vs BUNDLE-WISE SWITCH */}
-            <div className="flex items-center p-0.5 rounded-md bg-surface-container-high border border-outline-variant/70 text-xs" role="tablist" aria-label="Group rows by">
+
+            {/* <div className="flex items-center p-0.5 rounded-md bg-surface-container-high border border-outline-variant/70 text-xs" role="tablist" aria-label="Group rows by">
               <button
                 type="button"
                 onClick={() => setHierarchyGrouping('bundle_wise')}
@@ -3127,10 +3164,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                 <Boxes className="w-3.5 h-3.5" />
                 <span>Batches</span>
               </button>
-            </div>
+            </div> */}
 
             {/* BREAKDOWN MODE (only meaningful in Batch-wise view, so only shown there) */}
-            {hierarchyGrouping === 'batch_wise' && (
+            {/* {hierarchyGrouping === 'batch_wise' && (
               <div
                 className="flex items-center p-0.5 rounded-md bg-surface-container-high border border-outline-variant/70 text-xs"
                 aria-label="Batch breakdown"
@@ -3151,7 +3188,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                   title="View breakdown by Sub-Department"
                 >
                   <Building2 className="w-3.5 h-3.5" />
-                  {/* <span>By Sub-Department</span> */}
+
                 </button>
                 <button
                   type="button"
@@ -3169,7 +3206,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                   title="View breakdown by Worker"
                 >
                   <User className="w-3.5 h-3.5" />
-                  {/* <span>By Worker</span> */}
+
                 </button>
                 <button
                   type="button"
@@ -3187,12 +3224,15 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                   title="View flat table of expenses"
                 >
                   <Receipt className="w-3.5 h-3.5" />
-                  {/* <span>Flat Table</span> */}
                 </button>
               </div>
-            )}
+            )} */}
 
             {/* Toggle Stepper Visibility Button (Desktop) — hidden when Approval Pipeline is disabled for Cash Office */}
+
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
             {!isPipelineDisabled && (
               <label
                 className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-on-surface-variant cursor-pointer select-none"
@@ -3211,10 +3251,6 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                 <span>Approval steps</span>
               </label>
             )}
-          </div>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-
             {/* Close All Button (Desktop) */}
             <button
               type="button"
@@ -3640,7 +3676,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                 <Layers className="w-3.5 h-3.5" />
                               </div>
                               <div className="flex flex-col min-w-0">
-                                <span className="text-[13px] font-semibold text-on-surface leading-tight truncate max-w-80" title={cluster.groupName}>
+                                <span className="text-[13px]  text-on-surface leading-tight truncate max-w-80" title={cluster.groupName}>
                                   {cluster.groupName}
                                 </span>
                                 <span className="text-[10px] text-on-surface-variant mt-0.5">
@@ -4176,7 +4212,14 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       </div>
                                     </td>
                                     <td className="px-4 py-2.5 font-semibold text-purple-700 dark:text-purple-300">
-                                      {bundleItem.bundleId}
+                                      <button
+                                        type="button"
+                                        onClick={(e) => { e.stopPropagation(); goToBundle(bundleItem.bundleId); }}
+                                        className={bundleChipCls}
+                                        title={`Open Bundle ${bundleItem.bundleId}`}
+                                      >
+                                        Bundle {bundleItem.bundleId}
+                                      </button>
                                     </td>
                                     <td className="px-4 py-2.5">
                                       {/* <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/10 text-purple-700 dark:text-purple-300 border border-purple-500/20">
@@ -4535,6 +4578,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                 <React.Fragment key={l.ledger_id}>
                                   {/* MAIN ROW */}
                                   <tr
+                                    data-ledger-row={l.ledger_id}
                                     onClick={() => {
                                       setLastActiveRowKey(`ledger_${l.ledger_id}`);
                                       toggleExpandLedger(l.ledger_id);
@@ -4574,9 +4618,36 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       )}
                                     </td>
                                     <td className="px-4 py-2.5">
-                                      <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-on-surface font-medium border border-outline-variant/60">
-                                        {l.bundles?.length || 0} Bundles
-                                      </span>
+                                      {(() => {
+                                        // Clickable bundle chips (first few, the rest in a "+N" tooltip)
+                                        const ids = (l.bundles || []).map((b: any) => b?.claim_id ?? b?.id ?? b).filter((v: any) => v !== null && v !== undefined && v !== '');
+                                        if (ids.length === 0) return <span className="text-on-surface-variant/60 italic text-[11px]">No Bundles</span>;
+                                        const shown = ids.slice(0, 3);
+                                        const rest = ids.slice(3);
+                                        return (
+                                          <div className="flex items-center gap-1 flex-wrap max-w-60">
+                                            {shown.map((id: any) => (
+                                              <button
+                                                key={String(id)}
+                                                type="button"
+                                                onClick={(e) => { e.stopPropagation(); goToBundle(id); }}
+                                                className={bundleChipCls}
+                                                title={`Open Bundle ${id}`}
+                                              >
+                                                Bundle {id}
+                                              </button>
+                                            ))}
+                                            {rest.length > 0 && (
+                                              <span
+                                                className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-surface-container-high text-on-surface-variant border border-outline-variant/60"
+                                                title={`Also: ${rest.map((id: any) => `Bundle ${id}`).join(', ')} (expand the ledger to see them)`}
+                                              >
+                                                +{rest.length}
+                                              </span>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
                                     </td>
                                     <td className="px-4 py-2.5">
                                       <span className="px-1.5 py-0.5 rounded bg-surface-container-high text-on-surface-variant font-medium">

@@ -205,10 +205,11 @@ class EmployeeRateViewSet(viewsets.ModelViewSet):
         return queryset.filter(worker=user)
 
 
-class VendorViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet):
+class VendorViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin,
+                    mixins.UpdateModelMixin, viewsets.GenericViewSet):
     """
     Vendors for Credit Bills. Any signed-in user can list them; users who can mark expenses
-    as Credit Bills can add a vendor on the spot.
+    as Credit Bills can add a vendor on the spot or correct its name / phone.
     """
     queryset = Vendor.objects.filter(is_active=True).order_by('vendor_name')
     serializer_class = VendorSerializer
@@ -222,19 +223,32 @@ class VendorViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cre
             queryset = queryset.filter(Q(vendor_name__icontains=search) | Q(phone__icontains=search))
         return queryset
 
-    def perform_create(self, serializer):
+    def _check_manage_permission(self, perm, message):
         user = self.request.user
-        can_add = (
+        allowed = (
             _is_office_admin_or_finance_admin(user)
-            or user.has_perm('finance.add_vendor')
+            or user.has_perm(perm)
             or user.has_perm('finance.approve_expense')
             or user.has_perm('finance.mark_credit_expense')
         )
-        if not can_add:
-            raise exceptions.PermissionDenied({'detail': 'You do not have permission to add vendors.'})
+        if not allowed:
+            raise exceptions.PermissionDenied({'detail': message})
+
+    def perform_create(self, serializer):
+        self._check_manage_permission('finance.add_vendor', 'You do not have permission to add vendors.')
+        user = self.request.user
         vendor = serializer.save(created_by=user)
         create_audit_event('Vendor', vendor.vendor_id, 'VENDOR_CREATED', actor=user, payload={
             'vendor_name': vendor.vendor_name, 'phone': vendor.phone}, ip_address=self.request.META.get('REMOTE_ADDR'))
+
+    def perform_update(self, serializer):
+        self._check_manage_permission('finance.change_vendor', 'You do not have permission to edit vendors.')
+        before = {'vendor_name': serializer.instance.vendor_name, 'phone': serializer.instance.phone}
+        vendor = serializer.save()
+        after = {'vendor_name': vendor.vendor_name, 'phone': vendor.phone}
+        if before != after:
+            create_audit_event('Vendor', vendor.vendor_id, 'VENDOR_UPDATED', actor=self.request.user, payload={
+                'before': before, 'after': after}, ip_address=self.request.META.get('REMOTE_ADDR'))
 
 
 class ExpenseViewSet(viewsets.ModelViewSet):
@@ -679,6 +693,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             'receipts',
             'ledgers',
             'ledgers__ledger_group',
+            'claim__ledgers',
+            'claim__ledgers__ledger_group',
             'approval_instances__step__assigned_role',
             'approval_instances__step__assigned_users',
             'approval_instances__action_by'
@@ -719,8 +735,35 @@ class ExpenseViewSet(viewsets.ModelViewSet):
 
         expense = serializer.instance
         if expense.is_claimed or expense.claim:
-            raise exceptions.PermissionDenied(
-                {'detail': 'This expense is attached to a claim bundle and cannot be modified directly. Remove it from the bundle first.'})
+            # Bundled expense: editable while its bundle could be edited (see update_bundle rules).
+            bundle = expense.claim
+            if bundle is None:
+                raise exceptions.PermissionDenied(
+                    {'detail': 'This expense is marked as claimed but has no bundle. Remove the claim first.'})
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                BundleService.assert_bundle_expense_editable(bundle)
+            except DjangoValidationError as e:
+                raise exceptions.ValidationError(
+                    {'detail': e.messages[0] if getattr(e, 'messages', None) else str(e)})
+
+            new_worker = serializer.validated_data.get('worker')
+            if new_worker is not None and new_worker.pk != expense.worker_id:
+                raise exceptions.ValidationError(
+                    {'detail': f'Expense #{expense.expense_id} is in Bundle {bundle.claim_id}, which belongs to its worker. Remove it from the bundle before changing the worker.'})
+
+            old_amount = expense.amount
+            updated_expense = serializer.save()
+            # It was approved to get into the bundle: keep that approval
+            if 'amount' in serializer.validated_data and updated_expense.amount != old_amount:
+                BundleService.sync_after_expense_amount_change(
+                    bundle, actor=user, ip_address=self.request.META.get('REMOTE_ADDR'),
+                    expense_id=updated_expense.expense_id, old_amount=old_amount, new_amount=updated_expense.amount)
+            create_audit_event('Expense', updated_expense.pk, 'BUNDLED_EXPENSE_EDITED', actor=user, payload={
+                'bundle_id': bundle.claim_id,
+                'fields': sorted(serializer.validated_data.keys()),
+            }, ip_address=self.request.META.get('REMOTE_ADDR'))
+            return
 
         was_approved = bool(expense.approved)
 
@@ -956,14 +999,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         vendor = request.data.get('vendor')
         _require_vendor_for_credit(parsed_is_credit, vendor)
 
-        is_approved_or_auto = bool(
-            expense.approved
-            or (expense.expense_type and not expense.expense_type.approve_required)
-        )
-        if parsed_is_credit and not is_approved_or_auto:
-            raise exceptions.ValidationError({
-                'detail': 'Only approved expenses can be marked as a Credit Bill. Use "Approve as Credit" to approve and mark it in one step.'
-            })
+        # Approved and pending-approval expenses can both be moved to Credit Bills.
+        # Paid / bundled expenses are still rejected inside apply_expense_credit_mark.
 
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
@@ -1258,10 +1295,13 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             all_categories = set()
             category_totals = {}
             grand_total = Decimal('0.000')
+            expense_rows = []
 
             for exp in qs.values(
                 'loc_id', 'location_name', 'store_type', 'category_name', 'amount', 'subdept_id',
-                'worker_id', 'worker__full_name', 'worker__username', 'worker__employee_no'
+                'worker_id', 'worker__full_name', 'worker__username', 'worker__employee_no',
+                'expense_id', 'expense_date', 'remarks', 'ticket_id', 'ticket__title',
+                'expense_type__expense_name', 'approved', 'is_paid', 'vendor__vendor_name'
             ):
                 lid = str(exp['loc_id'])
                 lname = exp['location_name']
@@ -1275,6 +1315,27 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     exp.get('worker__username') or '').strip() or f'Worker {w_id}'
                 w_emp = (exp.get('worker__employee_no') or '').strip()
                 worker_info_map[w_id] = (w_name, w_emp)
+
+                expense_rows.append({
+                    'expense_id': exp['expense_id'],
+                    'expense_date': str(exp['expense_date']) if exp['expense_date'] else '',
+                    'store_id': lid,
+                    'location_name': lname,
+                    'store_type': st,
+                    'batch_name': b_name,
+                    'category_name': cat,
+                    'expense_type_name': exp.get('expense_type__expense_name') or cat,
+                    'worker_id': w_id,
+                    'worker_name': w_name,
+                    'employee_no': w_emp,
+                    'ticket_id': exp.get('ticket_id'),
+                    'ticket_title': exp.get('ticket__title') or '',
+                    'vendor_name': exp.get('vendor__vendor_name') or '',
+                    'remarks': exp.get('remarks') or '',
+                    'approved': bool(exp.get('approved')),
+                    'is_paid': bool(exp.get('is_paid')),
+                    'amount': float(round(amt, 3)),
+                })
 
                 all_categories.add(cat)
                 category_totals[cat] = category_totals.get(
@@ -1792,6 +1853,7 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 'store_types_summary': store_types_summary,
                 'ledger_batches_summary': batches_list,
                 'workers_summary': workers_list,
+                'expenses': sorted(expense_rows, key=lambda x: (x['location_name'], x['expense_date'], x['expense_id'])),
                 'categories': sorted_categories,
                 'category_totals': formatted_cat_totals,
                 'voucher_grand_total': float(round(total_voucher_sum, 3)),
@@ -3537,28 +3599,40 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
             'search') or self.request.query_params.get('q')
         if search:
             search = search.strip()
-            q_search = (
-                Q(group_name__icontains=search) |
-                Q(created_by__username__icontains=search) |
-                Q(created_by__first_name__icontains=search) |
-                Q(created_by__last_name__icontains=search)
-            )
             if search.isdigit():
-                q_search |= Q(ledger_group_id=int(search)) | Q(
+                # A number is an id: the group id, or a ledger in the group, exactly
+                q_search = Q(ledger_group_id=int(search)) | Q(
                     ledgers__ledger_id=int(search))
+            else:
+                q_search = (
+                    Q(group_name__icontains=search) |
+                    Q(created_by__username__icontains=search) |
+                    Q(created_by__first_name__icontains=search) |
+                    Q(created_by__last_name__icontains=search)
+                )
             queryset = queryset.filter(q_search).distinct()
+
+        # Searching by a ledger id keeps that ledger's group even outside the date range
+        search_digits = (search or '').strip()
+        searched_ledger_id = int(search_digits) if search_digits.isdigit() else None
 
         from_date = self.request.query_params.get(
             "from_date") or self.request.query_params.get("date_from")
         if from_date:
-            queryset = queryset.filter(Q(created_at__date__gte=from_date) | Q(
-                ledgers__created_at__date__gte=from_date)).distinct()
+            date_q = Q(created_at__date__gte=from_date) | Q(
+                ledgers__created_at__date__gte=from_date)
+            if searched_ledger_id:
+                date_q |= Q(ledgers__ledger_id=searched_ledger_id)
+            queryset = queryset.filter(date_q).distinct()
 
         to_date = self.request.query_params.get(
             "to_date") or self.request.query_params.get("date_to")
         if to_date:
-            queryset = queryset.filter(Q(created_at__date__lte=to_date) | Q(
-                ledgers__created_at__date__lte=to_date)).distinct()
+            date_q = Q(created_at__date__lte=to_date) | Q(
+                ledgers__created_at__date__lte=to_date)
+            if searched_ledger_id:
+                date_q |= Q(ledgers__ledger_id=searched_ledger_id)
+            queryset = queryset.filter(date_q).distinct()
 
         status_param = self.request.query_params.get("status")
         if status_param and status_param.upper() != 'ALL':
@@ -3977,32 +4051,46 @@ class LedgerViewSet(viewsets.ModelViewSet):
             else:
                 queryset = queryset.filter(status__iexact=status_param.strip())
 
+        # Searching by a ledger id finds that ledger even outside the date range (same as bundles)
+        raw_search = (self.request.query_params.get(
+            "search") or self.request.query_params.get("q") or '').strip()
+        searched_ledger_id = int(raw_search) if raw_search.isdigit() else None
+
         from_date = self.request.query_params.get(
             "from_date") or self.request.query_params.get("date_from")
         if from_date:
-            queryset = queryset.filter(created_at__date__gte=from_date)
+            date_q = Q(created_at__date__gte=from_date)
+            if searched_ledger_id:
+                date_q |= Q(ledger_id=searched_ledger_id)
+            queryset = queryset.filter(date_q)
 
         to_date = self.request.query_params.get(
             "to_date") or self.request.query_params.get("date_to")
         if to_date:
-            queryset = queryset.filter(created_at__date__lte=to_date)
+            date_q = Q(created_at__date__lte=to_date)
+            if searched_ledger_id:
+                date_q |= Q(ledger_id=searched_ledger_id)
+            queryset = queryset.filter(date_q)
 
         search = self.request.query_params.get(
             "search") or self.request.query_params.get("q")
         if search:
             search = search.strip()
-            q_search = (
-                Q(ledger_group__group_name__icontains=search) |
-                Q(created_by__first_name__icontains=search) |
-                Q(created_by__last_name__icontains=search) |
-                Q(created_by__username__icontains=search) |
-                Q(bundles__worker__first_name__icontains=search) |
-                Q(bundles__worker__last_name__icontains=search) |
-                Q(bundles__worker__username__icontains=search)
-            )
             if search.isdigit():
-                q_search |= Q(ledger_id=int(search)) | Q(
+                # A number is an id: match the ledger id, or a bundle in the ledger, exactly.
+                # (Substring matching on names made "12" also hit every "…-12-2026" group.)
+                q_search = Q(ledger_id=int(search)) | Q(
                     bundles__claim_id=int(search))
+            else:
+                q_search = (
+                    Q(ledger_group__group_name__icontains=search) |
+                    Q(created_by__first_name__icontains=search) |
+                    Q(created_by__last_name__icontains=search) |
+                    Q(created_by__username__icontains=search) |
+                    Q(bundles__worker__first_name__icontains=search) |
+                    Q(bundles__worker__last_name__icontains=search) |
+                    Q(bundles__worker__username__icontains=search)
+                )
             queryset = queryset.filter(q_search).distinct()
 
         ledger_expenses_qs = Expense.objects.select_related(

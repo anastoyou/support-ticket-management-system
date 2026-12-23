@@ -74,8 +74,46 @@ interface WorkerSummaryItem {
   locations?: WorkerLocationItem[];
 }
 
+interface ExpenseLineItem {
+  expense_id: number;
+  expense_date: string;
+  store_id: string;
+  location_name: string;
+  store_type?: string;
+  batch_name?: string;
+  category_name: string;
+  expense_type_name?: string;
+  worker_id: number | string;
+  worker_name: string;
+  employee_no?: string;
+  ticket_id?: number | null;
+  ticket_title?: string;
+  vendor_name?: string;
+  remarks?: string;
+  approved?: boolean;
+  is_paid?: boolean;
+  amount: number;
+}
+
+const escapeHtml = (val: unknown): string =>
+  String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
+const describeExpense = (e: ExpenseLineItem): string => {
+  const parts: string[] = [];
+  if (e.expense_type_name && e.expense_type_name !== e.category_name) parts.push(e.expense_type_name);
+  if (e.remarks) parts.push(e.remarks);
+  if (e.vendor_name) parts.push(`Vendor: ${e.vendor_name}`);
+  return parts.join(' — ') || '-';
+};
+
 interface LocationReportData {
   department_name?: string;
+  expenses?: ExpenseLineItem[];
   from_date?: string;
   to_date?: string;
   month_label?: string;
@@ -371,6 +409,9 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
   const [searchTerm, setSearchTerm] = useState('');
   const [showDetailedCategoriesInComparison, setShowDetailedCategoriesInComparison] = useState(false);
   const [expandedLocations, setExpandedLocations] = useState<Record<string, boolean>>({});
+  // Detail level: 'grouped' = one row per location/batch/etc (current), 'individual' = one row per expense
+  const [detailView, setDetailView] = useState<'grouped' | 'individual'>('grouped');
+  const isIndividualView = reportMode === 'single' && detailView === 'individual';
 
   // Loading & Data States
   const [loading, setLoading] = useState(false);
@@ -492,6 +533,55 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
       w => w.worker_name.toLowerCase().includes(term) || (w.employee_no || '').toLowerCase().includes(term)
     );
   }, [comparisonData, searchTerm]);
+
+  // Individual expense rows, filtered by search and grouped by the current grouping mode
+  const individualExpenseGroups = useMemo(() => {
+    const all = singleData?.expenses || [];
+    const term = searchTerm.toLowerCase().trim();
+    const rows = term
+      ? all.filter(e =>
+        e.location_name.toLowerCase().includes(term) ||
+        String(e.store_id).toLowerCase().includes(term) ||
+        e.worker_name.toLowerCase().includes(term) ||
+        (e.employee_no || '').toLowerCase().includes(term) ||
+        (e.remarks || '').toLowerCase().includes(term) ||
+        e.category_name.toLowerCase().includes(term))
+      : all;
+
+    const groupLabel = (e: ExpenseLineItem): string => {
+      switch (groupingMode) {
+        case 'batch': return e.batch_name || 'General Maintenance';
+        case 'store_type': {
+          const t = e.store_type || 'OTHER';
+          return STORE_TYPE_LABELS[t] || t.replace(/_/g, ' ');
+        }
+        case 'worker': return e.employee_no ? `${e.worker_name} (${e.employee_no})` : e.worker_name;
+        default: return e.location_name;
+      }
+    };
+
+    const map = new Map<string, ExpenseLineItem[]>();
+    for (const e of rows) {
+      const key = groupLabel(e);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(e);
+    }
+    const groups = Array.from(map.entries()).map(([label, items]) => ({
+      label,
+      items: [...items].sort((a, b) => a.expense_date.localeCompare(b.expense_date) || a.expense_id - b.expense_id),
+      subtotal: items.reduce((s, e) => s + (e.amount || 0), 0),
+    })).sort((a, b) => a.label.localeCompare(b.label));
+    const total = groups.reduce((s, g) => s + g.subtotal, 0);
+    const count = groups.reduce((s, g) => s + g.items.length, 0);
+    return { groups, total, count };
+  }, [singleData, searchTerm, groupingMode]);
+
+  const GROUP_HEADER_LABELS: Record<GroupingMode, string> = {
+    location: 'LOCATION',
+    batch: 'LEDGER BATCH',
+    store_type: 'STORE TYPE',
+    worker: 'WORKER',
+  };
 
   // Group single locations by store_type
   const singleLocationsByStoreType = useMemo(() => {
@@ -708,7 +798,7 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
     const isComp = reportMode === 'comparison' && comparisonData;
     const isWorkerMode = groupingMode === 'worker';
     const activeMode: ReportMode = isComp ? 'comparison' : 'single';
-    const title = REPORT_TITLES[activeMode][groupingMode].toUpperCase();
+    const title = (REPORT_TITLES[activeMode][groupingMode] + (isIndividualView && !isComp ? ' — Individual Expenses' : '')).toUpperCase();
     const subtitle = isComp
       ? `Period 1: ${comparisonData.period1.month_label} (${comparisonData.period1.from_date} to ${comparisonData.period1.to_date}) vs Period 2: ${comparisonData.period2.month_label} (${comparisonData.period2.from_date} to ${comparisonData.period2.to_date})`
       : `Period: ${singleData?.month_label || `${singleFromDate} to ${singleToDate}`}`;
@@ -723,7 +813,51 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
     let tableBodyHtml = '';
     let tableFootHtml = '';
 
-    if (!isComp && singleData) {
+    if (!isComp && singleData && isIndividualView) {
+      const fsSub = isVerticalOrientation ? '8px' : '9.5px';
+      tableHeadersHtml = `
+        <tr>
+          <th style="width: ${slColWidth}; text-align: center;">#</th>
+          <th style="text-align: left; width: ${isVerticalOrientation ? '58px' : '72px'};">Date</th>
+          <th style="text-align: left; width: ${isVerticalOrientation ? '48px' : '60px'};">Ref</th>
+          ${groupingMode !== 'location' ? `<th style="text-align: left;">Location / Store</th>` : ''}
+          ${groupingMode !== 'worker' ? `<th style="text-align: left;">Worker</th>` : ''}
+          <th style="text-align: left;">Category</th>
+          <th style="text-align: left; min-width: ${locColMin};">Description</th>
+          <th style="text-align: right; width: ${totalColWidth};">Amount (KWD)</th>
+        </tr>
+      `;
+      const colCount = 6 + (groupingMode !== 'location' ? 1 : 0) + (groupingMode !== 'worker' ? 1 : 0);
+      tableBodyHtml = individualExpenseGroups.groups.map(g => `
+        <tr style="background: #eef2ff; font-weight: 700; color: #3730a3;">
+          <td colspan="${colCount}" style="padding: 6px 10px; font-size: ${isVerticalOrientation ? '9px' : '10px'};">
+            🔹 ${GROUP_HEADER_LABELS[groupingMode]}: ${escapeHtml(g.label)} — ${g.items.length} Expenses | Subtotal: ${g.subtotal.toFixed(3)} KWD
+          </td>
+        </tr>
+        ${g.items.map((e, idx) => `
+          <tr>
+            <td style="text-align: center; color: #6b7280;">${idx + 1}</td>
+            <td style="white-space: nowrap;">${escapeHtml(e.expense_date)}</td>
+            <td style="white-space: nowrap; color: #4b5563;">#${e.expense_id}${e.ticket_id ? `<br/><span style="font-size: 7.5px;">T-${e.ticket_id}</span>` : ''}</td>
+            ${groupingMode !== 'location' ? `<td style="font-weight: 600;">${escapeHtml(e.location_name)}</td>` : ''}
+            ${groupingMode !== 'worker' ? `<td>${escapeHtml(e.worker_name)}${e.employee_no ? ` <span style="color:#6b7280;font-size:7.5px;">(${escapeHtml(e.employee_no)})</span>` : ''}</td>` : ''}
+            <td>${escapeHtml(e.category_name)}</td>
+            <td style="color: #374151;">${escapeHtml(describeExpense(e))}</td>
+            <td style="text-align: right; font-weight: 700; color: #111827;">${Number(e.amount).toFixed(3)}</td>
+          </tr>
+        `).join('')}
+        <tr style="background: #f9fafb; font-weight: 700; border-top: 1px solid #e5e7eb; border-bottom: 1px solid #e5e7eb;">
+          <td colspan="${colCount - 1}" style="text-align: right; padding: 4px 6px; font-size: ${fsSub}; color: #374151;">Subtotal (${escapeHtml(g.label)}):</td>
+          <td style="text-align: right; font-weight: 700; color: #4f46e5; font-size: ${fsSub};">${g.subtotal.toFixed(3)}</td>
+        </tr>
+      `).join('');
+      tableFootHtml = `
+        <tr style="background: #f3f4f6; font-weight: 800;">
+          <td colspan="${colCount - 1}" style="text-align: left; padding: ${isVerticalOrientation ? '5px 6px' : '8px 10px'};">GRAND TOTAL (${individualExpenseGroups.count} Expenses, excl. labour)</td>
+          <td style="text-align: right; padding: ${isVerticalOrientation ? '5px 6px' : '8px 10px'}; color: #005bbf;">${individualExpenseGroups.total.toFixed(3)}</td>
+        </tr>
+      `;
+    } else if (!isComp && singleData) {
       tableHeadersHtml = `
         <tr>
           <th style="width: ${slColWidth}; text-align: center;">#</th>
@@ -1535,8 +1669,9 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
     const isComp = reportMode === 'comparison' && comparisonData;
     const isWorkerMode = groupingMode === 'worker';
     const activeMode: ReportMode = isComp ? 'comparison' : 'single';
-    const title = REPORT_TITLES[activeMode][groupingMode];
-    const sheetName = EXCEL_SHEET_NAMES[activeMode][groupingMode];
+    const individualExcel = !isComp && isIndividualView;
+    const title = REPORT_TITLES[activeMode][groupingMode] + (individualExcel ? ' - Individual Expenses' : '');
+    const sheetName = individualExcel ? 'Individual Expenses' : EXCEL_SHEET_NAMES[activeMode][groupingMode];
     const wb = XLSX.utils.book_new();
 
     const rows: any[][] = [
@@ -1551,7 +1686,36 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
       [], // Empty row
     ];
 
-    if (!isComp && singleData) {
+    if (individualExcel && singleData) {
+      rows.push(['#', 'Date', 'Expense ID', 'Ticket ID', 'Location / Store', 'Store Type', 'Ledger Batch', 'Worker', 'Employee No', 'Category', 'Expense Type', 'Remarks', 'Vendor', 'Approved', 'Paid', 'Amount (KWD)']);
+      individualExpenseGroups.groups.forEach(g => {
+        rows.push([`${GROUP_HEADER_LABELS[groupingMode]}: ${g.label} (${g.items.length} Expenses)`]);
+        g.items.forEach((e, idx) => {
+          const t = e.store_type || 'OTHER';
+          rows.push([
+            idx + 1,
+            e.expense_date,
+            e.expense_id,
+            e.ticket_id || '',
+            e.location_name,
+            STORE_TYPE_LABELS[t] || t.replace(/_/g, ' '),
+            e.batch_name || '',
+            e.worker_name,
+            e.employee_no || '',
+            e.category_name,
+            e.expense_type_name || '',
+            e.remarks || '',
+            e.vendor_name || '',
+            e.approved ? 'Yes' : 'No',
+            e.is_paid ? 'Yes' : 'No',
+            e.amount,
+          ]);
+        });
+        rows.push(['', `Subtotal (${g.label})`, '', '', '', '', '', '', '', '', '', '', '', '', '', g.subtotal]);
+        rows.push([]);
+      });
+      rows.push(['', `GRAND TOTAL (${individualExpenseGroups.count} Expenses, excl. labour)`, '', '', '', '', '', '', '', '', '', '', '', '', '', individualExpenseGroups.total]);
+    } else if (!isComp && singleData) {
       const headerRow = ['#', isWorkerMode ? 'Worker' : 'Location / Store', 'Working Hours', 'Labour Cost (KWD)', ...singleData.categories, 'Total (KWD)', '% Share'];
       rows.push(headerRow);
 
@@ -1992,6 +2156,31 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
                   <span>By Worker</span>
                 </button>
               </div>
+
+              {/* Detail Level: Grouped (summary) vs Individual (one row per expense) */}
+              {reportMode === 'single' && (
+                <div className="inline-flex items-center gap-3 px-2.5 h-8 rounded-lg bg-surface-container dark:bg-dark-surface-container border border-outline-variant text-xs shadow-2xs">
+                  <span className="text-[10px] font-bold text-on-surface-variant uppercase tracking-wider">View:</span>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-semibold text-on-surface" title="Summary totals per group (current)">
+                    <input
+                      type="checkbox"
+                      checked={detailView === 'grouped'}
+                      onChange={() => setDetailView('grouped')}
+                      className="w-3.5 h-3.5 accent-primary cursor-pointer"
+                    />
+                    <span>Grouped</span>
+                  </label>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none font-semibold text-on-surface" title="List each expense individually">
+                    <input
+                      type="checkbox"
+                      checked={detailView === 'individual'}
+                      onChange={() => setDetailView('individual')}
+                      className="w-3.5 h-3.5 accent-primary cursor-pointer"
+                    />
+                    <span>Individual</span>
+                  </label>
+                </div>
+              )}
             </div>
 
             {/* Right: Batch Filter, Store Type Filter, Status Filter, Search, and Manual Refresh */}
@@ -2282,7 +2471,7 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
                         />
                         <div>
                           <h3 className="text-base sm:text-lg font-black text-primary uppercase tracking-tight">
-                            {REPORT_TITLES.single[groupingMode]}
+                            {REPORT_TITLES.single[groupingMode]}{isIndividualView ? ' — Individual Expenses' : ''}
                           </h3>
                           <p className="text-xs sm:text-sm font-medium text-on-surface-variant">
                             Grand Hypermarket — {singleData?.department_name ? `${singleData.department_name} Operations` : 'Maintenance & Facilities Operations'}
@@ -2301,6 +2490,88 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
                     </div>
 
                     {/* Main Table */}
+                    {isIndividualView ? (() => {
+                      const showLocCol = groupingMode !== 'location';
+                      const showWorkerCol = groupingMode !== 'worker';
+                      const colCount = 6 + (showLocCol ? 1 : 0) + (showWorkerCol ? 1 : 0);
+                      return (
+                        <div className="overflow-x-auto border border-outline-variant rounded">
+                          <table className={`w-full text-left border-collapse ${isVerticalOrientation ? 'text-[11px]' : 'text-xs'}`}>
+                            <thead>
+                              <tr className="bg-surface-container-low border-b border-outline-variant text-[10.5px] font-semibold text-on-surface-variant uppercase">
+                                <th className="py-2 px-2.5 w-8 text-center">#</th>
+                                <th className="py-2 px-2.5 whitespace-nowrap">Date</th>
+                                <th className="py-2 px-2.5 whitespace-nowrap">Ref</th>
+                                {showLocCol && <th className="py-2 px-2.5">Location / Store</th>}
+                                {showWorkerCol && <th className="py-2 px-2.5">Worker</th>}
+                                <th className="py-2 px-2.5">Category</th>
+                                <th className="py-2 px-2.5 min-w-45">Description</th>
+                                <th className="py-2 px-2.5 text-right font-bold w-28">Amount (KWD)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-outline-variant/60">
+                              {individualExpenseGroups.groups.length === 0 ? (
+                                <tr>
+                                  <td colSpan={colCount} className="py-8 text-center text-outline">
+                                    No expenses found for the selected criteria.
+                                  </td>
+                                </tr>
+                              ) : (
+                                individualExpenseGroups.groups.map(g => (
+                                  <React.Fragment key={g.label}>
+                                    <tr className="bg-primary/10 border-y border-primary/25 font-bold text-primary">
+                                      <td colSpan={colCount} className="py-2 px-3 text-xs tracking-wide">
+                                        <div className="flex items-center justify-between">
+                                          <span>
+                                            {GROUP_HEADER_LABELS[groupingMode]}: {g.label}
+                                            <span className="ml-2 text-[11px] font-normal text-on-surface-variant">— {g.items.length} expenses</span>
+                                          </span>
+                                          <span className="text-xs font-bold font-mono">Subtotal: {g.subtotal.toFixed(3)} KWD</span>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                    {g.items.map((e, idx) => (
+                                      <tr key={e.expense_id} className="hover:bg-surface-container-high/50 transition-colors align-top">
+                                        <td className="py-1.5 px-2.5 text-center text-outline">{idx + 1}</td>
+                                        <td className="py-1.5 px-2.5 whitespace-nowrap text-on-surface font-mono">{e.expense_date}</td>
+                                        <td className="py-1.5 px-2.5 whitespace-nowrap text-on-surface-variant font-mono">
+                                          #{e.expense_id}
+                                          {e.ticket_id ? <span className="block text-[10px]" title={e.ticket_title}>T-{e.ticket_id}</span> : null}
+                                        </td>
+                                        {showLocCol && <td className="py-1.5 px-2.5 font-semibold text-on-surface">{e.location_name}</td>}
+                                        {showWorkerCol && (
+                                          <td className="py-1.5 px-2.5 text-on-surface">
+                                            {e.worker_name}
+                                            {e.employee_no ? <span className="text-[10px] text-on-surface-variant"> ({e.employee_no})</span> : null}
+                                          </td>
+                                        )}
+                                        <td className="py-1.5 px-2.5 text-on-surface">{e.category_name}</td>
+                                        <td className="py-1.5 px-2.5 text-on-surface-variant">{describeExpense(e)}</td>
+                                        <td className="py-1.5 px-2.5 text-right font-bold text-on-surface font-mono">{Number(e.amount).toFixed(3)}</td>
+                                      </tr>
+                                    ))}
+                                    <tr className="bg-surface-container-high/60 font-bold border-t border-b border-outline-variant text-[11px]">
+                                      <td colSpan={colCount - 1} className="py-1.5 px-2.5 text-right text-on-surface uppercase">Subtotal ({g.label}):</td>
+                                      <td className="py-1.5 px-2.5 text-right text-primary font-mono">{g.subtotal.toFixed(3)}</td>
+                                    </tr>
+                                  </React.Fragment>
+                                ))
+                              )}
+                            </tbody>
+                            <tfoot>
+                              <tr className="bg-surface-container-high/80 font-bold border-t-2 border-outline-variant text-xs">
+                                <td colSpan={colCount - 1} className="py-2 px-2.5 text-on-surface uppercase">
+                                  Grand Total ({individualExpenseGroups.count} expenses, excl. labour)
+                                </td>
+                                <td className="py-2 px-2.5 text-right text-primary text-sm font-black font-mono">
+                                  {individualExpenseGroups.total.toFixed(3)}
+                                </td>
+                              </tr>
+                            </tfoot>
+                          </table>
+                        </div>
+                      );
+                    })() : (
                     <div className="overflow-x-auto border border-outline-variant rounded">
                       <table className={`w-full text-left border-collapse ${isVerticalOrientation ? 'text-[11px]' : 'text-xs'}`}>
                         <thead>
@@ -2674,6 +2945,7 @@ export const MonthlyLocationReportModal: React.FC<MonthlyLocationReportModalProp
                         </tfoot>
                       </table>
                     </div>
+                    )}
                   </div>
 
                   {/* 7-Tier Signatures Block Pinned to Bottom */}

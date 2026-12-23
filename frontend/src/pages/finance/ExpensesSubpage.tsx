@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Receipt, PlusCircle, Trash2, X, AlertCircle, Loader2, FileText, Eye, CheckCircle2, Building2, Calendar, DollarSign, User, Paperclip, Upload, RotateCcw, RotateCw, Image as ImageIcon, ShieldCheck, Headphones, Video, Check, ChevronDown, ChevronRight, MessageSquare, Ticket, ExternalLink, Pencil, SlidersHorizontal, Rows3, ChevronsUp, RefreshCw, Plus, ArrowUpDown, ArrowUp, ArrowDown, Send, CreditCard,
   MoveHorizontal
@@ -7,7 +8,7 @@ import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './type
 import { isCashOfficeRoleUser, isOfficeAdminOrAdminUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
 import { AiRemarkBadge, AiRemarkHover, AiOriginalRemark } from './AiRemarkBadge';
-import { VendorSelectModal, type VendorItem, type VendorPromptRequest } from './VendorSelectModal';
+import { VendorPicker, VendorSelectModal, type VendorItem, type VendorPromptRequest } from './VendorSelectModal';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
 import { MediaPreviewModal, MediaGrid, getMediaUrl, AvatarCircle, isImage, isAudio, isVideo, type Media } from '../ticket/TicketsTypesAndComponents';
 
@@ -20,7 +21,19 @@ interface PendingMediaItem {
 import { Pagination } from './Pagination';
 import { SearchableSelect, type SelectOption } from '../../components/SearchableSelect';
 import Can from '../../hooks/Can';
+import { usePermission } from '../../hooks/usePermission';
 import { confirmPopup } from '../../components/tailgrids/core/ConfirmationPopup';
+
+// Inline (double-click) editing of expense table cells
+type InlineEditField = 'category' | 'remarks' | 'worker' | 'expense_date' | 'amount';
+const INLINE_EDIT_PERMISSIONS = ['finance.change_expense', 'maintenance.change_my_expence', 'accounts.change_others_expence'];
+const INLINE_EDIT_LABELS: Record<InlineEditField, string> = {
+  category: 'Category',
+  remarks: 'Remarks',
+  worker: 'Worker',
+  expense_date: 'Date',
+  amount: 'Amount (KD)',
+};
 
 interface ExpensesSubpageProps {
   expenses: ExpenseItem[];
@@ -230,12 +243,362 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
   const [vendorPrompt, setVendorPrompt] = useState<(VendorPromptRequest & { resolve: (v: VendorItem | null) => void }) | null>(null);
   const askVendor = (req: VendorPromptRequest) =>
     new Promise<VendorItem | null>(resolve => setVendorPrompt({ ...req, resolve }));
+  // Vendor field in the Edit & Resubmit form (Credit Bills only)
+  const [editVendorId, setEditVendorId] = useState<string>('');
+  const [editVendorBusy, setEditVendorBusy] = useState(false);
   const closeVendorPrompt = (vendor: VendorItem | null) => {
     vendorPrompt?.resolve(vendor);
     setVendorPrompt(null);
   };
   const [updatingExpenseId, setUpdatingExpenseId] = useState<number | null>(null);
   const [submittingExpenseId, setSubmittingExpenseId] = useState<number | null>(null);
+
+  // Navigate to the bundle / ledger page and focus that item (FinanceView reads the focus_* param)
+  const navigate = useNavigate();
+  const goToBundle = (claimId: number | string) => navigate(`/finance/bundles?focus_bundle=${encodeURIComponent(String(claimId))}`);
+  const goToLedger = (ledgerId: number | string) => navigate(`/finance/ledgers?focus_ledger=${encodeURIComponent(String(ledgerId))}`);
+
+  // ---- Inline (double-click) cell editing with a reference popup ----
+  const { hasPermission } = usePermission();
+  const hasInlineEditPermission = INLINE_EDIT_PERMISSIONS.some(p => hasPermission(p));
+  // Global "Inline Edit" switch in the toolbar (off by default, remembered in localStorage)
+  const INLINE_EDIT_ENABLED_KEY = 'finance_expenses_inline_edit_enabled';
+  const [inlineEditEnabled, setInlineEditEnabled] = useState<boolean>(() => {
+    try { return localStorage.getItem(INLINE_EDIT_ENABLED_KEY) === 'true'; } catch { return false; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem(INLINE_EDIT_ENABLED_KEY, String(inlineEditEnabled)); } catch { /* ignore */ }
+  }, [inlineEditEnabled]);
+
+  // Short hint shown at the cursor when a double-clicked cell can't be edited inline (and why)
+  const [inlineBlockedHint, setInlineBlockedHint] = useState<{ x: number; y: number; text: string } | null>(null);
+  const inlineHintTimerRef = useRef<number | null>(null);
+  const showInlineBlockedHint = (e: React.MouseEvent, text: string) => {
+    e.stopPropagation();
+    if (inlineHintTimerRef.current) window.clearTimeout(inlineHintTimerRef.current);
+    setInlineBlockedHint({ x: e.clientX, y: e.clientY, text });
+    inlineHintTimerRef.current = window.setTimeout(() => setInlineBlockedHint(null), 2800);
+  };
+  const [inlineEdit, setInlineEdit] = useState<{
+    exp: any;
+    field: InlineEditField;
+    value: string;
+    side: 'left' | 'right';
+    vSide: 'top' | 'bottom';
+    statusText: string;
+  } | null>(null);
+  const [inlineSaving, setInlineSaving] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const [inlineExpenseTypes, setInlineExpenseTypes] = useState<any[]>([]);
+  const [inlineWorkers, setInlineWorkers] = useState<any[]>([]);
+  const [inlineOptionsLoading, setInlineOptionsLoading] = useState(false);
+  const inlineOptionsFetchedRef = useRef(false);
+  const inlineSearchRef = useRef('');
+  // While the full-screen media viewer is open, clicks inside it must not close the inline editor
+  const mediaPreviewOpenRef = useRef(false);
+
+  // Resizable reference panel: width on desktop, height on small screens (remembered in localStorage)
+  const REF_PANEL_SIZE_KEY = 'expenseRefPanelSize';
+  const [refPanelSize, setRefPanelSize] = useState<{ width: number | null; height: number | null }>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(REF_PANEL_SIZE_KEY) || '{}');
+      return { width: Number(saved.width) || null, height: Number(saved.height) || null };
+    } catch {
+      return { width: null, height: null };
+    }
+  });
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 768px)').matches : true
+  );
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = () => setIsDesktopViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  useEffect(() => {
+    try { localStorage.setItem(REF_PANEL_SIZE_KEY, JSON.stringify(refPanelSize)); } catch { /* ignore */ }
+  }, [refPanelSize]);
+
+  const startRefPanelResize = (ev: React.PointerEvent<HTMLDivElement>, side: 'left' | 'right', vSide: 'top' | 'bottom') => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const handle = ev.currentTarget;
+    const panel = handle.parentElement as HTMLElement;
+    const rect = panel.getBoundingClientRect();
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    const desktop = isDesktopViewport;
+    handle.setPointerCapture(ev.pointerId);
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+
+    const onMove = (e: PointerEvent) => {
+      if (desktop) {
+        // Panel on the left grows to the right; panel on the right grows to the left
+        const dx = side === 'left' ? e.clientX - startX : startX - e.clientX;
+        const width = Math.round(Math.min(window.innerWidth - 32, Math.max(280, rect.width + dx)));
+        setRefPanelSize(prev => ({ ...prev, width }));
+      } else {
+        // Sheet at the top grows downward; sheet at the bottom grows upward
+        const dy = vSide === 'top' ? e.clientY - startY : startY - e.clientY;
+        const height = Math.round(Math.min(window.innerHeight - 16, Math.max(200, rect.height + dy)));
+        setRefPanelSize(prev => ({ ...prev, height }));
+      }
+    };
+    const onUp = () => {
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+      document.body.style.userSelect = prevSelect;
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  };
+
+  const loadInlineOptions = () => {
+    if (inlineOptionsFetchedRef.current || !token) return;
+    inlineOptionsFetchedRef.current = true;
+    setInlineOptionsLoading(true);
+    const headers = { Authorization: `Token ${token}` };
+    Promise.all([
+      fetch(`${API_URL}/finance/expensetype/?page_size=all`, { headers }).then(r => (r.ok ? r.json() : [])),
+      fetch(`${API_URL}/accounts/customuser/?page_size=all`, { headers }).then(r => (r.ok ? r.json() : [])),
+    ])
+      .then(([typesRes, usersRes]) => {
+        setInlineExpenseTypes(Array.isArray(typesRes) ? typesRes : (typesRes?.results || []));
+        setInlineWorkers(Array.isArray(usersRes) ? usersRes : (usersRes?.results || []));
+      })
+      .catch(err => {
+        console.error('Failed to load inline edit options:', err);
+        inlineOptionsFetchedRef.current = false;
+      })
+      .finally(() => setInlineOptionsLoading(false));
+  };
+
+  const closeInlineEdit = () => {
+    setInlineEdit(null);
+    setInlineError(null);
+  };
+
+  const startInlineEdit = (e: React.MouseEvent, exp: any, field: InlineEditField, initialValue: string, statusText: string) => {
+    e.stopPropagation();
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    // Popup goes on the opposite side of where the user double-clicked
+    const side: 'left' | 'right' = e.clientX > window.innerWidth / 2 ? 'left' : 'right';
+    // Small screens use a half-height sheet, placed in the half away from the edited row
+    const vSide: 'top' | 'bottom' = e.clientY > window.innerHeight / 2 ? 'top' : 'bottom';
+    setInlineError(null);
+    setInlineEdit({ exp, field, value: initialValue, side, vSide, statusText });
+    if (field === 'category' || field === 'worker') loadInlineOptions();
+  };
+
+  // Close the popup / editor when clicking anywhere outside them, or on Escape
+  useEffect(() => {
+    if (!inlineEdit) return;
+    const onMouseDown = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest('[data-inline-edit-zone]')) return;
+      if (mediaPreviewOpenRef.current) return;
+      closeInlineEdit();
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      // Esc closes the media viewer first (it handles its own Esc), then the editor
+      if (ev.key === 'Escape' && !mediaPreviewOpenRef.current) closeInlineEdit();
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [inlineEdit]);
+
+  const inlineCategoryOptions = useMemo<SelectOption[]>(() => {
+    if (!inlineEdit || inlineEdit.field !== 'category') return [];
+    const exp = inlineEdit.exp;
+    // Only offer categories from the expense's own department (backend enforces ticket department)
+    const deptName = (exp.expense_type_detail?.department_name || '').toLowerCase().trim();
+    const sameDept = deptName
+      ? inlineExpenseTypes.filter(et => {
+        const n = (et.department_name || et.department_detail?.department_name || '').toLowerCase().trim();
+        return !n || n === deptName;
+      })
+      : inlineExpenseTypes;
+    const list = sameDept.length > 0 ? sameDept : inlineExpenseTypes;
+    return list.map(et => ({ value: String(et.expense_type_id || et.id), label: et.expense_name }));
+  }, [inlineEdit, inlineExpenseTypes]);
+
+  const inlineWorkerOptions = useMemo<SelectOption[]>(() => {
+    if (!inlineEdit || inlineEdit.field !== 'worker') return [];
+    return inlineWorkers
+      .filter(u => u.is_active !== false)
+      .map(u => ({
+        value: String(u.id ?? u.user_id),
+        label: `${u.full_name || u.username}${u.employee_no ? ` (${u.employee_no})` : ''}`,
+      }));
+  }, [inlineEdit, inlineWorkers]);
+
+  const saveInlineEdit = async (overrideValue?: string) => {
+    if (!inlineEdit || inlineSaving) return;
+    const { exp, field } = inlineEdit;
+    const value = (overrideValue ?? inlineEdit.value).trim();
+    const payload: Record<string, any> = {};
+
+    if (field === 'amount') {
+      const num = parseFloat(value);
+      if (!value || isNaN(num) || num <= 0) {
+        setInlineError('Amount must be a valid positive number.');
+        return;
+      }
+      payload.amount = num;
+    } else if (field === 'expense_date') {
+      if (!value) {
+        setInlineError('Please select a date.');
+        return;
+      }
+      payload.expense_date = value;
+    } else if (field === 'category') {
+      if (!value) {
+        setInlineError('Please select a category.');
+        return;
+      }
+      payload.expense_type = parseInt(value, 10);
+    } else if (field === 'worker') {
+      if (!value) {
+        setInlineError('Please select a worker.');
+        return;
+      }
+      payload.worker = parseInt(value, 10);
+    } else if (field === 'remarks') {
+      // Keep system lines such as "[AI]: ..." that are hidden from the visible remark
+      const metaLines = String(exp.remarks || '').split('\n').filter(line => line.trim().match(/^\[.+?\]:/));
+      payload.remarks = [...metaLines, value].filter(Boolean).join('\n');
+    }
+
+    setInlineSaving(true);
+    setInlineError(null);
+    setUpdatingExpenseId(exp.expense_id);
+    try {
+      const res = await fetch(`${API_URL}/finance/expense/${exp.expense_id}/`, {
+        method: 'PATCH',
+        headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        let msg = 'Failed to update expense';
+        if (data && typeof data === 'object') {
+          if (data.detail) msg = data.detail;
+          else {
+            const errEntries = Object.entries(data).map(([f, errs]) => `${f}: ${Array.isArray(errs) ? errs.join(', ') : errs}`);
+            if (errEntries.length) msg = errEntries.join(' • ');
+          }
+        }
+        throw new Error(msg);
+      }
+      closeInlineEdit();
+      setLastActiveExpenseId(exp.expense_id);
+      if (onRefresh) await onRefresh();
+    } catch (err: any) {
+      setInlineError(err.message || 'Failed to update expense');
+    } finally {
+      setInlineSaving(false);
+      setUpdatingExpenseId(null);
+    }
+  };
+
+  const renderInlineEditor = () => {
+    if (!inlineEdit) return null;
+    const { field, value } = inlineEdit;
+    const setValue = (v: string) => setInlineEdit(prev => (prev ? { ...prev, value: v } : prev));
+    const onKeyDown = (ev: React.KeyboardEvent) => {
+      if (ev.key === 'Enter' && !(field === 'remarks' && ev.shiftKey)) {
+        ev.preventDefault();
+        saveInlineEdit();
+      }
+    };
+    // Borderless editor that sits in place of the cell text (same font, no separate box)
+    const inputCls = 'w-full p-0 m-0 border-0 bg-transparent text-inherit font-inherit text-[length:inherit] leading-[inherit] focus:outline-none focus:ring-0';
+    let editor: React.ReactNode;
+    if (field === 'category' || field === 'worker') {
+      const options = field === 'category' ? inlineCategoryOptions : inlineWorkerOptions;
+      const onSelectKeyDown = (ev: React.KeyboardEvent) => {
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const term = inlineSearchRef.current.toLowerCase().trim();
+        const match = term
+          ? options.find(o => o.label.toLowerCase().includes(term))
+          : options.find(o => String(o.value) === value);
+        if (match) saveInlineEdit(String(match.value));
+      };
+      editor = (
+        <div
+          onKeyDownCapture={onSelectKeyDown}
+          // Open the dropdown straight away so the double-click lands on the option list
+          ref={el => {
+            if (el && !el.dataset.autoOpened) {
+              el.dataset.autoOpened = '1';
+              inlineSearchRef.current = '';
+              setTimeout(() => el.querySelector<HTMLButtonElement>('button')?.click(), 0);
+            }
+          }}
+        >
+          <SearchableSelect
+            value={value}
+            onChange={v => {
+              setValue(v);
+              if (v && v !== value) saveInlineEdit(v);
+            }}
+            onSearchChange={term => { inlineSearchRef.current = term; }}
+            options={options}
+            loading={inlineOptionsLoading}
+            placeholder={inlineOptionsLoading ? 'Loading...' : `Select ${INLINE_EDIT_LABELS[field]}`}
+            containerClassName="w-full min-w-40"
+            className="w-full p-0 border-0 bg-transparent text-inherit text-xs font-medium focus:outline-none"
+          />
+        </div>
+      );
+    } else if (field === 'remarks') {
+      editor = (
+        <textarea
+          autoFocus
+          rows={2}
+          value={value}
+          onChange={ev => setValue(ev.target.value)}
+          onKeyDown={onKeyDown}
+          onFocus={ev => ev.currentTarget.setSelectionRange(ev.currentTarget.value.length, ev.currentTarget.value.length)}
+          className={`${inputCls} min-w-50 resize-none text-[11px]`}
+        />
+      );
+    } else {
+      editor = (
+        <input
+          autoFocus
+          type={field === 'amount' ? 'number' : 'date'}
+          step={field === 'amount' ? '0.001' : undefined}
+          min={field === 'amount' ? '0' : undefined}
+          value={value}
+          onChange={ev => setValue(ev.target.value)}
+          onKeyDown={onKeyDown}
+          onFocus={ev => { if (field === 'amount') ev.currentTarget.select(); }}
+          className={`${inputCls} ${field === 'amount' ? 'text-right w-24 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none' : 'w-32'}`}
+        />
+      );
+    }
+    return (
+      <div data-inline-edit-zone className="flex flex-col gap-0.5" onClick={ev => ev.stopPropagation()} onDoubleClick={ev => ev.stopPropagation()}>
+        {editor}
+        {inlineSaving && (
+          <span className="text-[10px] text-primary flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Saving...</span>
+        )}
+        {inlineError && <span className="text-[10px] text-rose-600 dark:text-rose-400 whitespace-normal">{inlineError}</span>}
+      </div>
+    );
+  };
 
   // Multi-line View Toggle State
   const [isMultiLineView, setIsMultiLineView] = useState<boolean>(false);
@@ -250,6 +613,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
 
   // Lightbox Media Preview State
   const [mediaPreviewState, setMediaPreviewState] = useState<{ items: any[]; index: number } | null>(null);
+  mediaPreviewOpenRef.current = !!mediaPreviewState;
 
   useEffect(() => {
     setLocalPage(1);
@@ -872,6 +1236,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     setAmount(String(exp.amount || ''));
     setExpenseDate(exp.expense_date ? String(exp.expense_date).split('T')[0] : new Date().toISOString().split('T')[0]);
     setRemarks(getCleanRemarks(exp.remarks));
+    setEditVendorId(exp.vendor ? String(exp.vendor) : '');
     lastAutoFilledRemarkRef.current = '';
     setFormError(null);
     setAttachedMediaList([]);
@@ -1011,6 +1376,12 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     if (isReceiptRequired && existingReceipts.length === 0 && attachedMediaList.length === 0) {
       missingFields.push(`Expense Bill / Receipt (Attachment is mandatory for category "${selectedExpenseTypeObj?.expense_name || 'selected category'}")`);
     }
+    if (editingExpense.is_credit && !editVendorId) {
+      missingFields.push('Vendor (Required for Credit Bills)');
+    }
+    if (editVendorBusy) {
+      missingFields.push('Vendor (Finish adding or editing the vendor first)');
+    }
 
     if (missingFields.length > 0) {
       if (missingFields.length === 1) {
@@ -1033,6 +1404,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
       // Store ids are text codes such as "003": send them as-is (parseInt would drop the leading zeros)
       responsible_store: selectedTicketStore?.storeId ? String(selectedTicketStore.storeId) : (selectedStoreId ? String(selectedStoreId) : null),
       remarks: remarks.trim() || undefined,
+      ...(editingExpense.is_credit && editVendorId ? { vendor: parseInt(editVendorId, 10) } : {}),
     };
 
     try {
@@ -1998,6 +2370,30 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
               </button>
             )}
 
+            {/* Global Inline Edit switch: when on, editable cells can be double-clicked to edit */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={inlineEditEnabled}
+              onClick={() => {
+                if (inlineEditEnabled) closeInlineEdit();
+                setInlineEditEnabled(!inlineEditEnabled);
+              }}
+              className={`px-2.5 py-1.5 rounded border text-[11px] font-medium flex items-center gap-1.5 transition-all cursor-pointer ${inlineEditEnabled
+                ? 'bg-primary/15 border-primary text-primary dark:bg-primary/25 font-semibold shadow-2xs'
+                : 'border-outline-variant text-on-surface hover:bg-surface-container'
+                }`}
+              title={inlineEditEnabled
+                ? 'Inline edit is ON: double-click Category, Remarks, Worker, Date or Amount to edit (click to turn off)'
+                : 'Turn on inline edit: double-click cells to edit them in place'}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>Inline Edit</span>
+              <span className={`relative inline-flex h-3.5 w-6 shrink-0 rounded-full transition-colors ${inlineEditEnabled ? 'bg-primary' : 'bg-outline-variant'}`}>
+                <span className={`absolute top-0.5 h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-all ${inlineEditEnabled ? 'left-3' : 'left-0.5'}`} />
+              </span>
+            </button>
+
             {/* Close All Button */}
             <button
               type="button"
@@ -2134,8 +2530,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                     {renderSortHeader('expense_date', 'Date')}
                     <th className="px-4 py-3">Expense Bill</th>
                     {renderSortHeader('amount', 'Amount (KD)', 'px-4 py-3 text-right', true)}
-                    <th className="px-4 py-3">Approval & Assignee</th>
-                    <th className="px-4 py-3">Claim Status</th>
+                    <th className="px-4 py-3">Approval & Claim</th>
                     <th className="px-4 py-3 text-right">Action</th>
                     <th className="w-10 px-2 py-3 text-center" title="Select All Pending Expenses">
                       <input
@@ -2234,14 +2629,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                           )}
                         </td>
                         <td className="px-4 py-3">
-                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-semibold bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/30 whitespace-nowrap">
                             <Loader2 className="w-3 h-3 animate-spin" />
                             <span>Creating...</span>
-                          </span>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                            Unclaimed
                           </span>
                         </td>
                         <td className="px-4 py-3 text-right">
@@ -2255,7 +2645,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                       </tr>
                       {!isPipelineDisabled && isMultiLineView && (
                         <tr className="border-b-2 border-outline-variant/80 bg-primary/5 dark:bg-primary/10">
-                          <td colSpan={14} className="px-4 py-2.5">
+                          <td colSpan={12} className="px-4 py-2.5">
                             <div className="flex items-center gap-2 p-2.5 rounded border border-outline-variant/60 bg-surface-container-low animate-pulse">
                               <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
                               <span className="text-xs text-on-surface-variant font-medium">Preparing approval workflow pipeline & uploading attachments...</span>
@@ -2425,6 +2815,46 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                       const canEditExpense = Boolean(isAdmin || isSameUser);
                       const isLastActive = lastActiveExpenseId === exp.expense_id;
 
+                      // Inline double-click edit: only Pending / Approved / Rework / Rejected, not bundled or paid, and only with edit rights
+                      // Bundled expenses: editable while the bundle is Draft/Rework/Rejected/Approved and its ledger isn't paid
+                      const inlineBundleId = exp.claim ? (typeof exp.claim === 'object' ? exp.claim.claim_id : exp.claim) : null;
+                      const inlineBundleStatus = exp.claim ? String((typeof exp.claim === 'object' ? exp.claim.status : '') || exp.claim_status || '') : '';
+                      const inlineBundleLocked = Boolean(exp.claim) && (
+                        (inlineBundleStatus !== '' && !['Draft', 'Rework', 'Rejected', 'Approved'].includes(inlineBundleStatus)) ||
+                        exp.ledger_detail?.status === 'Paid'
+                      );
+                      const canInlineEdit = Boolean(
+                        inlineEditEnabled &&
+                        !inlineBundleLocked && !isExpensePaid &&
+                        (isRejectedOrRework || isExpenseApproved || isPendingState) &&
+                        (canEditExpense || hasInlineEditPermission)
+                      );
+                      // Why this row can't be edited inline (shown as a hint on double-click)
+                      const inlineBlockReason = !inlineEditEnabled ? null
+                        : isExpensePaid ? 'Paid expenses cannot be edited'
+                          : inlineBundleLocked ? (exp.ledger_detail?.status === 'Paid'
+                            ? `Bundle ${inlineBundleId} is in paid Ledger #${exp.ledger_detail.ledger_id}, so it cannot be edited`
+                            : `Bundle ${inlineBundleId} is ${inlineBundleStatus}, so it cannot be edited right now`)
+                            : !(isRejectedOrRework || isExpenseApproved || isPendingState) ? `${statusText} expenses cannot be edited`
+                              : !(canEditExpense || hasInlineEditPermission) ? 'You can only edit your own expenses (no edit permission for others)'
+                                : null;
+                      const isEditingCell = (field: InlineEditField) =>
+                        inlineEdit?.exp?.expense_id === exp.expense_id && inlineEdit?.field === field;
+                      const inlineCellProps = (field: InlineEditField, initialValue: string) => (canInlineEdit && field === 'worker' && exp.claim) ? {
+                        onDoubleClick: (e: React.MouseEvent) => showInlineBlockedHint(e, `Bundle ${inlineBundleId} belongs to this worker: remove the expense from the bundle to change it`),
+                      } : canInlineEdit ? {
+                        onDoubleClick: (e: React.MouseEvent) => startInlineEdit(e, exp, field, initialValue, statusText),
+                        title: `Double-click to edit ${INLINE_EDIT_LABELS[field]}`,
+                        'data-inline-edit-zone': isEditingCell(field) ? true : undefined,
+                      } : inlineBlockReason ? {
+                        onDoubleClick: (e: React.MouseEvent) => showInlineBlockedHint(e, inlineBlockReason),
+                      } : {};
+                      const inlineCellCls = (field: InlineEditField) => (canInlineEdit && !(field === 'worker' && exp.claim))
+                        ? (isEditingCell(field) ? ' ring-2 ring-inset ring-primary bg-primary/5 align-top' : ' cursor-cell hover:outline hover:outline-1 hover:outline-dashed hover:outline-primary/50')
+                        : '';
+                      const expTypeIdForEdit = String(exp.expense_type_detail?.expense_type_id || exp.expense_type_detail?.id || (typeof exp.expense_type === 'object' && exp.expense_type ? (exp.expense_type.expense_type_id || exp.expense_type.id) : exp.expense_type) || '');
+                      const workerIdForEdit = String(workerObj?.id ?? workerObj?.user_id ?? (typeof exp.worker === 'object' ? '' : exp.worker) ?? '');
+
                       return (
                         <React.Fragment key={exp.expense_id}>
 
@@ -2460,9 +2890,13 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 )}
                               </div>
                             </td>
-                            <td className="px-4 py-3 font-medium text-on-surface"> <span className='font-semibold text-rose-700' title={subDeptName}> {getShortCode(subDeptName)}</span> - {catName}</td>
-                            <td className="px-4 py-3 text-on-surface-variant max-w-[220px]" title={(!exp.ref_remark && getCleanRemarks(exp.remarks)) || undefined}>
-                              {getCleanRemarks(exp.remarks) ? (
+                            <td className={`px-4 py-3 font-medium text-on-surface${inlineCellCls('category')}`} {...inlineCellProps('category', expTypeIdForEdit)}>
+                              {isEditingCell('category') ? renderInlineEditor() : (
+                                <> <span className='font-semibold text-rose-700' title={subDeptName}> {getShortCode(subDeptName)}</span> - {catName}</>
+                              )}
+                            </td>
+                            <td className={`px-4 py-3 text-on-surface-variant max-w-[220px]${inlineCellCls('remarks')}`} {...inlineCellProps('remarks', getCleanRemarks(exp.remarks))} title={(!exp.ref_remark && getCleanRemarks(exp.remarks)) || undefined}>
+                              {isEditingCell('remarks') ? renderInlineEditor() : getCleanRemarks(exp.remarks) ? (
                                 <AiRemarkHover expense={exp} className="text-[11px] text-on-surface leading-relaxed line-clamp-2 font-normal">
                                   <AiRemarkBadge expense={exp} className="mr-1" />
                                   {getCleanRemarks(exp.remarks)}
@@ -2471,12 +2905,14 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 <span className="text-on-surface-variant/40 italic text-[11px]">-</span>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-on-surface-variant">
+                            <td className={`px-4 py-3 text-on-surface-variant${inlineCellCls('worker')}`} {...inlineCellProps('worker', workerIdForEdit)}>
                               <div className="flex flex-col gap-1 min-w-0">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <AvatarCircle user={workerObj} name={workerName} size="xs" />
-                                  <span className="truncate text-on-surface font-medium">{workerName}</span>
-                                </div>
+                                {isEditingCell('worker') ? renderInlineEditor() : (
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <AvatarCircle user={workerObj} name={workerName} size="xs" />
+                                    <span className="truncate text-on-surface font-medium">{workerName}</span>
+                                  </div>
+                                )}
                                 {exp.is_credit && (() => {
                                   const cObj = exp.credit_assigned_to_detail || (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to : null);
                                   const cName = cObj?.full_name || cObj?.username || (exp.credit_assigned_to ? `Office Staff #${exp.credit_assigned_to}` : 'Office Admin');
@@ -2485,19 +2921,25 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                   const vendorName = exp.vendor_detail?.vendor_name;
                                   return (
                                     <>
-                                      <div
-                                        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold max-w-full w-fit"
-                                        title={`Credit Bill • Payable to ${cName}${cEmp} (${cRole}) at Main Cash Office only`}
-                                      >
-                                        <CreditCard className="w-3 h-3 shrink-0" />
-                                        <span className="truncate">{cName}</span>
-                                      </div>
-                                      {vendorName && (
-                                        <div className="flex items-center gap-1 text-[10px] text-on-surface-variant min-w-0" title={`Vendor: ${vendorName}`}>
-                                          <Building2 className="w-3 h-3 shrink-0" />
-                                          <span className="truncate">{vendorName}</span>
+                                      <div className="flex flex-nowrap items-center gap-1.5 min-w-0 whitespace-nowrap">
+                                        <div
+                                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold max-w-[130px] shrink-0"
+                                          title={`Credit Bill • Payable to ${cName}${cEmp} (${cRole}) at Main Cash Office only`}
+                                        >
+                                          {/* <CreditCard className="w-3 h-3 shrink-0" /> */}
+                                          <span className="truncate">{cName}</span>
                                         </div>
-                                      )}
+
+                                        {vendorName && (
+                                          <div
+                                            className="flex items-center gap-1 text-[10px] text-on-surface-variant min-w-0 max-w-[110px]"
+                                            title={`Vendor: ${vendorName}${exp.vendor_detail?.phone ? ` (${exp.vendor_detail.phone})` : ''}`}
+                                          >
+                                            {/* <Building2 className="w-3 h-3 shrink-0" /> */}
+                                            <span className="truncate">{vendorName}</span>
+                                          </div>
+                                        )}
+                                      </div>
                                     </>
                                   );
                                 })()}
@@ -2516,7 +2958,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                               )}
                             </td>
 
-                            <td className="px-4 py-3 text-on-surface-variant">{formatToDdMmYyyy(exp.expense_date) || 'N/A'}</td>
+                            <td className={`px-4 py-3 text-on-surface-variant${inlineCellCls('expense_date')}`} {...inlineCellProps('expense_date', exp.expense_date ? String(exp.expense_date).split('T')[0] : '')}>
+                              {isEditingCell('expense_date') ? renderInlineEditor() : (formatToDdMmYyyy(exp.expense_date) || 'N/A')}
+                            </td>
                             {/* <td className="px-4 py-3 text-on-surface-variant">{storeName}</td> */}
                             <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
                               {mediaList.length === 0 ? (
@@ -2574,8 +3018,8 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 </div>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                              {parseFloat(exp.amount || '0').toFixed(3)}
+                            <td className={`px-4 py-3 text-right font-bold text-emerald-600 dark:text-emerald-400${inlineCellCls('amount')}`} {...inlineCellProps('amount', String(exp.amount ?? ''))}>
+                              {isEditingCell('amount') ? renderInlineEditor() : parseFloat(exp.amount || '0').toFixed(3)}
                             </td>
                             <td className="px-4 py-3">
                               <div className="flex flex-col gap-0.5">
@@ -2584,13 +3028,48 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                     <Loader2 className="w-3 h-3 animate-spin" /> Updating...
                                   </span>
                                 ) : (
-                                  <div>
+                                  // Bundle / Ledger chips once claimed or in a ledger, otherwise the approval status (step in the tooltip)
+                                  (exp.claim || exp.ledger_detail) ? (
+                                    // Bundle and/or ledger the expense has moved into
+                                    <div className="flex items-center gap-1 whitespace-nowrap self-start" onClick={(e) => e.stopPropagation()}>
+                                      {exp.claim && (() => {
+                                        const claimId = typeof exp.claim === 'object' ? exp.claim.claim_id : exp.claim;
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={() => goToBundle(claimId)}
+                                            className="px-2 py-0.5 rounded text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 hover:bg-blue-500/20 hover:underline cursor-pointer transition-colors"
+                                            title={`Open Bundle ${claimId} • ${statusText}${exp.claim_status ? ` • Bundle ${exp.claim_status}` : ''}`}
+                                          >
+                                            Bundle {claimId}
+                                          </button>
+                                        );
+                                      })()}
+                                      {exp.ledger_detail && (
+                                        <button
+                                          type="button"
+                                          onClick={() => goToLedger(exp.ledger_detail.ledger_id)}
+                                          className="px-2 py-0.5 rounded text-xs font-medium bg-violet-500/10 text-violet-600 dark:text-violet-400 border border-violet-500/20 hover:bg-violet-500/20 hover:underline cursor-pointer transition-colors"
+                                          title={`Open Ledger ${exp.ledger_detail.ledger_id}${exp.ledger_detail.group_name ? ` • ${exp.ledger_detail.group_name}` : ''}${exp.ledger_detail.status ? ` • ${exp.ledger_detail.status}` : ''}`}
+                                        >
+                                          Ledger {exp.ledger_detail.ledger_id}
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                  <div
+                                    className="whitespace-nowrap"
+                                    title={[
+                                      statusText,
+                                      statusText === 'Pending Approval' ? (activePendingInstance || activeApp)?.step_name : '',
+                                      approverDetailText && approverDetailText !== statusText ? approverDetailText : '',
+                                      'Unclaimed',
+                                    ].filter(Boolean).join(' • ')}
+                                  >
                                     {renderStatusBadge(
                                       statusText,
                                       isExpensePending && !isRejectedOrRework && canActionExpense,
-                                      statusText === 'Pending Approval'
-                                        ? (activePendingInstance || activeApp)?.step_name
-                                        : undefined,
+                                      undefined,
                                       isExpensePending && Boolean(
                                         (approvalData?.group?.items || (exp as any).approval_instances || []).some(
                                           (inst: any) => inst.status === 'Approved' && (
@@ -2606,19 +3085,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                       </div>
                                     )} */}
                                   </div>
+                                  )
                                 )}
                               </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              {exp.claim ? (
-                                <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20">
-                                  Bundle {typeof exp.claim === 'object' ? exp.claim.claim_id : exp.claim}
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
-                                  Unclaimed
-                                </span>
-                              )}
                             </td>
                             <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                               {isExpensePaid ? (
@@ -2627,7 +3096,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                   <span>Paid</span>
                                 </span>
                               ) : !exp.claim ? (
-                                (isRejectedOrRework || isExpenseApproved) ? (
+                                (isRejectedOrRework || isExpenseApproved || isPendingState) ? (
                                   <div className="flex items-center justify-end gap-1.5">
                                     {isRejectedOrRework && (
                                       <Can permission={canEditExpense ? true : ["maintenance.change_my_expence", "accounts.change_others_expence", "finance.change_expense", "finance.add_expense"] as any}>
@@ -2652,7 +3121,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                         </button>
                                       </Can>
                                     )}
-                                    {isExpenseApproved && canMarkCredit && (() => {
+                                    {(isExpenseApproved || isPendingState) && canMarkCredit && (() => {
                                       const creditOwnerId = exp.credit_assigned_to_detail?.id ?? exp.credit_assigned_to_detail?.user_id ?? (typeof exp.credit_assigned_to === 'object' ? exp.credit_assigned_to?.id : exp.credit_assigned_to);
                                       const canUnmarkThisCredit = isAdmin || !creditOwnerId || String(creditOwnerId) === String(currentUserId);
                                       if (!exp.is_credit) {
@@ -2669,7 +3138,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                             ) : (
                                               <MoveHorizontal className="w-3 h-3" />
                                             )}
-                                            <span>To Credit</span>
+                                            <span>Credit </span>
                                           </button>
                                         );
                                       }
@@ -2687,7 +3156,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                             ) : (
                                               <CreditCard className="w-3 h-3" />
                                             )}
-                                            <span>In Credit</span>
+                                            <span>Remove</span>
                                           </button>
                                         );
                                       }
@@ -2702,7 +3171,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                           openEditExpenseModal(exp);
                                         }}
                                         className="px-2.5 py-1 rounded border border-gray-500/20  hover:border-primary text-on-surface text-[11px] font-semibold hover:bg-surface-container-high transition-colors inline-flex items-center gap-1 cursor-pointer shadow-xs disabled:opacity-50"
-                                        title={isExpenseApproved ? "Edit (Will move back to Approval)" : "Edit & Resubmit"}
+                                        title={isExpenseApproved ? "Edit (Will move back to Approval)" : isPendingState ? "Edit expense (Pending Approval)" : "Edit & Resubmit"}
                                       >
                                         <Pencil className="w-3 h-3 text-primary" />
                                         <span>Edit</span>
@@ -2749,7 +3218,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                   : 'bg-white dark:bg-surface-container-lowest'
                                 }`}
                             >
-                              <td colSpan={15} className="px-4 py-2.5">
+                              <td colSpan={12} className="px-4 py-2.5">
                                 <div className={`flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5 p-2.5 rounded border ${isOdd
                                   ? 'bg-white dark:bg-surface-container/70 border-outline-variant/80 shadow-xs'
                                   : 'bg-surface-container-low dark:bg-surface-container-low/70 border-outline-variant/60 shadow-2xs'
@@ -2936,7 +3405,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                 : 'bg-primary/5 dark:bg-primary/10 border-l-4 border-l-primary'
                                 }`}
                             >
-                              <td colSpan={15} className="px-6 py-4 border-b border-outline-variant space-y-4">
+                              <td colSpan={12} className="px-6 py-4 border-b border-outline-variant space-y-4">
                                 {/* Visual Stepper Pipeline */}
                                 {!isPipelineDisabled && (approvalData?.group ? (
                                   <div>
@@ -4087,6 +4556,24 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                 </div>
               </div>
 
+              {/* Vendor (Credit Bills only) */}
+              {editingExpense.is_credit && (
+                <div>
+                  <label className="text-xs font-semibold text-on-surface mb-1.5 flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-primary" />
+                    <span>Vendor <span className="text-error">*</span></span>
+                  </label>
+                  <VendorPicker
+                    API_URL={API_URL}
+                    token={token}
+                    value={editVendorId}
+                    onChange={(id) => setEditVendorId(id)}
+                    disabled={Boolean(updatingExpenseId) || submitting}
+                    onBusyChange={setEditVendorBusy}
+                  />
+                </div>
+              )}
+
               {/* Remarks */}
               <div>
                 <label className="block text-xs font-semibold text-on-surface mb-1.5 flex items-center gap-1.5">
@@ -4315,6 +4802,218 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
           onConfirm={vendor => closeVendorPrompt(vendor)}
         />
       )}
+
+      {/* Why a double-clicked cell isn't editable */}
+      {inlineBlockedHint && (
+        <div
+          role="status"
+          className="fixed z-90 pointer-events-none max-w-72 px-2.5 py-1.5 rounded bg-inverse-surface text-inverse-on-surface text-[11px] font-medium shadow-lg flex items-center gap-1.5"
+          style={{
+            left: Math.min(inlineBlockedHint.x + 12, window.innerWidth - 300),
+            top: Math.max(8, inlineBlockedHint.y - 40),
+          }}
+        >
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+          <span>{inlineBlockedHint.text}</span>
+        </div>
+      )}
+
+      {/* INLINE EDIT REFERENCE POPUP: expense details on the side opposite the double-click */}
+      {inlineEdit && (() => {
+        const exp = inlineEdit.exp;
+        const wObj = exp.worker_detail || (typeof exp.worker === 'object' ? exp.worker : null);
+        const wName = wObj?.full_name || wObj?.username || (exp.worker ? `Worker ${exp.worker}` : 'N/A');
+        const tRaw = exp.ticket_details || exp.ticket;
+        const tNo = typeof tRaw === 'object' && tRaw ? (tRaw.work_order_no || `${tRaw.ticket_id || tRaw.id}`) : (tRaw ? `${tRaw}` : 'No Ticket');
+        const tTitle = typeof tRaw === 'object' && tRaw ? (tRaw.title || '') : '';
+        const store = typeof exp.responsible_store === 'object' && exp.responsible_store ? exp.responsible_store.store_name : (exp.store_detail?.store_name || 'General');
+        const cat = exp.expense_type_detail?.expense_name || (typeof exp.expense_type === 'object' ? exp.expense_type?.expense_name : '-');
+        const popupMedia: any[] = [
+          ...(exp.receipts || []),
+          ...(exp.receipt && !exp.receipts?.some((r: any) => r.media_id === exp.receipt?.media_id) ? [exp.receipt] : []),
+        ];
+        const receiptsCount = popupMedia.length;
+        const rows: [string, string][] = [
+          ['Status', inlineEdit.statusText],
+          ['Category', cat],
+          ['Worker', `${wName}${wObj?.employee_no ? ` (${wObj.employee_no})` : ''}`],
+          ['Ticket', tTitle ? `${tNo} — ${tTitle}` : tNo],
+          ['Store', store],
+          ['Date', formatToDdMmYyyy(exp.expense_date) || 'N/A'],
+          ['Amount', `KD ${parseFloat(exp.amount || '0').toFixed(3)}`],
+          ...(exp.is_credit ? [['Credit Bill', exp.vendor_detail?.vendor_name ? `Vendor: ${exp.vendor_detail.vendor_name}` : 'Yes'] as [string, string]] : []),
+          ...(exp.claim ? [['Bundle', `#${typeof exp.claim === 'object' ? exp.claim.claim_id : exp.claim}${inlineEdit.field === 'amount' ? ' (an amount change sends it back to Draft)' : ''}`] as [string, string]] : []),
+        ];
+        const remarkText = getCleanRemarks(exp.remarks);
+
+        // Images & videos share the free space in a grid sized to fit without scrolling;
+        // audio and other files go in a compact strip underneath.
+        const visualMedia = popupMedia
+          .map((m: any, idx: number) => ({ m, idx }))
+          .filter(({ m }) => isImage(m.file_name) || isVideo(m.file_name));
+        const otherMedia = popupMedia
+          .map((m: any, idx: number) => ({ m, idx }))
+          .filter(({ m }) => !isImage(m.file_name) && !isVideo(m.file_name));
+        const n = visualMedia.length;
+        const gridCols = n <= 1 ? 1 : n <= 4 ? 2 : 3;
+        const gridRows = Math.max(1, Math.ceil(n / gridCols));
+
+        // Desktop: the empty half opposite the click, full height. Small screens: a half-height sheet.
+        const posCls = [
+          'left-2 right-2',
+          inlineEdit.vSide === 'top' ? 'top-2 bottom-[calc(50vh+4px)]' : 'top-[calc(50vh+4px)] bottom-2',
+          'md:top-4 md:bottom-4',
+          inlineEdit.side === 'left' ? 'md:left-4 md:right-[calc(50vw+16px)]' : 'md:right-4 md:left-[calc(50vw+16px)]',
+        ].join(' ');
+        // A user-chosen size replaces the default half-screen extent on the panel's inner edge
+        const sizeStyle: React.CSSProperties = {};
+        if (isDesktopViewport && refPanelSize.width) {
+          const w = Math.min(refPanelSize.width, window.innerWidth - 32);
+          Object.assign(sizeStyle, inlineEdit.side === 'left' ? { right: 'auto', width: w } : { left: 'auto', width: w });
+        } else if (!isDesktopViewport && refPanelSize.height) {
+          const h = Math.min(refPanelSize.height, window.innerHeight - 16);
+          Object.assign(sizeStyle, inlineEdit.vSide === 'top' ? { bottom: 'auto', height: h } : { top: 'auto', height: h });
+        }
+        const handleCls = isDesktopViewport
+          ? `top-0 bottom-0 w-2 cursor-col-resize ${inlineEdit.side === 'left' ? 'right-0' : 'left-0'}`
+          : `left-0 right-0 h-3 cursor-row-resize ${inlineEdit.vSide === 'top' ? 'bottom-0' : 'top-0'}`;
+        return (
+          <div
+            data-inline-edit-zone
+            className={`fixed z-80 ${posCls} flex flex-col overflow-hidden rounded-lg border border-outline-variant bg-surface dark:bg-dark-surface shadow-2xl`}
+            style={sizeStyle}
+            onClick={ev => ev.stopPropagation()}
+          >
+            {/* Resize handle on the inner edge (drag to resize, double-click to reset) */}
+            <div
+              role="separator"
+              aria-orientation={isDesktopViewport ? 'vertical' : 'horizontal'}
+              title="Drag to resize · Double-click to reset"
+              onPointerDown={ev => startRefPanelResize(ev, inlineEdit.side, inlineEdit.vSide)}
+              onDoubleClick={ev => {
+                ev.stopPropagation();
+                setRefPanelSize(prev => (isDesktopViewport ? { ...prev, width: null } : { ...prev, height: null }));
+              }}
+              className={`absolute z-10 touch-none group flex items-center justify-center hover:bg-primary/15 active:bg-primary/25 transition-colors ${handleCls}`}
+            >
+              <span className={`rounded-full bg-outline-variant group-hover:bg-primary ${isDesktopViewport ? 'w-1 h-10' : 'h-1 w-10'}`} />
+            </div>
+            <div className="shrink-0 flex items-center justify-between px-3 py-2 border-b border-outline-variant bg-surface-container-low">
+              <div className="flex items-center gap-2 min-w-0">
+                <Receipt className="w-4 h-4 text-primary shrink-0" />
+                <span className="text-xs font-bold text-on-surface truncate">Expense {exp.expense_id}</span>
+                {/* <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-semibold shrink-0">
+                  Editing: {INLINE_EDIT_LABELS[inlineEdit.field]}
+                </span> */}
+              </div>
+              <button type="button" onClick={closeInlineEdit} className="p-1 rounded text-on-surface-variant hover:bg-surface-container-high cursor-pointer" title="Close (Esc)">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {/* Compact details strip */}
+            <div className="shrink-0 px-3 py-2 border-b border-outline-variant/60 text-[11px]">
+              <dl className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-3 gap-y-1">
+                {rows.map(([label, val]) => (
+                  <div key={label} className="min-w-0">
+                    <dt className="text-[10px] uppercase tracking-wide text-on-surface-variant font-semibold leading-tight">{label}</dt>
+                    <dd className="text-on-surface font-medium truncate" title={val}>{val}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-1.5 min-w-0">
+                <span className="text-[10px] uppercase tracking-wide text-on-surface-variant font-semibold">Remarks </span>
+                <span className="text-on-surface line-clamp-2 whitespace-pre-wrap break-words" title={remarkText || undefined}>{remarkText || '-'}</span>
+              </div>
+              {exp.approved && (
+                <div className="mt-1 text-[10px] text-amber-700 dark:text-amber-400">
+                  Approved expense: saving a change may send it back for approval.
+                </div>
+              )}
+            </div>
+
+            {/* Expense bill: fills all remaining space, every item fitted, no scrolling */}
+            <div className="flex-1 min-h-0 flex flex-col gap-2 p-2">
+              <div className="shrink-0 text-[11px] text-on-surface-variant font-semibold flex items-center gap-1 px-1">
+                <Paperclip className="w-3 h-3" /> Expense Bill {receiptsCount > 0 ? `(${receiptsCount})` : ''}
+                {n > 0 && <span className="font-normal text-on-surface-variant/70 ml-auto">Click an image to enlarge</span>}
+              </div>
+              {receiptsCount === 0 ? (
+                <div className="flex-1 min-h-0 flex items-center justify-center rounded border border-dashed border-outline-variant text-[11px] text-on-surface-variant/60 italic">
+                  No bill attached
+                </div>
+              ) : n > 0 ? (
+                <div
+                  className="flex-1 min-h-0 grid gap-2"
+                  style={{
+                    gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                    gridTemplateRows: `repeat(${gridRows}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {visualMedia.map(({ m, idx }) => {
+                    const url = getMediaUrl(m.file_url);
+                    const name = m.file_name || `File ${idx + 1}`;
+                    if (isVideo(m.file_name)) {
+                      return (
+                        <div key={m.media_id || idx} className="relative min-h-0 rounded border border-outline-variant bg-black overflow-hidden">
+                          <video src={url} controls className="absolute inset-0 w-full h-full object-contain" />
+                        </div>
+                      );
+                    }
+                    const rot = ((Number(m.rotation || 0) % 360) + 360) % 360;
+                    const sideways = rot === 90 || rot === 270;
+                    return (
+                      <button
+                        key={m.media_id || idx}
+                        type="button"
+                        onClick={() => setMediaPreviewState({ items: popupMedia, index: idx })}
+                        // Size container so a rotated image can swap width/height and still fit (cqw / cqh units)
+                        className="relative min-h-0 rounded border border-outline-variant bg-surface-container-low overflow-hidden cursor-zoom-in hover:border-primary transition-colors @container-size"
+                        title={`Open ${name}`}
+                      >
+                        <img
+                          src={url}
+                          alt={name}
+                          className="absolute object-contain"
+                          style={sideways ? {
+                            top: '50%', left: '50%', width: '100cqh', height: '100cqw',
+                            transform: `translate(-50%, -50%) rotate(${rot}deg)`,
+                          } : {
+                            inset: 0, width: '100%', height: '100%',
+                            transform: rot ? `rotate(${rot}deg)` : undefined,
+                          }}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {otherMedia.length > 0 && (
+                <div className={`flex flex-wrap gap-1.5 ${n === 0 ? 'flex-1 min-h-0 content-start' : 'shrink-0'}`}>
+                  {otherMedia.map(({ m, idx }) => {
+                    const url = getMediaUrl(m.file_url);
+                    const name = m.file_name || `File ${idx + 1}`;
+                    if (isAudio(m.file_name)) {
+                      return <audio key={m.media_id || idx} src={url} controls className="h-8 max-w-full" />;
+                    }
+                    return (
+                      <button
+                        key={m.media_id || idx}
+                        type="button"
+                        onClick={() => setMediaPreviewState({ items: popupMedia, index: idx })}
+                        className="max-w-full flex items-center gap-1.5 px-2 py-1 rounded border border-outline-variant hover:border-primary bg-surface-container-low text-[11px] text-on-surface cursor-pointer"
+                        title={`Open ${name}`}
+                      >
+                        <FileText className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span className="truncate">{name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

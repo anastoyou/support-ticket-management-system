@@ -219,7 +219,7 @@ export const renderFinanceStatusBadge = (
       return (
         <div title={titleAttr} className={`inline-flex flex-col ${alignClass} gap-0.5`}>
           <span
-            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${isActionableForMe
+            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all whitespace-nowrap ${isActionableForMe
               ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
               : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
               }`}
@@ -227,7 +227,7 @@ export const renderFinanceStatusBadge = (
             In Review
           </span>
           {stepName && (
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 leading-tight">
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 leading-tight whitespace-nowrap" title={stepName}>
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
               {stepName}
             </span>
@@ -249,7 +249,7 @@ export const renderFinanceStatusBadge = (
       return (
         <div title={titleAttr} className={`inline-flex flex-col ${alignClass} gap-0.5`}>
           <span
-            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all ${isActionableForMe
+            className={`px-2 py-0.5 rounded text-xs font-medium border transition-all whitespace-nowrap ${isActionableForMe
               ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500/50 animate-pulse font-bold ring-2 ring-amber-400/60 shadow-xs'
               : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
               }`}
@@ -257,7 +257,7 @@ export const renderFinanceStatusBadge = (
             Pending Approval
           </span>
           {stepName && (
-            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 leading-tight">
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 leading-tight whitespace-nowrap" title={stepName}>
               <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
               {stepName}
             </span>

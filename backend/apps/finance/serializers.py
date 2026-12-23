@@ -396,6 +396,7 @@ class ExpenseSerializer(serializers.ModelSerializer):
     sub_department_id = serializers.SerializerMethodField()
     sub_department_name = serializers.SerializerMethodField()
     vendor_detail = serializers.SerializerMethodField()
+    ledger_detail = serializers.SerializerMethodField()
 
     class Meta:
         model = Expense
@@ -511,6 +512,24 @@ class ExpenseSerializer(serializers.ModelSerializer):
             }
         return None
 
+    def get_ledger_detail(self, obj):
+        """Ledger the expense sits in: directly, or through its claim bundle."""
+        ledger = None
+        if hasattr(obj, 'ledgers'):
+            direct = list(obj.ledgers.all())
+            ledger = direct[0] if direct else None
+        if ledger is None and obj.claim_id and obj.claim and hasattr(obj.claim, 'ledgers'):
+            via_claim = list(obj.claim.ledgers.all())
+            ledger = via_claim[0] if via_claim else None
+        if ledger is None:
+            return None
+        return {
+            'ledger_id': ledger.ledger_id,
+            'status': ledger.status,
+            'ledger_group_id': ledger.ledger_group_id,
+            'group_name': ledger.ledger_group.group_name if ledger.ledger_group_id and ledger.ledger_group else None,
+        }
+
     def get_current_step_name(self, obj):
         if self.get_status_display(obj) != 'Pending Approval':
             return None
@@ -608,9 +627,9 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
     class Meta:
         model = Expense
         fields = '__all__'
-        # Set only by the AI remark tool (is_ai_remark, ref_remark, ai_remark_at) and by the
-        # credit-bill actions (vendor), so the vendor rule cannot be bypassed via a plain edit.
-        read_only_fields = ('is_ai_remark', 'ref_remark', 'ai_remark_at', 'vendor')
+        # Set only by the AI remark tool. The vendor can be changed on an edit, but only for a
+        # Credit Bill (see validate); the credit actions set it when an expense becomes one.
+        read_only_fields = ('is_ai_remark', 'ref_remark', 'ai_remark_at')
 
     def update(self, instance, validated_data):
         # A user editing the remark by hand makes it no longer AI generated.
@@ -618,7 +637,19 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
         if 'remarks' in validated_data and instance.is_ai_remark:
             if (validated_data.get('remarks') or '').strip() != (instance.remarks or '').strip():
                 instance.is_ai_remark = False
-        return super().update(instance, validated_data)
+        old_vendor = instance.vendor
+        updated = super().update(instance, validated_data)
+        if 'vendor' in validated_data and updated.vendor_id != getattr(old_vendor, 'vendor_id', None):
+            from .services import create_audit_event
+            request = self.context.get('request')
+            create_audit_event('Expense', updated.expense_id, 'EXPENSE_VENDOR_CHANGED',
+                               actor=getattr(request, 'user', None), payload={
+                                   'previous_vendor_id': getattr(old_vendor, 'vendor_id', None),
+                                   'previous_vendor_name': getattr(old_vendor, 'vendor_name', None),
+                                   'vendor_id': updated.vendor_id,
+                                   'vendor_name': updated.vendor.vendor_name if updated.vendor else None,
+                               }, ip_address=request.META.get('REMOTE_ADDR') if request else None)
+        return updated
 
     def to_representation(self, instance):
         rep = super().to_representation(instance)
@@ -654,6 +685,20 @@ class ExpenseWriteSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     {"remarks": f"Remarks / Description is required for expense category '{expense_type.expense_name}'."}
                 )
+
+        if 'vendor' in data:
+            vendor = data.get('vendor')
+            is_credit = data.get('is_credit', getattr(self.instance, 'is_credit', False))
+            if not self.instance or not is_credit:
+                if vendor is not None:
+                    raise serializers.ValidationError(
+                        {"vendor": "A vendor can only be set on a Credit Bill."})
+            elif vendor is None:
+                raise serializers.ValidationError(
+                    {"vendor": "A Credit Bill must have a vendor."})
+            elif not vendor.is_active:
+                raise serializers.ValidationError(
+                    {"vendor": "This vendor is inactive. Select another vendor."})
         return data
 
 
