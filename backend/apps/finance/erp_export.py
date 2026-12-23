@@ -101,6 +101,34 @@ OTHER_MAPPING = (
 )
 
 
+# Location / Bundle ID colours. The Worker Statement export in the frontend
+# (frontend/src/pages/finance/BundleReportModal.tsx, EXCEL_BUNDLE_PALETTE) uses the
+# same values, so a bundle has the same colour in both files: keep them in step.
+LOCATION_HEADER_COLOR = 'C00000'
+LOCATION_CELL_COLOR = 'FFC000'
+BUNDLE_HEADER_COLOR = '7030A0'
+BUNDLE_PALETTE = [
+    '9BC2E6',  # blue
+    'A9D08E',  # green
+    'F4B084',  # orange
+    'C9A0DC',  # purple
+    'FFE699',  # yellow
+    '8DD3C7',  # teal
+    'F8A5A5',  # red
+    'BDD7EE',  # light blue
+    'D9D9D9',  # grey
+    'FFCCE5',  # pink
+]
+
+
+def bundle_color(bundle_id):
+    """Colour of a bundle, fixed by its id (not by its position in the file)."""
+    try:
+        return BUNDLE_PALETTE[int(bundle_id) % len(BUNDLE_PALETTE)]
+    except (TypeError, ValueError):
+        return 'FFFFFF'
+
+
 def _infer_material_mapping(expense):
     """Refine generic Material / Material Price expenses using ticket work nature & remarks."""
     ticket = getattr(expense, 'ticket', None)
@@ -236,27 +264,15 @@ def _build_erp_workbook_from_expenses(expenses):
         cell.alignment = Alignment(horizontal='center', vertical='center')
 
     # Location column: strong fill + bold text so it stands out
-    location_header_fill = PatternFill(start_color='C00000', end_color='C00000', fill_type='solid')
-    location_fill = PatternFill(start_color='FFC000', end_color='FFC000', fill_type='solid')
+    location_header_fill = PatternFill(start_color=LOCATION_HEADER_COLOR, end_color=LOCATION_HEADER_COLOR, fill_type='solid')
+    location_fill = PatternFill(start_color=LOCATION_CELL_COLOR, end_color=LOCATION_CELL_COLOR, fill_type='solid')
     location_font = Font(bold=True, color='000000', size=11)
     ws.cell(row=1, column=1).fill = location_header_fill
 
     # Bundle ID column: its own header colour, and each bundle gets its own
     # colour so all rows of the same bundle share one shade.
-    bundle_header_fill = PatternFill(start_color='7030A0', end_color='7030A0', fill_type='solid')
+    bundle_header_fill = PatternFill(start_color=BUNDLE_HEADER_COLOR, end_color=BUNDLE_HEADER_COLOR, fill_type='solid')
     ws.cell(row=1, column=2).fill = bundle_header_fill
-    bundle_palette = [
-        '9BC2E6',  # blue
-        'A9D08E',  # green
-        'F4B084',  # orange
-        'C9A0DC',  # purple
-        'FFE699',  # yellow
-        '8DD3C7',  # teal
-        'F8A5A5',  # red
-        'BDD7EE',  # light blue
-        'D9D9D9',  # grey
-        'FFCCE5',  # pink
-    ]
     bundle_font = Font(bold=True, color='000000', size=11)
     bundle_fills = {}
 
@@ -301,7 +317,7 @@ def _build_erp_workbook_from_expenses(expenses):
         loc_cell.font = location_font
 
         if bundle_id not in bundle_fills:
-            color = bundle_palette[len(bundle_fills) % len(bundle_palette)]
+            color = bundle_color(bundle_id)
             bundle_fills[bundle_id] = PatternFill(start_color=color, end_color=color, fill_type='solid')
         bundle_cell = ws.cell(row=row_num, column=2)
         bundle_cell.fill = bundle_fills[bundle_id]

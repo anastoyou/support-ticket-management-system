@@ -6,7 +6,21 @@ import {
   DollarSign, Receipt, Loader2, ArrowLeft, ArrowRight,
   Boxes, ShieldCheck, Download, Search, UserCheck
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+// xlsx-js-style: same API as 'xlsx', but it also writes cell colours
+import * as XLSX from 'xlsx-js-style';
+
+// Location / Bundle ID colours of the Excel exports. backend/apps/finance/erp_export.py
+// (BUNDLE_PALETTE, bundle_color) uses the same values: keep them in step, so a bundle has
+// the same colour in the Worker Statement and in the Ledger ERP Template.
+const EXCEL_HEADER_COLOR = '1F4E78';
+const EXCEL_LOCATION_HEADER_COLOR = 'C00000';
+const EXCEL_LOCATION_CELL_COLOR = 'FFC000';
+const EXCEL_BUNDLE_HEADER_COLOR = '7030A0';
+const EXCEL_BUNDLE_PALETTE = ['9BC2E6', 'A9D08E', 'F4B084', 'C9A0DC', 'FFE699', '8DD3C7', 'F8A5A5', 'BDD7EE', 'D9D9D9', 'FFCCE5'];
+const excelBundleColor = (bundleId: number | string) => {
+  const n = Number(bundleId);
+  return Number.isFinite(n) ? EXCEL_BUNDLE_PALETTE[Math.abs(Math.trunc(n)) % EXCEL_BUNDLE_PALETTE.length] : 'FFFFFF';
+};
 import type { WorkerClaimItem, ExpenseItem } from './types';
 import { formatDateDMY, resolveExpenseBatchName } from './types';
 
@@ -1138,32 +1152,46 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
 
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Export exact Excel file matching Ledger Group structure
+  // Export the Worker Statement. Location and Bundle ID are the first two columns, in the
+  // same order and colours as the Ledger / Ledger Group ERP Template export.
   const handleExportExcel = () => {
     try {
       const wb = XLSX.utils.book_new();
-      const headerRow = ['SL', 'Technician', 'Ticket / WO#', 'Store / Location', 'Sub Department', 'Ledger Batch', 'Category', 'Date', 'Remarks'];
+      const headerRow = ['Location', 'Bundle ID', 'SL', 'Technician', 'Ticket / WO#', 'Sub Department', 'Ledger Batch', 'Category', 'Date', 'Remarks'];
       if (hasAnyUploadedByOverall) {
         headerRow.push('Uploaded By');
       }
       headerRow.push('Amount (KD)');
+      const LABEL_COL = 6; // "Ledger Batch" column holds the subtotal / total labels
+      const blankRow = () => new Array(headerRow.length - 1).fill('');
+      const totalRow = (label: string, amount: number) => {
+        const r: any[] = blankRow();
+        r[LABEL_COL] = label;
+        r.push(Number(amount.toFixed(3)));
+        return r;
+      };
 
+      const HEADER_ROW_INDEX = 3;
       const rows: any[][] = [
         [`Worker Bundle ${bundle.claim_id} - Verification`],
         [`Status: ${bundle.status} | Date: ${new Date().toLocaleDateString()}`],
         [],
         headerRow
       ];
+      const expenseRowIndexes: number[] = [];
+      const totalRowIndexes: number[] = [];
 
       let sl = 1;
       workerList.forEach(w => {
         w.batchGroups.forEach(b => {
           b.expenses.forEach(exp => {
+            const location = exp.location && exp.location !== 'N/A' ? exp.location : '';
             const rowData: any[] = [
+              location,
+              bundle.claim_id,
               sl++,
               w.workerName,
               exp.ticketNo,
-              exp.location,
               exp.subDepartment,
               b.batchName,
               exp.category,
@@ -1177,34 +1205,54 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
               rowData.push(uploadedByCell);
             }
             rowData.push(Number(exp.amount.toFixed(3)));
+            expenseRowIndexes.push(rows.length);
             rows.push(rowData);
           });
-          const batchSubRow: any[] = ['', '', '', '', '', `Batch Subtotal (${b.batchName})`, '', '', ''];
-          if (hasAnyUploadedByOverall) batchSubRow.push('');
-          batchSubRow.push(Number(b.totalAmount.toFixed(3)));
-          rows.push(batchSubRow);
+          totalRowIndexes.push(rows.length);
+          rows.push(totalRow(`Batch Subtotal (${b.batchName})`, b.totalAmount));
         });
-        const workerTotalRow: any[] = ['', '', '', '', '', `Worker Total (${w.workerName})`, '', '', ''];
-        if (hasAnyUploadedByOverall) workerTotalRow.push('');
-        workerTotalRow.push(Number(w.totalAmount.toFixed(3)));
-        rows.push(workerTotalRow);
+        totalRowIndexes.push(rows.length);
+        rows.push(totalRow(`Worker Total (${w.workerName})`, w.totalAmount));
         rows.push([]);
       });
 
-      const grandTotalRow: any[] = ['', '', '', '', '', 'BUNDLE GRAND TOTAL', '', '', ''];
-      if (hasAnyUploadedByOverall) grandTotalRow.push('');
-      grandTotalRow.push(Number(grandTotals.grandAmount.toFixed(3)));
-      rows.push(grandTotalRow);
+      totalRowIndexes.push(rows.length);
+      rows.push(totalRow('BUNDLE GRAND TOTAL', grandTotals.grandAmount));
 
       const ws = XLSX.utils.aoa_to_sheet(rows);
       const cols: { wch: number }[] = [
-        { wch: 6 }, { wch: 20 }, { wch: 18 }, { wch: 22 }, { wch: 20 }, { wch: 26 }, { wch: 18 }, { wch: 14 }, { wch: 30 }
+        { wch: 24 }, { wch: 11 }, { wch: 6 }, { wch: 20 }, { wch: 18 }, { wch: 20 }, { wch: 26 }, { wch: 18 }, { wch: 12 }, { wch: 36 }
       ];
       if (hasAnyUploadedByOverall) {
         cols.push({ wch: 20 });
       }
       cols.push({ wch: 14 });
       ws['!cols'] = cols;
+
+      // Colours: the same as the ERP Template (backend/apps/finance/erp_export.py)
+      const amountCol = headerRow.length - 1;
+      const setStyle = (r: number, c: number, s: any) => {
+        const ref = XLSX.utils.encode_cell({ r, c });
+        if (!ws[ref]) ws[ref] = { t: 's', v: '' };
+        ws[ref].s = s;
+      };
+      const fill = (rgb: string) => ({ patternType: 'solid', fgColor: { rgb } });
+      headerRow.forEach((_, c) => setStyle(HEADER_ROW_INDEX, c, {
+        fill: fill(c === 0 ? EXCEL_LOCATION_HEADER_COLOR : c === 1 ? EXCEL_BUNDLE_HEADER_COLOR : EXCEL_HEADER_COLOR),
+        font: { bold: true, color: { rgb: 'FFFFFF' }, sz: 10 },
+        alignment: { horizontal: 'center', vertical: 'center' },
+      }));
+      const bundleFill = fill(excelBundleColor(bundle.claim_id));
+      expenseRowIndexes.forEach(r => {
+        setStyle(r, 0, { fill: fill(EXCEL_LOCATION_CELL_COLOR), font: { bold: true, color: { rgb: '000000' }, sz: 11 } });
+        setStyle(r, 1, { fill: bundleFill, font: { bold: true, color: { rgb: '000000' }, sz: 11 }, alignment: { horizontal: 'center' } });
+        setStyle(r, amountCol, { numFmt: '0.000' });
+      });
+      totalRowIndexes.forEach(r => {
+        setStyle(r, LABEL_COL, { font: { bold: true } });
+        setStyle(r, amountCol, { font: { bold: true }, numFmt: '0.000' });
+      });
+      setStyle(0, 0, { font: { bold: true, sz: 13 } });
       XLSX.utils.book_append_sheet(wb, ws, 'Worker Statement');
       XLSX.writeFile(wb, `Bundle_${bundle.claim_id}_Worker_Statement_${new Date().toISOString().split('T')[0]}.xlsx`);
     } catch (err) {
