@@ -46,6 +46,31 @@ function isApiUrl(input: RequestInfo | URL): boolean {
   }
 }
 
+let maintenanceCheckPending = false;
+
+/**
+ * IIS/ARR answers 502/504 while the mtracker (Daphne) service restarts.
+ * Confirm the backend is really down (not just one slow request), then send the
+ * user to the static maintenance page, which polls and brings them back here.
+ */
+async function maybeShowMaintenance(originalFetch: typeof window.fetch): Promise<void> {
+  if (import.meta.env.DEV || maintenanceCheckPending) return;
+  maintenanceCheckPending = true;
+  try {
+    const health = await originalFetch.call(window, `/?__health=${Date.now()}`, { cache: 'no-store' });
+    if (health.ok) {
+      maintenanceCheckPending = false;
+      return;
+    }
+  } catch {
+    maintenanceCheckPending = false;
+    return; // user's own network is down: not a server restart
+  }
+  // flag stays set: we are leaving the page
+  const back = window.location.pathname + window.location.search + window.location.hash;
+  window.location.replace(`/static/maintenance.html?return=${encodeURIComponent(back)}`);
+}
+
 /**
  * Initializes the global API progress tracker by intercepting window.fetch.
  * Automatically increments global activeRequests when an API call starts and
@@ -68,6 +93,9 @@ export function initApiProgressTracker(): void {
 
     try {
       const response = await originalFetch.call(window, input, init);
+      if (track && (response.status === 502 || response.status === 504)) {
+        void maybeShowMaintenance(originalFetch);
+      }
       return response;
     } finally {
       if (track) {
