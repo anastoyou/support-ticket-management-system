@@ -160,19 +160,27 @@ REM ==========================================
 echo.
 echo Waiting for mtracker service to stop...
 
+REM The state is read once per check (reading it twice could miss a change in between).
+REM "ping" is used for the 2 second pause: "timeout" fails when there is no console,
+REM as when this script runs over SSH from refresh.bat. Gives up after 60 checks (~2 min).
+set /a WAIT_TRIES=0
+
 :WAIT_STOP
-sc query mtracker | findstr /i "STOPPED" >nul
+call :GET_SERVICE_STATE
+if /i "%SVC_STATE%"=="STOPPED" goto SERVICE_STOPPED
 
-if not errorlevel 1 goto SERVICE_STOPPED
+if /i not "%SVC_STATE%"=="STOP_PENDING" goto STOP_FAILED
+set /a WAIT_TRIES+=1
+if %WAIT_TRIES% GEQ 60 goto STOP_TIMED_OUT
+ping -n 3 127.0.0.1 >nul
+goto WAIT_STOP
 
-sc query mtracker | findstr /i "STOP_PENDING" >nul
+:STOP_FAILED
+echo ERROR: mtracker service did not stop correctly. Current state: %SVC_STATE%
+exit /b 1
 
-if not errorlevel 1 (
-    timeout /t 2 /nobreak >nul
-    goto WAIT_STOP
-)
-
-echo ERROR: mtracker service did not stop correctly.
+:STOP_TIMED_OUT
+echo ERROR: mtracker service is still stopping after 2 minutes.
 exit /b 1
 
 :SERVICE_STOPPED
@@ -200,19 +208,24 @@ REM ==========================================
 echo.
 echo Waiting for mtracker service to start...
 
+set /a WAIT_TRIES=0
+
 :WAIT_START
-sc query mtracker | findstr /i "RUNNING" >nul
+call :GET_SERVICE_STATE
+if /i "%SVC_STATE%"=="RUNNING" goto SERVICE_RUNNING
 
-if not errorlevel 1 goto SERVICE_RUNNING
+if /i not "%SVC_STATE%"=="START_PENDING" goto START_FAILED
+set /a WAIT_TRIES+=1
+if %WAIT_TRIES% GEQ 60 goto START_TIMED_OUT
+ping -n 3 127.0.0.1 >nul
+goto WAIT_START
 
-sc query mtracker | findstr /i "START_PENDING" >nul
+:START_FAILED
+echo ERROR: mtracker service did not start correctly. Current state: %SVC_STATE%
+exit /b 1
 
-if not errorlevel 1 (
-    timeout /t 2 /nobreak >nul
-    goto WAIT_START
-)
-
-echo ERROR: mtracker service did not start correctly.
+:START_TIMED_OUT
+echo ERROR: mtracker service is still starting after 2 minutes.
 exit /b 1
 
 :SERVICE_RUNNING
@@ -225,3 +238,12 @@ echo ==========================================
 
 pause
 endlocal
+exit /b 0
+
+REM ==========================================
+REM Sets SVC_STATE to the mtracker state (RUNNING, STOPPED, START_PENDING, ...)
+REM ==========================================
+:GET_SERVICE_STATE
+set "SVC_STATE=UNKNOWN"
+for /f "tokens=4" %%S in ('sc query mtracker ^| findstr /i "STATE"') do set "SVC_STATE=%%S"
+exit /b 0
