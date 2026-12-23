@@ -590,7 +590,64 @@ export const formatDateDMY = (dateStr?: string | null): string => {
   return str;
 };
 
-export const isCashOfficeRoleUser = (user: any): boolean => {
+/**
+ * The official Ledger Batch name for an expense (matched by its ticket's sub-department),
+ * falling back to the sub-department name. Shared by the Worker-wise Bundle report and
+ * the bundle expense list so both group and order expenses the same way.
+ */
+export const resolveExpenseBatchName = (exp: any, batches: any[] | null | undefined, ticketDetails?: any): string => {
+  const tDetails = ticketDetails || exp?.ticket_details || (typeof exp?.ticket === 'object' ? exp.ticket : null) || {};
+  const subDeptId = exp?.sub_department_id || tDetails.sub_department_id || tDetails.sub_department;
+  const subDeptName = exp?.sub_department_name || tDetails.sub_department_name || tDetails.department_name;
+
+  if (batches && batches.length > 0) {
+    if (subDeptId != null) {
+      const numId = Number(subDeptId);
+      const matched = batches.find(b =>
+        (Array.isArray(b.sub_departments) && b.sub_departments.some((sid: any) => Number(sid) === numId)) ||
+        (Array.isArray(b.sub_departments_detail) && b.sub_departments_detail.some((sd: any) => Number(sd.sub_department_id) === numId))
+      );
+      if (matched?.batch_name) return matched.batch_name;
+    }
+    if (subDeptName) {
+      const lowerName = String(subDeptName).toLowerCase().trim();
+      const matched = batches.find(b =>
+        (Array.isArray(b.sub_departments_detail) && b.sub_departments_detail.some((sd: any) => String(sd.sub_department_name || '').toLowerCase().trim() === lowerName)) ||
+        String(b.batch_name || '').toLowerCase().trim() === lowerName
+      );
+      if (matched?.batch_name) return matched.batch_name;
+    }
+  }
+
+  return subDeptName || 'General Maintenance';
+};
+
+/** Store name as the Worker-wise Bundle report shows it. */
+export const expenseReportStoreName = (exp: any): string => {
+  const tDetails = exp?.ticket_details || (typeof exp?.ticket === 'object' ? exp.ticket : null) || {};
+  return exp?.responsible_store?.store_name || tDetails.store_name || 'N/A';
+};
+
+/**
+ * Worker-wise Bundle report order: ledger batch (A-Z), then store (natural: "Store 2" < "Store 10"),
+ * then date (oldest first), then ticket no.
+ */
+export const compareExpensesReportOrder = (a: any, b: any, batches: any[] | null | undefined): number => {
+  const batchCompare = resolveExpenseBatchName(a, batches).localeCompare(resolveExpenseBatchName(b, batches));
+  if (batchCompare !== 0) return batchCompare;
+  const locCompare = expenseReportStoreName(a).trim().localeCompare(expenseReportStoreName(b).trim(), undefined, { numeric: true, sensitivity: 'base' });
+  if (locCompare !== 0) return locCompare;
+  const d1 = String(a?.expense_date || '').split('T')[0];
+  const d2 = String(b?.expense_date || '').split('T')[0];
+  if (d1 !== d2) return d1.localeCompare(d2);
+  const ticketNo = (e: any) => {
+    const t = e?.ticket_details || (typeof e?.ticket === 'object' ? e.ticket : null) || {};
+    return String(t.work_order_no || (t.ticket_id ? t.ticket_id : (e?.ticket ?? '')));
+  };
+  return ticketNo(a).localeCompare(ticketNo(b));
+};
+
+export const isCashOfficeRoleUser =(user: any): boolean => {
   if (!user || user.is_superuser || user.is_staff) return false;
   const roleName = (
     (typeof user.role === 'string' ? user.role : user.role?.role_name) ||

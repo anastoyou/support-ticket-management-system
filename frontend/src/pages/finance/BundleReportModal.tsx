@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import type { WorkerClaimItem, ExpenseItem } from './types';
+import { formatDateDMY, resolveExpenseBatchName } from './types';
 
 interface BundleReportModalProps {
   bundle: WorkerClaimItem;
@@ -136,32 +137,7 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
     const allLocations = new Set<string>();
     const allTickets = new Set<string>();
 
-    // Helper to resolve official LedgerBatch name for an expense
-    const resolveBatchName = (tDetails: any, exp: any): string => {
-      const subDeptId = exp.sub_department_id || tDetails.sub_department_id || tDetails.sub_department;
-      const subDeptName = exp.sub_department_name || tDetails.sub_department_name || tDetails.department_name;
-
-      if (fetchedBatches && fetchedBatches.length > 0) {
-        if (subDeptId != null) {
-          const numId = Number(subDeptId);
-          const matched = fetchedBatches.find(b =>
-            (Array.isArray(b.sub_departments) && b.sub_departments.some((sid: any) => Number(sid) === numId)) ||
-            (Array.isArray(b.sub_departments_detail) && b.sub_departments_detail.some((sd: any) => Number(sd.sub_department_id) === numId))
-          );
-          if (matched?.batch_name) return matched.batch_name;
-        }
-        if (subDeptName) {
-          const lowerName = String(subDeptName).toLowerCase().trim();
-          const matched = fetchedBatches.find(b =>
-            (Array.isArray(b.sub_departments_detail) && b.sub_departments_detail.some((sd: any) => String(sd.sub_department_name || '').toLowerCase().trim() === lowerName)) ||
-            String(b.batch_name || '').toLowerCase().trim() === lowerName
-          );
-          if (matched?.batch_name) return matched.batch_name;
-        }
-      }
-
-      return subDeptName || 'General Maintenance';
-    };
+    const resolveBatchName = (tDetails: any, exp: any): string => resolveExpenseBatchName(exp, fetchedBatches, tDetails);
 
     loadedExpenses.forEach((exp: any, index: number) => {
       const workerObj = exp.worker_detail || (typeof exp.worker === 'object' ? exp.worker : null) || bundle.worker_detail || {};
@@ -266,7 +242,8 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
         batchName: batchName,
         category: expCategory,
         amount: amt,
-        date: dateStr,
+        isoDate: dateStr,
+        date: formatDateDMY(dateStr) || dateStr,
         remarks: remarksStr,
         addedById,
         addedByName,
@@ -333,8 +310,9 @@ export const BundleReportModal: React.FC<BundleReportModalProps> = ({
           const loc2 = String(e2.location || '').trim();
           const locCompare = loc1.localeCompare(loc2, undefined, { numeric: true, sensitivity: 'base' });
           if (locCompare !== 0) return locCompare;
-          const d1 = String(e1.date || '');
-          const d2 = String(e2.date || '');
+          // Sort on the ISO date (yyyy-mm-dd); `date` is the dd-mm-yyyy display value
+          const d1 = String(e1.isoDate || '');
+          const d2 = String(e2.isoDate || '');
           if (d1 !== d2) return d1.localeCompare(d2);
           return String(e1.ticketNo || '').localeCompare(String(e2.ticketNo || ''));
         });

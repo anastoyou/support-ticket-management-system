@@ -11,7 +11,7 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown, Printer, ArrowRightLeft, MapPin,
   Wallet, FileSpreadsheet, Upload
 } from 'lucide-react';
-import { getUserId, isCashOfficeRoleUser, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem, type PaymentSettingsItem } from './types';
+import { getUserId, isCashOfficeRoleUser, compareExpensesReportOrder, type LedgerItem, type WorkerClaimItem, type LedgerGroupItem, type ExpenseItem, type LedgerBatchItem, type ApprovalStepInfo, type ApprovalInstanceItem, type PaymentSettingsItem } from './types';
 import { Pagination } from './Pagination';
 import { SearchableSelect, type SelectOption } from '../../components/SearchableSelect';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
@@ -192,7 +192,8 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
     if (claimId === null || claimId === undefined || claimId === '') return;
     navigate(`/finance/bundles?focus_bundle=${encodeURIComponent(String(claimId))}`);
   };
-  const bundleChipCls = 'px-1.5 py-0.5 rounded text-[11px] font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 hover:bg-blue-500/20 hover:underline cursor-pointer transition-colors whitespace-nowrap';
+  // Fixed min width + tabular digits so chips line up across rows ("Bundle 9" vs "Bundle 105")
+  const bundleChipCls = 'min-w-21 px-1.5 py-0.5 rounded text-[11px] font-medium tabular-nums text-center bg-blue-50 dark:bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 hover:bg-blue-100 dark:hover:bg-blue-500/20 hover:underline cursor-pointer transition-colors whitespace-nowrap shrink-0';
 
   const canSinglePay = useMemo(() => {
     if (currentUser?.is_superuser) return true;
@@ -672,6 +673,14 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
       fetchLedgerBatches();
     }
   }, [showCreateLedgerModal, ledgerBatches]);
+
+  // Ledger batches are also needed to list expenses in the Worker-wise Bundle report order
+  useEffect(() => {
+    if ((!ledgerBatches || ledgerBatches.length === 0) && !batchesFetchedRef.current) {
+      fetchLedgerBatches();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [API_URL]);
 
   useEffect(() => {
     if (ledgerGroups) {
@@ -2458,7 +2467,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   };
 
   const getSortedBundleExpenses = (bundleItem: GroupBundleBreakdownItem) => {
-    if (!expenseSortField) return bundleItem.expenses;
+    // Default (no column sort): the Worker-wise Bundle report order (batch → store → date → ticket)
+    if (!expenseSortField) {
+      return [...bundleItem.expenses].sort((a, b) => compareExpensesReportOrder(a, b, effectiveLedgerBatches));
+    }
     return [...bundleItem.expenses].sort((a, b) => {
       let comparison = 0;
       switch (expenseSortField) {
@@ -2520,6 +2532,25 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
   const [flatExpenseSortField, setFlatExpenseSortField] = useState<FlatExpenseSortField | null>(null);
   const [flatExpenseSortDirection, setFlatExpenseSortDirection] = useState<'asc' | 'desc'>('asc');
 
+  // "Report order" button above an expense table: clears the column sort, which brings back the
+  // default Worker-wise Bundle report order (highlighted while that order is active)
+  const renderReportOrderButton = (isActive: boolean, onReset: () => void) => (
+    <div className="flex justify-end">
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); if (!isActive) onReset(); }}
+        className={`px-2 py-0.5 rounded border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${isActive
+          ? 'bg-primary/10 text-primary border-primary/30 cursor-default'
+          : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-high cursor-pointer'
+          }`}
+        title="Same order as the Worker-wise Bundle report: batch → store → date → ticket"
+      >
+        <ArrowUpDown className="w-3 h-3" />
+        <span>Report order</span>
+      </button>
+    </div>
+  );
+
   const handleFlatExpenseSort = (field: FlatExpenseSortField) => {
     if (flatExpenseSortField === field) {
       if (flatExpenseSortDirection === 'asc') {
@@ -2541,9 +2572,13 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
       return cid ? Number(cid) : Number.MAX_SAFE_INTEGER;
     };
     if (!flatExpenseSortField) {
+      // Default: keep each bundle together, and within a bundle use the
+      // Worker-wise Bundle report order (batch → store → date → ticket)
       return [...expenses].sort((a, b) => {
         const bDiff = getBundleIdNum(a) - getBundleIdNum(b);
         if (bDiff !== 0) return bDiff;
+        const reportDiff = compareExpensesReportOrder(a, b, effectiveLedgerBatches);
+        if (reportDiff !== 0) return reportDiff;
         return (a.expense_id || 0) - (b.expense_id || 0);
       });
     }
@@ -3491,7 +3526,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                     </th>
                     <th
                       onClick={() => handleMainSort('expenses')}
-                      className="px-4 py-3 cursor-pointer hover:text-primary transition-colors group"
+                      className="w-px whitespace-nowrap px-4 py-3 cursor-pointer hover:text-primary transition-colors group"
                       title="Sort by Expenses Count"
                     >
                       <div className="inline-flex items-center gap-1">
@@ -3511,7 +3546,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                     </th>
                     <th
                       onClick={() => handleMainSort('total_amount')}
-                      className="px-4 py-3 text-right cursor-pointer hover:text-primary transition-colors group"
+                      className="w-px whitespace-nowrap px-4 py-3 text-right cursor-pointer hover:text-primary transition-colors group"
                       title="Sort by Group Total Amount"
                     >
                       <div className="inline-flex items-center justify-end gap-1 w-full">
@@ -3521,7 +3556,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                     </th>
                     <th
                       onClick={() => handleMainSort('status')}
-                      className="px-4 py-3 text-center cursor-pointer hover:text-primary transition-colors group"
+                      className="w-px whitespace-nowrap px-4 py-3 text-center cursor-pointer hover:text-primary transition-colors group"
                       title="Sort by Status"
                     >
                       <div className="inline-flex items-center justify-center gap-1">
@@ -3530,7 +3565,9 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                       </div>
                     </th>
                     {/* <Can permission='finance.change_ledger'> */}
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    {/* Expenses / Total / Status / Actions use w-px + nowrap to hug their content,
+                        so the spare width goes to Ledger / Batches / Created By (same fix as Bundles) */}
+                    <th className="w-px whitespace-nowrap px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -3750,7 +3787,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
                           {/* 7. Status */}
                           <td className="px-4 py-3 text-center" onClick={(e) => e.stopPropagation()}>
-                            <div className="inline-flex items-center justify-center gap-1.5 flex-wrap">
+                            <div className="inline-flex items-center justify-center gap-1.5 flex-nowrap">
                               {renderStatusBadge(
                                 groupStatus,
                                 isGroupInReview && canUserApproveGroup,
@@ -3779,7 +3816,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
 
 
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                            <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                            <div className="flex items-center justify-end gap-1.5 flex-nowrap">
                               {/* Add Bundle to Group Button (If in review or approved, requires super_permission) */}
                               {(() => {
                                 const isGroupApproved = groupStatus === 'Approved' || cluster.allApproved || cluster.isCompleted;
@@ -4262,7 +4299,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       {bundleItem.totalAmount.toFixed(3)}
                                     </td>
                                     <td className="px-4 py-2.5 text-right space-x-1.5" onClick={(e) => e.stopPropagation()}>
-                                      <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                                      <div className="flex items-center justify-end gap-1.5 flex-nowrap">
                                         {/* Cash Settlement & Transfer Actions for Bundle */}
                                         {renderBundleCashActions(
                                           cluster,
@@ -4350,6 +4387,10 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   {isBundleExpanded && (
                                     <tr className="bg-surface-container-lowest/90 dark:bg-surface-container-low/50">
                                       <td colSpan={8} className="p-4 border-b border-outline-variant space-y-3">
+                                        {renderReportOrderButton(!expenseSortField, () => {
+                                          setExpenseSortField(null);
+                                          setExpenseSortDirection('asc');
+                                        })}
                                         <div className="overflow-x-auto rounded border border-outline-variant bg-surface-container shadow-2xs">
                                           <table className="w-full text-xs text-left text-on-surface">
                                             <thead className="bg-surface-container-high/80 text-on-surface-variant uppercase text-[9px] tracking-wider border-b border-outline-variant select-none">
@@ -4625,7 +4666,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                         const shown = ids.slice(0, 3);
                                         const rest = ids.slice(3);
                                         return (
-                                          <div className="flex items-center gap-1 flex-wrap max-w-60">
+                                          <div className="flex items-center gap-1 flex-nowrap">
                                             {shown.map((id: any) => (
                                               <button
                                                 key={String(id)}
@@ -4639,7 +4680,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                             ))}
                                             {rest.length > 0 && (
                                               <span
-                                                className="px-1.5 py-0.5 rounded text-[11px] font-medium bg-surface-container-high text-on-surface-variant border border-outline-variant/60"
+                                                className="px-1.5 py-0.5 rounded text-[11px] font-medium tabular-nums whitespace-nowrap shrink-0 bg-surface-container-high text-on-surface-variant border border-outline-variant"
                                                 title={`Also: ${rest.map((id: any) => `Bundle ${id}`).join(', ')} (expand the ledger to see them)`}
                                               >
                                                 +{rest.length}
@@ -4658,7 +4699,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                       {l.created_by_detail?.full_name || l.created_by_detail?.username || 'User'}
                                     </td>
                                     <td className="px-4 py-2.5 text-right font-bold text-on-surface">
-                                      <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                                      <div className="inline-flex items-center justify-end gap-1.5 flex-nowrap">
                                         <span>{parseFloat(l.total_amount).toFixed(3)}</span>
                                         {(l.status === 'Paid' || isGroupPaid) && (
                                           <Can permission="finance.erpexcel_upload_download">
@@ -4777,6 +4818,11 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                             No classified expenses attached to this Ledger Batch.
                                           </p>
                                         ) : (
+                                          <>
+                                          {renderReportOrderButton(!flatExpenseSortField, () => {
+                                            setFlatExpenseSortField(null);
+                                            setFlatExpenseSortDirection('asc');
+                                          })}
                                           <div className="overflow-x-auto rounded border border-outline-variant bg-surface-container shadow-2xs">
                                             <table className="w-full text-xs text-left text-on-surface">
                                               <thead className="bg-surface-container-high/80 text-on-surface-variant uppercase text-[9px] tracking-wider border-b border-outline-variant select-none">
@@ -5410,6 +5456,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                               </tbody>
                                             </table>
                                           </div>
+                                          </>
                                         )}
                                       </td>
                                     </tr>

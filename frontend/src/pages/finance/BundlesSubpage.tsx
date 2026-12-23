@@ -6,7 +6,7 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown, Banknote, CreditCard, Building2
 } from 'lucide-react';
 import type { WorkerClaimItem, ExpenseItem, MediaFileItem, ApprovalStepInfo, ApprovalInstanceItem, LedgerBatchItem, LedgerItem } from './types';
-import { getUserId, formatDateDMY, isCashOfficeRoleUser } from './types';
+import { getUserId, formatDateDMY, isCashOfficeRoleUser, compareExpensesReportOrder } from './types';
 import { Pagination } from './Pagination';
 import { DateRangePickerCard } from '../ticket/DateRangePickerCard';
 import type { ApprovalsSubpageProps } from './ApprovalsSubpage';
@@ -1159,11 +1159,28 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
   };
 
   // Frontend-based sorting for expanded bundle expenses table
-  type BundleExpSortField = 'expense_id' | 'category' | 'remarks' | 'date' | 'store' | 'ticket' | 'amount';
+  // 'report' = the Worker-wise Bundle report order (batch → store → date → ticket), the default
+  type BundleExpSortField = 'report' | 'expense_id' | 'category' | 'remarks' | 'date' | 'store' | 'ticket' | 'amount';
   const [bundleExpSort, setBundleExpSort] = useState<{
     field: BundleExpSortField;
     dir: 'asc' | 'desc';
-  }>({ field: 'expense_id', dir: 'desc' });
+  }>({ field: 'report', dir: 'asc' });
+
+  // Ledger batches are needed to order expenses like the report; load them once
+  useEffect(() => {
+    if (ledgerBatches.length > 0) return;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = `Token ${token}`;
+    fetch(`${API_URL || ''}/finance/ledger-batches/?page_size=200`, { headers })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!data) return;
+        const results = Array.isArray(data) ? data : (data.results || []);
+        setLedgerBatches(prev => (prev.length > 0 ? prev : results));
+      })
+      .catch(err => console.error('Error fetching ledger batches:', err));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, API_URL]);
 
   const handleSortBundleExpenses = (field: BundleExpSortField) => {
     setBundleExpSort(prev => {
@@ -1177,7 +1194,9 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
   const sortBundleExpensesList = (expenses: any[], field: BundleExpSortField, dir: 'asc' | 'desc') => {
     return [...expenses].sort((a: any, b: any) => {
       let comparison = 0;
-      if (field === 'expense_id') {
+      if (field === 'report') {
+        comparison = compareExpensesReportOrder(a, b, ledgerBatches);
+      } else if (field === 'expense_id') {
         comparison = Number(a.expense_id || 0) - Number(b.expense_id || 0);
       } else if (field === 'amount') {
         comparison = parseFloat(a.amount || '0') - parseFloat(b.amount || '0');
@@ -1722,10 +1741,11 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                     <th className="w-8 px-2 py-3"></th>
                     <th className="px-4 py-3">Bundle ID</th>
                     <th className="px-4 py-3">Worker Name</th>
-                    <th className="px-4 py-3">Claim Date</th>
-                    <th className="px-4 py-3 text-right">Amount (KD)</th>
-                    <th className="px-4 py-3">Status &amp; Ledger</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    {/* w-px + nowrap: these columns hug their content, so the spare width goes to Bundle ID / Worker */}
+                    <th className="w-px whitespace-nowrap px-4 py-3">Claim Date</th>
+                    <th className="w-px whitespace-nowrap px-4 py-3 text-right">Amount (KD)</th>
+                    <th className="w-px whitespace-nowrap px-4 py-3">Status &amp; Ledger</th>
+                    <th className="w-px whitespace-nowrap px-4 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-outline-variant">
@@ -1959,7 +1979,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                 )}
                               </div>
                             </td>
-                            <td className="px-4 py-3 text-on-surface-variant">{formatDateDMY(b.claim_date)}</td>
+                            <td className="px-4 py-3 text-on-surface-variant whitespace-nowrap">{formatDateDMY(b.claim_date)}</td>
                             <td className="px-4 py-3 text-right font-semibold">{parseFloat(b.total_claimed_amount).toFixed(3)}</td>
                             <td className="px-4 py-3">
                               {/* Status & Ledger merged: bundle status, then the clickable ledger chip */}
@@ -2164,7 +2184,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                   )}
                                 </div>
                               ) : isBundleApproved ? (
-                                <div className="inline-flex items-center gap-1.5 flex-wrap justify-end">
+                                <div className="inline-flex items-center gap-1.5 flex-nowrap justify-end">
                                   {/* Paid Badge if already settled, otherwise Cash Settlement button */}
                                   {b.status === 'Paid' ? (
                                     <>
@@ -2248,7 +2268,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                                 title={payTitle}
                                               >
                                                 <Banknote className="w-3.5 h-3.5" />
-                                                <span>Cash Settlement</span>
+                                                <span>Cash</span>
                                               </button>
                                             </div>
                                           );
@@ -2693,6 +2713,22 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                                         </button>
                                       </>
                                     )}
+                                    {/* Back to the Worker-wise Bundle report order after sorting by a column */}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setBundleExpSort({ field: 'report', dir: 'asc' });
+                                      }}
+                                      className={`px-2 py-0.5 rounded border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${bundleExpSort.field === 'report'
+                                        ? 'bg-primary/10 text-primary border-primary/30 cursor-default'
+                                        : 'border-outline-variant text-on-surface-variant hover:bg-surface-container-high cursor-pointer'
+                                        }`}
+                                      title="Same order as the Worker-wise Bundle report: batch → store → date → ticket"
+                                    >
+                                      <ArrowUpDown className="w-3 h-3" />
+                                      <span>Report order</span>
+                                    </button>
                                     <button
                                       onClick={(e) => {
                                         e.stopPropagation();
@@ -3347,7 +3383,7 @@ export const BundlesSubpage: React.FC<BundlesSubpageProps> = ({
                     ((selectedBundleForView as any).ledger_status === 'Approved' || (selectedBundleForView as any).ledger_status === 'Paid') ||
                     (Array.isArray((selectedBundleForView as any).ledgers) && (selectedBundleForView as any).ledgers.some((l: any) => l.status === 'Approved' || l.status === 'Paid'))
                   );
-                  if (isModalLedgerApproved) return null;
+                  // if (isModalLedgerApproved) return null;
                   // return (selectedBundleForView.status === 'Draft' || selectedBundleForView.status === 'In Review' || selectedBundleForView.status === 'Submitted') && 
                   return (
                     <Can permission={["finance.view_bundle_report", "reports.can_generate_report"] as any}>
