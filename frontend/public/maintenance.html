@@ -1,328 +1,801 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Maintenance Tracker — Restarting</title>
-<!--
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Under Maintenance – Maintenance Tracker</title>
+  <!--
   Self-contained on purpose: IIS serves this page in place of ARR's 502/503/504
   while the mtracker (Daphne) service restarts, possibly under any URL
   (ExecuteURL keeps the original address). No external CSS/JS/images.
 -->
-<style>
-  :root {
-    --surface: #f8f9fa;
-    --surface-container: #ffffff;
-    --surface-container-low: #f3f4f5;
-    --on-surface: #191c1d;
-    --on-surface-variant: #414754;
-    --outline-variant: #E0E2E6;
-    --primary: #005bbf;
-    --primary-container: #1a73e8;
-    --on-primary: #ffffff;
-    --primary-fixed: #d8e2ff;
-    --error: #ba1a1a;
-    --error-container: #ffdad6;
-    --tertiary: #9e4300;
-    --radius: 4px;
-  }
-  :root.dark {
-    --surface: #131416;
-    --surface-container: #1c1d1f;
-    --surface-container-low: #232427;
-    --on-surface: #e3e3e4;
-    --on-surface-variant: #c4c7c5;
-    --outline-variant: #2e3033;
-  }
-  * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; }
-  body {
-    font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    background: var(--surface);
-    color: var(--on-surface);
-  }
-  .shell { min-height: 100%; padding: 24px; display: flex; flex-direction: column; gap: 24px; max-width: 960px; margin: 0 auto; }
-  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--outline-variant); padding-bottom: 16px; flex-wrap: wrap; }
-  h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
-  .sub { margin: 4px 0 0; font-size: 12px; color: var(--on-surface-variant); }
-  .status { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 500; padding: 6px 10px; border-radius: var(--radius); border: 1px solid var(--outline-variant); background: var(--surface-container); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tertiary); animation: pulse 1.5s cubic-bezier(0.4,0,0.6,1) infinite; }
-  .status.ok .dot { background: #188038; animation: none; }
-  @keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .4 } }
-  .stats { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
-  .card { padding: 16px; border-radius: var(--radius); border: 1px solid var(--outline-variant); background: var(--surface-container); }
-  .label { font-size: 12px; font-weight: 500; color: var(--on-surface-variant); }
-  .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
-  .game { position: relative; padding: 0; overflow: hidden; height: 420px; cursor: none; touch-action: none; }
-  .game canvas { display: block; width: 100%; height: 100%; }
-  .hint { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; pointer-events: none; text-align: center; padding: 16px; transition: opacity .3s; }
-  .hint strong { font-size: 14px; font-weight: 600; }
-  .hint span { font-size: 12px; color: var(--on-surface-variant); }
-  .foot { font-size: 12px; color: var(--on-surface-variant); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-  button { border: 1px solid var(--outline-variant); background: var(--surface-container); color: var(--on-surface); font: inherit; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: var(--radius); cursor: pointer; }
-  button:hover { background: var(--surface-container-low); }
-  @media (max-width: 600px) { .stats { grid-template-columns: 1fr 1fr; } .stats .card:last-child { grid-column: span 2; } .game { height: 340px; } }
-</style>
-</head>
-<body>
-<div class="shell">
-  <header>
-    <div>
-      <h1>We'll be right back</h1>
-      <p class="sub">Maintenance Tracker is restarting after an update. This page reconnects on its own when the restart finishes.</p>
-    </div>
-    <div class="status" id="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Waiting for server…</span></div>
-  </header>
-
-  <div class="stats">
-    <div class="card"><div class="label">Waiting</div><div class="value" id="elapsed">0s</div></div>
-    <div class="card"><div class="label">Score</div><div class="value" id="score">0</div></div>
-    <div class="card"><div class="label">Best</div><div class="value" id="best">0</div></div>
-  </div>
-
-  <div class="card game" id="game">
-    <canvas id="canvas"></canvas>
-    <div class="hint" id="hint"><strong>Move your mouse here to play</strong><span>Collect the blue sparks, keep away from the red bug.</span></div>
-  </div>
-
-  <div class="foot">
-    <span id="checkInfo">Checking every 3 seconds.</span>
-    <button type="button" id="retry">Check now</button>
-  </div>
-</div>
-
-<script>
-(function () {
-  'use strict';
-
-  // ---------- theme (same key the app uses) ----------
-  try {
-    var pref = localStorage.getItem('color-theme');
-    if (pref === 'dark' || (!pref && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-      document.documentElement.classList.add('dark');
+  <style>
+    :root {
+      --surface: #f8f9fa;
+      --surface-container: #ffffff;
+      --surface-container-low: #f3f4f5;
+      --on-surface: #191c1d;
+      --on-surface-variant: #414754;
+      --outline-variant: #E0E2E6;
+      --primary: #005bbf;
+      --primary-container: #1a73e8;
+      --on-primary: #ffffff;
+      --primary-soft: #d8e2ff;
+      --error: #ba1a1a;
+      --tertiary: #9e4300;
+      --tertiary-soft: #ffdbca;
+      --success: #188038;
+      --radius: 4px;
     }
-  } catch (e) {}
 
-  // ---------- where to go when the server is back ----------
-  function returnUrl() {
-    var onOwnUrl = /\/maintenance\.html$/i.test(location.pathname);
-    if (!onOwnUrl) return location.href; // served by IIS in place of the real page: reload it
-    var r = new URLSearchParams(location.search).get('return');
-    // only same-site paths, never "//evil.com"
-    return r && r.charAt(0) === '/' && r.charAt(1) !== '/' && r.charAt(1) !== '\\' ? r : '/';
-  }
-
-  // ---------- background health polling ----------
-  var POLL_MS = 3000;
-  var started = Date.now();
-  var statusEl = document.getElementById('status');
-  var statusText = document.getElementById('statusText');
-  var elapsedEl = document.getElementById('elapsed');
-  var checking = false, done = false, timer = null;
-
-  function fmt(s) { return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
-  setInterval(function () {
-    if (!done) elapsedEl.textContent = fmt(Math.floor((Date.now() - started) / 1000));
-  }, 1000);
-
-  function check() {
-    if (checking || done) return;
-    checking = true;
-    clearTimeout(timer);
-    var ctrl = 'AbortController' in window ? new AbortController() : null;
-    var abortT = setTimeout(function () { if (ctrl) ctrl.abort(); }, 8000);
-    // "/" is answered by Django (SPA index). While Daphne is down IIS returns 502 here.
-    fetch('/?__health=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined })
-      .then(function (res) {
-        if (res.ok) { online(); } else { schedule(); }
-      })
-      .catch(schedule)
-      .then(function () { clearTimeout(abortT); checking = false; });
-  }
-  function schedule() { if (!done) timer = setTimeout(check, POLL_MS); }
-  function online() {
-    done = true;
-    statusEl.classList.add('ok');
-    statusText.textContent = 'Back online — reloading…';
-    setTimeout(function () { location.replace(returnUrl()); }, 900);
-  }
-  document.getElementById('retry').addEventListener('click', check);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
-  window.addEventListener('online', check);
-  schedule();
-
-  // ---------- mini game: spark chaser ----------
-  var box = document.getElementById('game');
-  var cv = document.getElementById('canvas');
-  var ctx = cv.getContext('2d');
-  var hint = document.getElementById('hint');
-  var scoreEl = document.getElementById('score');
-  var bestEl = document.getElementById('best');
-  var W = 0, H = 0, dpr = 1;
-  var best = 0;
-  try { best = +localStorage.getItem('mt-maint-best') || 0; } catch (e) {}
-  bestEl.textContent = best;
-
-  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-  var C = {};
-  function readColors() { C = { primary: css('--primary'), primaryC: css('--primary-container'), error: css('--error'), muted: css('--outline-variant'), text: css('--on-surface-variant') }; }
-  readColors();
-
-  function resize() {
-    dpr = window.devicePixelRatio || 1;
-    var r = box.getBoundingClientRect();
-    W = r.width; H = r.height;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  window.addEventListener('resize', resize);
-  resize();
-
-  var target = { x: W / 2, y: H / 2 };
-  var player = { x: W / 2, y: H / 2, r: 9 };
-  var trail = [];
-  var bug = { x: 30, y: 30, r: 11, wobble: 0 };
-  var sparks = [];
-  var particles = [];
-  var score = 0, active = false, hitFlash = 0, shake = 0;
-
-  function setTarget(cx, cy) {
-    var r = cv.getBoundingClientRect();
-    target.x = Math.max(0, Math.min(W, cx - r.left));
-    target.y = Math.max(0, Math.min(H, cy - r.top));
-    if (!active) { active = true; hint.style.opacity = '0'; }
-  }
-  box.addEventListener('mousemove', function (e) { setTarget(e.clientX, e.clientY); });
-  box.addEventListener('touchstart', function (e) { var t = e.touches[0]; setTarget(t.clientX, t.clientY); }, { passive: true });
-  box.addEventListener('touchmove', function (e) { var t = e.touches[0]; setTarget(t.clientX, t.clientY); e.preventDefault(); }, { passive: false });
-  box.addEventListener('mouseleave', function () { active = false; hint.style.opacity = '1'; });
-
-  function spawnSpark() {
-    var x, y, tries = 0;
-    do {
-      x = 24 + Math.random() * (W - 48);
-      y = 24 + Math.random() * (H - 48);
-      tries++;
-    } while (tries < 20 && Math.hypot(x - bug.x, y - bug.y) < 80);
-    sparks.push({ x: x, y: y, r: 6, t: Math.random() * 6.28 });
-  }
-  for (var i = 0; i < 4; i++) spawnSpark();
-
-  function burst(x, y, color, n) {
-    for (var i = 0; i < n; i++) {
-      var a = Math.random() * 6.28, s = 1 + Math.random() * 3;
-      particles.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color: color });
+    :root.dark {
+      --surface: #131416;
+      --surface-container: #1c1d1f;
+      --surface-container-low: #232427;
+      --on-surface: #e3e3e4;
+      --on-surface-variant: #c4c7c5;
+      --outline-variant: #2e3033;
+      --primary: #adc6ff;
+      --primary-container: #4d8eff;
+      --primary-soft: #1f2f4d;
+      --tertiary: #ffb690;
+      --tertiary-soft: #3d2416;
+      --success: #6dd58c;
     }
-  }
 
-  function setScore(v) {
-    score = v; scoreEl.textContent = score;
-    if (score > best) { best = score; bestEl.textContent = best; try { localStorage.setItem('mt-maint-best', best); } catch (e) {} }
-  }
+    * {
+      box-sizing: border-box;
+    }
 
-  var last = performance.now();
-  function frame(now) {
-    var dt = Math.min(2, (now - last) / 16.67); last = now;
+    html,
+    body {
+      margin: 0;
+      min-height: 100%;
+    }
 
-    // player eases toward the pointer
-    player.x += (target.x - player.x) * 0.22 * dt;
-    player.y += (target.y - player.y) * 0.22 * dt;
-    trail.push({ x: player.x, y: player.y });
-    if (trail.length > 18) trail.shift();
+    body {
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--surface);
+      color: var(--on-surface);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
 
-    if (active) {
-      // bug chases, faster as the score climbs
-      var speed = (1.2 + Math.min(score, 40) * 0.07) * dt;
-      var dx = player.x - bug.x, dy = player.y - bug.y, d = Math.hypot(dx, dy) || 1;
-      bug.wobble += 0.15 * dt;
-      bug.x += (dx / d) * speed + Math.cos(bug.wobble) * 0.6;
-      bug.y += (dy / d) * speed + Math.sin(bug.wobble * 1.3) * 0.6;
+    .wrap {
+      width: 100%;
+      max-width: 560px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
 
-      if (d < player.r + bug.r) {
-        burst(player.x, player.y, C.error, 24);
-        hitFlash = 1; shake = 10;
-        setScore(0);
-        // throw the bug to the far corner
-        bug.x = player.x < W / 2 ? W - 30 : 30;
-        bug.y = player.y < H / 2 ? H - 30 : 30;
+    .notice {
+      background: var(--surface-container);
+      border: 1px solid var(--outline-variant);
+      border-radius: var(--radius);
+      padding: 32px 28px 24px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* gear icon */
+    .icon {
+      width: 72px;
+      height: 72px;
+      border-radius: 50%;
+      background: var(--primary-soft);
+      color: var(--primary);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+
+    .icon svg {
+      width: 40px;
+      height: 40px;
+    }
+
+    .icon .g1 {
+      animation: spin 6s linear infinite;
+      transform-origin: 20px 20px;
+    }
+
+    .icon .g2 {
+      animation: spin 4s linear infinite reverse;
+      transform-origin: 46px 44px;
+    }
+
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      padding: 3px 8px;
+      border-radius: var(--radius);
+      background: var(--tertiary-soft);
+      color: var(--tertiary);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 24px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .lead {
+      margin: 0;
+      font-size: 13px;
+      color: var(--on-surface-variant);
+      max-width: 420px;
+    }
+
+    /* indeterminate progress */
+    .bar {
+      width: 100%;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--surface-container-low);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .bar::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 35%;
+      background: var(--primary-container);
+      border-radius: 2px;
+      animation: slide 1.6s ease-in-out infinite;
+    }
+
+    .ok .bar::after {
+      width: 100%;
+      animation: none;
+      background: var(--success);
+    }
+
+    @keyframes slide {
+      0% {
+        left: -35%;
       }
 
-      for (var i = sparks.length - 1; i >= 0; i--) {
-        var s = sparks[i];
-        if (Math.hypot(s.x - player.x, s.y - player.y) < s.r + player.r + 2) {
-          burst(s.x, s.y, C.primaryC, 12);
-          sparks.splice(i, 1);
-          setScore(score + 1);
-          spawnSpark();
+      100% {
+        left: 100%;
+      }
+    }
+
+    .statusrow {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--on-surface-variant);
+    }
+
+    .status {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 500;
+      color: var(--on-surface);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--tertiary);
+      animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+    }
+
+    .ok .dot {
+      background: var(--success);
+      animation: none;
+    }
+
+    @keyframes pulse {
+
+      0%,
+      100% {
+        opacity: 1
+      }
+
+      50% {
+        opacity: .4
+      }
+    }
+
+    .tabnum {
+      font-variant-numeric: tabular-nums;
+    }
+
+    ul.facts {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      width: 100%;
+      display: grid;
+      gap: 8px;
+      text-align: left;
+    }
+
+    ul.facts li {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      font-size: 12px;
+      color: var(--on-surface-variant);
+      padding: 8px 10px;
+      border-radius: var(--radius);
+      background: var(--surface-container-low);
+    }
+
+    ul.facts svg {
+      width: 14px;
+      height: 14px;
+      flex: none;
+      margin-top: 2px;
+      color: var(--primary);
+    }
+
+    button {
+      border: 1px solid var(--outline-variant);
+      background: var(--surface-container);
+      color: var(--on-surface);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: var(--radius);
+      cursor: pointer;
+    }
+
+    button:hover {
+      background: var(--surface-container-low);
+    }
+
+    /* optional game */
+    details.play {
+      background: var(--surface-container);
+      border: 1px solid var(--outline-variant);
+      border-radius: var(--radius);
+    }
+
+    details.play summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 10px 14px;
+      font-size: 12px;
+      font-weight: 500;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--on-surface-variant);
+    }
+
+    details.play summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.play summary::after {
+      content: "+";
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    details.play[open] summary::after {
+      content: "–";
+    }
+
+    .scores {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      color: var(--on-surface-variant);
+      padding: 0 14px 8px;
+    }
+
+    .scores .fs-btn {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+    }
+
+    .scores .fs-btn svg {
+      width: 14px;
+      height: 14px;
+    }
+
+    .fs-status {
+      display: none;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* full screen game */
+    details.play.full {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      border: 0;
+      border-radius: 0;
+      margin: 0;
+      overflow: hidden;
+    }
+
+    details.play.full summary {
+      display: none;
+    }
+
+    details.play.full .scores {
+      height: 48px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--outline-variant);
+      font-size: 13px;
+    }
+
+    details.play.full .fs-status {
+      display: inline-flex;
+    }
+
+    details.play.full .game {
+      height: calc(100vh - 48px);
+      height: calc(100dvh - 48px);
+      border-top: 0;
+    }
+
+    details.play .fs-status.ok .dot {
+      background: var(--success);
+      animation: none;
+    }
+
+    .scores b {
+      color: var(--on-surface);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .game {
+      position: relative;
+      height: 320px;
+      border-top: 1px solid var(--outline-variant);
+      overflow: hidden;
+      cursor: none;
+      touch-action: none;
+    }
+
+    .game canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      pointer-events: none;
+      text-align: center;
+      padding: 16px;
+      transition: opacity .3s;
+    }
+
+    .hint strong {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .hint span {
+      font-size: 12px;
+      color: var(--on-surface-variant);
+    }
+
+    .foot {
+      text-align: center;
+      font-size: 11px;
+      color: var(--on-surface-variant);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+
+      .icon .g1,
+      .icon .g2,
+      .bar::after,
+      .dot {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <main class="wrap">
+    <section class="notice" id="notice">
+      <div class="icon" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="currentColor">
+          <g class="g1">
+            <path
+              d="M20 6l2.6.4.9 4.2 2.6 1.1 3.6-2.4 3.6 3.6-2.4 3.6 1.1 2.6 4.2.9.4 2.6-.4 2.6-4.2.9-1.1 2.6 2.4 3.6-3.6 3.6-3.6-2.4-2.6 1.1-.9 4.2L20 34l-2.6-.4-.9-4.2-2.6-1.1-3.6 2.4-3.6-3.6 2.4-3.6-1.1-2.6L3.8 20 3.4 17.4 3.8 14.8l4.2-.9 1.1-2.6-2.4-3.6 3.6-3.6 3.6 2.4 2.6-1.1.9-4.2zM20 14a6 6 0 100 12 6 6 0 000-12z" />
+          </g>
+          <g class="g2">
+            <path
+              d="M46 30l2 .3.7 3.1 1.9.8 2.7-1.8 2.8 2.8-1.8 2.7.8 1.9 3.1.7.3 2-.3 2-3.1.7-.8 1.9 1.8 2.7-2.8 2.8-2.7-1.8-1.9.8-.7 3.1-2 .3-2-.3-.7-3.1-1.9-.8-2.7 1.8-2.8-2.8 1.8-2.7-.8-1.9-3.1-.7-.3-2 .3-2 3.1-.7.8-1.9-1.8-2.7 2.8-2.8 2.7 1.8 1.9-.8.7-3.1zM46 39.5a4.5 4.5 0 100 9 4.5 4.5 0 000-9z" />
+          </g>
+        </svg>
+      </div>
+
+      <h1>We'll be back shortly</h1>
+      <p class="lead">Maintenance Tracker is being updated . This usually takes only a minute or two.
+        This page reloads by itself as soon as the server is back.</p>
+
+      <div class="bar" aria-hidden="true"></div>
+
+      <div class="statusrow">
+        <div class="status" role="status" aria-live="polite"><span class="dot"></span><span id="statusText">Waiting for
+            server…</span></div>
+        <span>Waiting <b class="tabnum" id="elapsed">0s</b></span>
+        <button type="button" id="retry">Check now</button>
+      </div>
+
+
+    </section>
+
+    <details class="play" id="play" open>
+      <summary>Play while you wait</summary>
+      <div class="scores">
+        <span>Score <b id="score">0</b></span><span>Best <b id="best">0</b></span>
+        <span class="fs-status" id="fsStatus" aria-hidden="true"><span class="dot"></span><span
+            id="fsStatusText">Waiting for server…</span></span>
+        <button type="button" class="fs-btn" id="fullBtn" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round" aria-hidden="true">
+            <path id="fullIcon" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+          </svg>
+          <span id="fullLabel">Full screen</span>
+        </button>
+      </div>
+      <div class="game" id="game">
+        <canvas id="canvas"></canvas>
+        <div class="hint" id="hint"><strong>Move your mouse here to play</strong></div>
+      </div>
+    </details>
+
+    <p class="foot" id="checkInfo"></p>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // ---------- theme (same key the app uses) ----------
+      try {
+        var pref = localStorage.getItem('color-theme');
+        if (pref === 'dark' || (!pref && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) { }
+
+      // ---------- where to go when the server is back ----------
+      function returnUrl() {
+        var onOwnUrl = /\/maintenance\.html$/i.test(location.pathname);
+        if (!onOwnUrl) return location.href; // served by IIS in place of the real page: reload it
+        var r = new URLSearchParams(location.search).get('return');
+        // only same-site paths, never "//evil.com"
+        return r && r.charAt(0) === '/' && r.charAt(1) !== '/' && r.charAt(1) !== '\\' ? r : '/';
+      }
+
+      // ---------- background health polling ----------
+      var POLL_MS = 3000;
+      var started = Date.now();
+      var noticeEl = document.getElementById('notice');
+      var statusText = document.getElementById('statusText');
+      var elapsedEl = document.getElementById('elapsed');
+      var checking = false, done = false, timer = null;
+
+      function fmt(s) { return s < 60 ? s + 's' : Math.floor(s / 60) + 'm ' + (s % 60) + 's'; }
+      setInterval(function () {
+        if (!done) elapsedEl.textContent = fmt(Math.floor((Date.now() - started) / 1000));
+      }, 1000);
+
+      function check() {
+        if (checking || done) return;
+        checking = true;
+        clearTimeout(timer);
+        statusText.textContent = 'Checking…';
+        var ctrl = 'AbortController' in window ? new AbortController() : null;
+        var abortT = setTimeout(function () { if (ctrl) ctrl.abort(); }, 8000);
+        // "/" is answered by Django (SPA index). While Daphne is down IIS returns 502 here.
+        fetch('/?__health=' + Date.now(), { cache: 'no-store', credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined })
+          .then(function (res) {
+            if (res.ok) { online(); } else { schedule(); }
+          })
+          .catch(schedule)
+          .then(function () { clearTimeout(abortT); checking = false; });
+      }
+      // the full screen game shows the same server status
+      var fsStatus = document.getElementById('fsStatus');
+      var fsStatusText = document.getElementById('fsStatusText');
+      new MutationObserver(function () { fsStatusText.textContent = statusText.textContent; })
+        .observe(statusText, { childList: true, characterData: true, subtree: true });
+
+      function schedule() {
+        if (done) return;
+        statusText.textContent = 'Waiting for server…';
+        timer = setTimeout(check, POLL_MS);
+      }
+      function online() {
+        done = true;
+        noticeEl.classList.add('ok');
+        fsStatus.classList.add('ok');
+        statusText.textContent = 'Back online — reloading…';
+        setTimeout(function () { location.replace(returnUrl()); }, 900);
+      }
+      document.getElementById('retry').addEventListener('click', check);
+      document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+      window.addEventListener('online', check);
+      schedule();
+
+      // ---------- optional mini game: spark chaser ----------
+      var playEl = document.getElementById('play');
+      var box = document.getElementById('game');
+      var cv = document.getElementById('canvas');
+      var ctx = cv.getContext('2d');
+      var hint = document.getElementById('hint');
+      var scoreEl = document.getElementById('score');
+      var bestEl = document.getElementById('best');
+      var W = 0, H = 0, dpr = 1;
+      var best = 0;
+      try { best = +localStorage.getItem('mt-maint-best') || 0; } catch (e) { }
+      bestEl.textContent = best;
+
+      function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+      var C = {};
+      function readColors() { C = { primary: css('--primary'), primaryC: css('--primary-container'), error: css('--error'), muted: css('--outline-variant') }; }
+      readColors();
+
+      var target = { x: 0, y: 0 };
+      var player = { x: 0, y: 0, r: 9 };
+      var trail = [];
+      var bug = { x: 30, y: 30, r: 11, wobble: 0 };
+      var sparks = [];
+      var particles = [];
+      var score = 0, active = false, hitFlash = 0, shake = 0, running = false;
+
+      function clampX(x, m) { return Math.max(m, Math.min(W - m, x)); }
+      function clampY(y, m) { return Math.max(m, Math.min(H - m, y)); }
+      function resize() {
+        dpr = window.devicePixelRatio || 1;
+        var r = box.getBoundingClientRect();
+        W = r.width; H = r.height;
+        cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        // keep everything inside the new play area
+        player.x = clampX(player.x, 0); player.y = clampY(player.y, 0);
+        target.x = clampX(target.x, 0); target.y = clampY(target.y, 0);
+        bug.x = clampX(bug.x, 20); bug.y = clampY(bug.y, 20);
+        sparks.forEach(function (s) { s.x = clampX(s.x, 24); s.y = clampY(s.y, 24); });
+      }
+      window.addEventListener('resize', function () { if (playEl.open) resize(); });
+
+      // ---------- full screen ----------
+      var fullBtn = document.getElementById('fullBtn');
+      var fullLabel = document.getElementById('fullLabel');
+      var fullIcon = document.getElementById('fullIcon');
+      var isFull = false;
+      function nativeFullElement() { return document.fullscreenElement || document.webkitFullscreenElement || null; }
+      function applyFull(on) {
+        if (isFull === on) return;
+        isFull = on;
+        playEl.classList.toggle('full', on);
+        document.body.style.overflow = on ? 'hidden' : '';
+        fullBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        fullLabel.textContent = on ? 'Exit full screen' : 'Full screen';
+        fullIcon.setAttribute('d', on ? 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5' : 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5');
+        // wait one frame for the new layout, then refit the canvas; a bigger area gets more sparks
+        requestAnimationFrame(function () {
+          resize();
+          if (on) { while (sparks.length < 8) spawnSpark(); } else { sparks.length = Math.min(sparks.length, 4); }
+        });
+      }
+      function enterFull() {
+        if (!playEl.open) playEl.open = true;
+        applyFull(true);
+        var req = playEl.requestFullscreen || playEl.webkitRequestFullscreen;
+        // the browser's real full screen where it is allowed; the page-filling view works everywhere
+        if (req) { try { var p = req.call(playEl); if (p && p.catch) p.catch(function () { }); } catch (e) { } }
+      }
+      function exitFull() {
+        if (nativeFullElement()) {
+          var ex = document.exitFullscreen || document.webkitExitFullscreen;
+          try { var p = ex.call(document); if (p && p.catch) p.catch(function () { }); } catch (e) { }
+        }
+        applyFull(false);
+      }
+      fullBtn.addEventListener('click', function (e) { e.preventDefault(); if (isFull) exitFull(); else enterFull(); });
+      function onNativeChange() { if (!nativeFullElement() && isFull) applyFull(false); }
+      document.addEventListener('fullscreenchange', onNativeChange);
+      document.addEventListener('webkitfullscreenchange', onNativeChange);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && isFull) exitFull();
+        if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey && !e.altKey) { if (isFull) exitFull(); else enterFull(); }
+      });
+
+      function setTarget(cx, cy) {
+        var r = cv.getBoundingClientRect();
+        target.x = Math.max(0, Math.min(W, cx - r.left));
+        target.y = Math.max(0, Math.min(H, cy - r.top));
+        if (!active) { active = true; hint.style.opacity = '0'; }
+      }
+      box.addEventListener('mousemove', function (e) { setTarget(e.clientX, e.clientY); });
+      box.addEventListener('touchstart', function (e) { var t = e.touches[0]; setTarget(t.clientX, t.clientY); }, { passive: true });
+      box.addEventListener('touchmove', function (e) { var t = e.touches[0]; setTarget(t.clientX, t.clientY); e.preventDefault(); }, { passive: false });
+      box.addEventListener('mouseleave', function () { active = false; hint.style.opacity = '1'; });
+
+      function spawnSpark() {
+        var x, y, tries = 0;
+        do {
+          x = 24 + Math.random() * (W - 48);
+          y = 24 + Math.random() * (H - 48);
+          tries++;
+        } while (tries < 20 && Math.hypot(x - bug.x, y - bug.y) < 80);
+        sparks.push({ x: x, y: y, r: 6, t: Math.random() * 6.28 });
+      }
+
+      function burst(x, y, color, n) {
+        for (var i = 0; i < n; i++) {
+          var a = Math.random() * 6.28, s = 1 + Math.random() * 3;
+          particles.push({ x: x, y: y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, color: color });
         }
       }
-    }
 
-    for (var j = particles.length - 1; j >= 0; j--) {
-      var p = particles[j];
-      p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.94; p.vy *= 0.94; p.life -= 0.03 * dt;
-      if (p.life <= 0) particles.splice(j, 1);
-    }
-
-    draw(now);
-    hitFlash = Math.max(0, hitFlash - 0.05 * dt);
-    shake = Math.max(0, shake - 0.8 * dt);
-    requestAnimationFrame(frame);
-  }
-
-  function draw(now) {
-    ctx.save();
-    ctx.clearRect(0, 0, W, H);
-    if (shake) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
-
-    // dotted grid
-    ctx.fillStyle = C.muted;
-    for (var gx = 12; gx < W; gx += 24) for (var gy = 12; gy < H; gy += 24) ctx.fillRect(gx, gy, 1.5, 1.5);
-
-    // sparks
-    sparks.forEach(function (s) {
-      var pr = s.r + Math.sin(now / 250 + s.t) * 1.5;
-      ctx.globalAlpha = 0.18; ctx.fillStyle = C.primaryC;
-      ctx.beginPath(); ctx.arc(s.x, s.y, pr * 2.2, 0, 6.28); ctx.fill();
-      ctx.globalAlpha = 1; ctx.fillStyle = C.primary;
-      ctx.beginPath(); ctx.arc(s.x, s.y, pr, 0, 6.28); ctx.fill();
-    });
-
-    // bug
-    if (active || score) {
-      ctx.fillStyle = C.error;
-      ctx.beginPath(); ctx.arc(bug.x, bug.y, bug.r, 0, 6.28); ctx.fill();
-      ctx.strokeStyle = C.error; ctx.lineWidth = 2;
-      for (var k = 0; k < 3; k++) {
-        var off = (k - 1) * 6, wig = Math.sin(now / 80 + k) * 3;
-        ctx.beginPath(); ctx.moveTo(bug.x - bug.r - 5, bug.y + off + wig); ctx.lineTo(bug.x + bug.r + 5, bug.y + off - wig); ctx.stroke();
+      function setScore(v) {
+        score = v; scoreEl.textContent = score;
+        if (score > best) { best = score; bestEl.textContent = best; try { localStorage.setItem('mt-maint-best', best); } catch (e) { } }
       }
-      ctx.fillStyle = '#fff';
-      ctx.beginPath(); ctx.arc(bug.x - 4, bug.y - 3, 2.5, 0, 6.28); ctx.arc(bug.x + 4, bug.y - 3, 2.5, 0, 6.28); ctx.fill();
-    }
 
-    // trail + player
-    for (var t = 0; t < trail.length; t++) {
-      var a = t / trail.length;
-      ctx.globalAlpha = a * 0.35; ctx.fillStyle = C.primaryC;
-      ctx.beginPath(); ctx.arc(trail[t].x, trail[t].y, player.r * a, 0, 6.28); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = hitFlash > 0 ? C.error : C.primary;
-    ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, 6.28); ctx.fill();
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(player.x, player.y, 3, 0, 6.28); ctx.fill();
+      // The game runs while "Play while you wait" is open (it is open by default).
+      playEl.addEventListener('toggle', function () { if (!playEl.open && isFull) exitFull(); startGame(); });
+      function startGame() {
+        if (!playEl.open) { active = false; return; }
+        resize();
+        if (!running) {
+          player.x = target.x = W / 2; player.y = target.y = H / 2;
+          bug.x = 30; bug.y = 30;
+          sparks = [];
+          for (var i = 0; i < 4; i++) spawnSpark();
+          running = true;
+          last = performance.now();
+          requestAnimationFrame(frame);
+        }
+      }
 
-    // particles
-    particles.forEach(function (p) {
-      ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color;
-      ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, 6.28); ctx.fill();
-    });
-    ctx.restore();
-  }
-  requestAnimationFrame(frame);
-})();
-</script>
+      var last = performance.now();
+      function frame(now) {
+        if (!playEl.open) { running = false; return; }
+        var dt = Math.min(2, (now - last) / 16.67); last = now;
+
+        player.x += (target.x - player.x) * 0.22 * dt;
+        player.y += (target.y - player.y) * 0.22 * dt;
+        trail.push({ x: player.x, y: player.y });
+        if (trail.length > 18) trail.shift();
+
+        if (active) {
+          var speed = (1.2 + Math.min(score, 40) * 0.07) * dt;
+          var dx = player.x - bug.x, dy = player.y - bug.y, d = Math.hypot(dx, dy) || 1;
+          bug.wobble += 0.15 * dt;
+          bug.x += (dx / d) * speed + Math.cos(bug.wobble) * 0.6;
+          bug.y += (dy / d) * speed + Math.sin(bug.wobble * 1.3) * 0.6;
+
+          if (d < player.r + bug.r) {
+            burst(player.x, player.y, C.error, 24);
+            hitFlash = 1; shake = 10;
+            setScore(0);
+            bug.x = player.x < W / 2 ? W - 30 : 30;
+            bug.y = player.y < H / 2 ? H - 30 : 30;
+          }
+
+          for (var i = sparks.length - 1; i >= 0; i--) {
+            var s = sparks[i];
+            if (Math.hypot(s.x - player.x, s.y - player.y) < s.r + player.r + 2) {
+              burst(s.x, s.y, C.primaryC, 12);
+              sparks.splice(i, 1);
+              setScore(score + 1);
+              spawnSpark();
+            }
+          }
+        }
+
+        for (var j = particles.length - 1; j >= 0; j--) {
+          var p = particles[j];
+          p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.94; p.vy *= 0.94; p.life -= 0.03 * dt;
+          if (p.life <= 0) particles.splice(j, 1);
+        }
+
+        draw(now);
+        hitFlash = Math.max(0, hitFlash - 0.05 * dt);
+        shake = Math.max(0, shake - 0.8 * dt);
+        requestAnimationFrame(frame);
+      }
+
+      function draw(now) {
+        ctx.save();
+        ctx.clearRect(0, 0, W, H);
+        if (shake) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
+
+        ctx.fillStyle = C.muted;
+        for (var gx = 12; gx < W; gx += 24) for (var gy = 12; gy < H; gy += 24) ctx.fillRect(gx, gy, 1.5, 1.5);
+
+        sparks.forEach(function (s) {
+          var pr = s.r + Math.sin(now / 250 + s.t) * 1.5;
+          ctx.globalAlpha = 0.18; ctx.fillStyle = C.primaryC;
+          ctx.beginPath(); ctx.arc(s.x, s.y, pr * 2.2, 0, 6.28); ctx.fill();
+          ctx.globalAlpha = 1; ctx.fillStyle = C.primary;
+          ctx.beginPath(); ctx.arc(s.x, s.y, pr, 0, 6.28); ctx.fill();
+        });
+
+        if (active || score) {
+          ctx.fillStyle = C.error;
+          ctx.beginPath(); ctx.arc(bug.x, bug.y, bug.r, 0, 6.28); ctx.fill();
+          ctx.strokeStyle = C.error; ctx.lineWidth = 2;
+          for (var k = 0; k < 3; k++) {
+            var off = (k - 1) * 6, wig = Math.sin(now / 80 + k) * 3;
+            ctx.beginPath(); ctx.moveTo(bug.x - bug.r - 5, bug.y + off + wig); ctx.lineTo(bug.x + bug.r + 5, bug.y + off - wig); ctx.stroke();
+          }
+          ctx.fillStyle = '#fff';
+          ctx.beginPath(); ctx.arc(bug.x - 4, bug.y - 3, 2.5, 0, 6.28); ctx.arc(bug.x + 4, bug.y - 3, 2.5, 0, 6.28); ctx.fill();
+        }
+
+        for (var t = 0; t < trail.length; t++) {
+          var a = t / trail.length;
+          ctx.globalAlpha = a * 0.35; ctx.fillStyle = C.primaryC;
+          ctx.beginPath(); ctx.arc(trail[t].x, trail[t].y, player.r * a, 0, 6.28); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = hitFlash > 0 ? C.error : C.primary;
+        ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, 6.28); ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(player.x, player.y, 3, 0, 6.28); ctx.fill();
+
+        particles.forEach(function (p) {
+          ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.color;
+          ctx.beginPath(); ctx.arc(p.x, p.y, 2.5, 0, 6.28); ctx.fill();
+        });
+        ctx.restore();
+      }
+
+      startGame();
+    })();
+  </script>
 </body>
+
 </html>
