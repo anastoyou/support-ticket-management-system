@@ -345,9 +345,11 @@ class MediaViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         if not serializer.validated_data.get('uploaded_by') and self.request.user and self.request.user.is_authenticated:
-            serializer.save(uploaded_by=self.request.user)
+            media = serializer.save(uploaded_by=self.request.user)
         else:
-            serializer.save()
+            media = serializer.save()
+        # No auto-assign here: the worker is assigned only when they raise the
+        # ticket as Emergency (see TicketViewSet.perform_create).
 
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:

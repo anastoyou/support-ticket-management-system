@@ -169,6 +169,12 @@ class ReportQueryEngine:
                 qs = qs.filter(security_filter)
             elif isinstance(security_filter, dict):
                 qs = qs.filter(**security_filter)
+        # Expenses and work logs of unapproved emergency tickets are drafts: not reported.
+        from apps.finance.models import Expense
+        from apps.maintenance.models import WorkLog
+        from apps.maintenance.drafts import exclude_drafts
+        if issubclass(self.model, (Expense, WorkLog)):
+            qs = exclude_drafts(qs)
         return qs
 
     def _apply_filters(self, qs, filters_config):

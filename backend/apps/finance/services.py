@@ -14,6 +14,7 @@ from .models import (
 from .receipt_generator import generate_signed_payment_receipt_image
 from apps.accounts.models import Role, CustomUser
 from apps.stores.models import Store
+from apps.maintenance.drafts import is_record_draft, draft_block_message
 
 
 def create_audit_event(entity_name, entity_id, action, actor=None, payload=None, ip_address=None):
@@ -786,7 +787,7 @@ def get_bundle_department_ids(bundle):
 
 def get_eligible_bundle_collectors(bundle, actor=None):
     """
-    Returns active Technicians in the same department(s) as `bundle.worker`
+    Returns active Technicians and Office Administrators in the same department(s) as `bundle.worker`
     who are eligible to collect payment on the worker's behalf.
     For Credit Bill bundles, only active Office Administrators are eligible alternate collectors.
     """
@@ -813,8 +814,10 @@ def get_eligible_bundle_collectors(bundle, actor=None):
     qs = (
         CustomUser.objects.filter(
             is_active=True,
-            role__role_name__icontains='technician',
             sub_departments__department_id__in=dept_ids,
+        )
+        .filter(
+            Q(role__role_name__icontains='technician') | Q(role__role_name__icontains='office admin')
         )
         .exclude(pk=getattr(bundle, 'worker_id', None))
     )
@@ -1076,6 +1079,9 @@ class ApprovalService:
                 raise ValidationError(
                     f"Approval instance #{instance_id} is already processed ({instance.status}).")
 
+            if action == 'APPROVED' and instance.expense_id and is_record_draft(instance.expense):
+                raise ValidationError(draft_block_message(instance.expense))
+
             # Check actor permission (User-wise, Guardian object perms, Model perms, or Role)
             step = instance.step
             if not cls.can_user_action_step(actor, step, instance):
@@ -1285,6 +1291,10 @@ class BundleService:
             if len(expenses) != len(expense_ids):
                 raise ValidationError("One or more expense IDs do not exist.")
 
+            for exp in expenses:
+                if is_record_draft(exp):
+                    raise ValidationError(draft_block_message(exp))
+
             credit_flags = {bool(exp.is_credit) for exp in expenses}
             if len(credit_flags) > 1:
                 raise ValidationError(
@@ -1431,6 +1441,8 @@ class BundleService:
                         'worker', 'credit_assigned_to', 'expense_type'
                     ).filter(expense_id__in=to_add_ids)
                     for exp in new_expenses:
+                        if is_record_draft(exp):
+                            raise ValidationError(draft_block_message(exp))
                         if bundle.is_credit_bundle:
                             if not exp.is_credit:
                                 raise ValidationError(
@@ -1979,6 +1991,8 @@ class LedgerService:
                     f"Ledger #{ledger_id} is in status '{ledger.status}' and cannot be modified.")
 
             expense = Expense.objects.select_for_update().get(pk=expense_id)
+            if is_record_draft(expense):
+                raise ValidationError(draft_block_message(expense))
             if ledger.expenses.filter(pk=expense_id).exists():
                 raise ValidationError(
                     f"Expense #{expense_id} is already included in Ledger Batch #{ledger_id}.")

@@ -33,6 +33,7 @@ import PageTitle from './PageTitle';
 import { TicketsView } from './pages/ticket/TicketsView';
 import { TicketHistoryView } from './pages/ticket/TicketHistoryView';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
+import { OfflineUploadIndicator } from './components/OfflineUploadIndicator';
 
 import { WebSocketListener } from './components/WebSocketListener';
 import { PushNotificationPrompt } from './components/PushNotificationPrompt';
@@ -257,6 +258,7 @@ const App: React.FC = () => {
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
         <PwaInstallPrompt />
+        <OfflineUploadIndicator />
       </Router>
     </div>
   );

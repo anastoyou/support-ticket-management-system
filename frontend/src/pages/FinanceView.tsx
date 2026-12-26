@@ -3,8 +3,10 @@ import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import {
   DollarSign, Plus, Search, RefreshCw, Filter, ShieldCheck,
-  CreditCard, Calendar, RotateCcw, Building2, Receipt, Layers, AlertCircle, CheckCircle2, X, Settings
+  CreditCard, Calendar, RotateCcw, Building2, Receipt, Layers, AlertCircle, CheckCircle2, X, Settings, Printer, Loader2
 } from 'lucide-react';
+import { buildExpensesPrintHtml, printHtmlDocument, type ExpensePrintFilter } from './finance/expensesPrintReport';
+import { sortExpenses, describeExpenseSort } from './finance/expenseSort';
 import type { RootState } from '../store';
 import { TicketDetailModal } from './ticket/TicketDetailModal';
 import { DateRangePickerCard } from './ticket/DateRangePickerCard';
@@ -276,6 +278,23 @@ export const FinanceView: React.FC = () => {
 
   // Expense & Bundle Credit Bill filter ('ALL' | 'WORKER' | 'CREDIT')
   const [creditFilter, setCreditFilter] = useState<'ALL' | 'WORKER' | 'CREDIT'>('ALL');
+  const [expenseVendorFilter, setExpenseVendorFilter] = useState<string>('ALL');
+  const [vendorOptions, setVendorOptions] = useState<{ value: string; label: string }[]>([]);
+
+  useEffect(() => {
+    if (creditFilter !== 'CREDIT') {
+      setExpenseVendorFilter('ALL');
+      return;
+    }
+    if (!token || vendorOptions.length > 0) return;
+    fetch(`${API_URL}/finance/vendors/`, { headers: { Authorization: `Token ${token}` } })
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => {
+        const list = Array.isArray(data) ? data : (data.results || []);
+        setVendorOptions(list.map((v: any) => ({ value: String(v.vendor_id), label: v.vendor_name })));
+      })
+      .catch(err => console.error('Failed to load vendors:', err));
+  }, [creditFilter, token]);
 
   // Expenses server-side pagination state
   const [expensePage, setExpensePage] = useState<number>(1);
@@ -291,12 +310,70 @@ export const FinanceView: React.FC = () => {
   const [expenseSortDirection, setExpenseSortDirection] = useState<'asc' | 'desc'>('desc');
   const expenseOrdering = expenseSortField ? `${expenseSortDirection === 'desc' ? '-' : ''}${expenseSortField}` : '-expense_date';
 
+  // Expense list filters as a query string (without pagination), shared by the table and the print report
+  const expenseFilterQuery = useMemo(() => {
+    const p = new URLSearchParams();
+    if (filterDateFrom) p.set('from_date', filterDateFrom);
+    if (filterDateTo) p.set('to_date', filterDateTo);
+    if (filterDateType) p.set('date_type', filterDateType);
+    if (ledgerBatchFilter && ledgerBatchFilter !== 'ALL') p.set('ledger_batch', ledgerBatchFilter);
+    if (statusFilter && statusFilter !== 'ALL') p.set('status', statusFilter);
+    if (bundleFilter && bundleFilter !== 'ALL') p.set('bundle_filter', bundleFilter);
+    if (creditFilter && creditFilter !== 'ALL') p.set('credit_filter', creditFilter);
+    if (expenseWorkerFilter && expenseWorkerFilter !== 'ALL') p.set('worker', expenseWorkerFilter);
+    if (creditFilter === 'CREDIT' && expenseVendorFilter !== 'ALL') p.set('vendor', expenseVendorFilter);
+    if (debouncedSearchQuery) p.set('search', debouncedSearchQuery);
+    if (expenseOrdering) p.set('ordering', expenseOrdering);
+    const qs = p.toString();
+    return qs ? `&${qs}` : '';
+  }, [filterDateFrom, filterDateTo, filterDateType, ledgerBatchFilter, statusFilter, bundleFilter, creditFilter, expenseWorkerFilter, expenseVendorFilter, debouncedSearchQuery, expenseOrdering]);
+
+  const [isPrintingExpenses, setIsPrintingExpenses] = useState(false);
+
+  const handlePrintExpenses = async () => {
+    if (!token || isPrintingExpenses) return;
+    setIsPrintingExpenses(true);
+    try {
+      const res = await fetch(`${API_URL}/finance/expense/?include_drafts=true&page_size=all${expenseFilterQuery}`, {
+        headers: { Authorization: `Token ${token}` },
+      });
+      if (!res.ok) throw new Error(`Request failed (${res.status})`);
+      const data = await res.json();
+      const rows = sortExpenses<ExpenseItem>(Array.isArray(data) ? data : (data.results || []), expenseSortField, expenseSortDirection);
+
+      const labelOf = (opts: { value: string; label: string }[], v: string) => opts.find(o => o.value === v)?.label || v;
+      const filters: ExpensePrintFilter[] = [];
+      if (filterDateFrom || filterDateTo) {
+        const fmt = (d: string) => d.split('-').reverse().join('-');
+        const range = [filterDateFrom && fmt(filterDateFrom), filterDateTo && fmt(filterDateTo)].filter(Boolean).join(' to ');
+        filters.push({ label: filterDateType ? `Ticket ${filterDateType} date` : 'Date', value: range });
+      }
+      if (statusFilter !== 'ALL') filters.push({ label: 'Status', value: labelOf(statusOptions, statusFilter) });
+      if (expenseWorkerFilter !== 'ALL') filters.push({ label: 'Worker', value: labelOf(expenseWorkerOptions, expenseWorkerFilter) });
+      if (bundleFilter !== 'ALL') filters.push({ label: 'Bundle', value: bundleFilter === 'IN_BUNDLE' ? 'Attached to Bundle' : 'Not in Bundle (Unclaimed)' });
+      if (creditFilter !== 'ALL') filters.push({ label: 'Bill Type', value: creditFilter === 'CREDIT' ? 'Credit Bills (Office)' : 'Worker Expenses' });
+      if (creditFilter === 'CREDIT' && expenseVendorFilter !== 'ALL') filters.push({ label: 'Vendor', value: labelOf(vendorOptions, expenseVendorFilter) });
+      if (ledgerBatchFilter !== 'ALL') {
+        const batch = ledgerBatches.find((b: any) => String(b.batch_id) === ledgerBatchFilter);
+        filters.push({ label: 'Ledger Batch', value: batch?.batch_name || ledgerBatchFilter });
+      }
+      if (debouncedSearchQuery) filters.push({ label: 'Search', value: debouncedSearchQuery });
+      if (expenseSortField) filters.push({ label: 'Sorted by', value: describeExpenseSort(expenseSortField, expenseSortDirection) });
+
+      printHtmlDocument(buildExpensesPrintHtml(rows, filters));
+    } catch (err: any) {
+      setErrorMessage(`Could not print expenses: ${err?.message || err}`);
+    } finally {
+      setIsPrintingExpenses(false);
+    }
+  };
+
   // Reset expensePage to 1 whenever search, filters, or sorting change
   useEffect(() => {
     if (subpage === 'expenses') {
       setExpensePage(1);
     }
-  }, [subpage, debouncedSearchQuery, statusFilter, bundleFilter, creditFilter, ledgerBatchFilter, expenseWorkerFilter, filterDateFrom, filterDateTo, filterDateType, expensePageSize, expenseOrdering]);
+  }, [subpage, debouncedSearchQuery, statusFilter, bundleFilter, creditFilter, expenseVendorFilter, ledgerBatchFilter, expenseWorkerFilter, filterDateFrom, filterDateTo, filterDateType, expensePageSize, expenseOrdering]);
 
   // Bundles server-side pagination state
   const [bundlePage, setBundlePage] = useState<number>(1);
@@ -1045,17 +1122,8 @@ export const FinanceView: React.FC = () => {
 
     try {
       if (subpage === 'expenses') {
-        const dateTypeQuery = filterDateType ? `&date_type=${encodeURIComponent(filterDateType)}` : '';
-        const batchQuery = (ledgerBatchFilter && ledgerBatchFilter !== 'ALL') ? `&ledger_batch=${encodeURIComponent(ledgerBatchFilter)}` : '';
-        const statusQuery = (statusFilter && statusFilter !== 'ALL') ? `&status=${encodeURIComponent(statusFilter)}` : '';
-        const bundleQuery = (bundleFilter && bundleFilter !== 'ALL') ? `&bundle_filter=${encodeURIComponent(bundleFilter)}` : '';
-        const creditQuery = (creditFilter && creditFilter !== 'ALL') ? `&credit_filter=${encodeURIComponent(creditFilter)}` : '';
-        const workerQuery = (expenseWorkerFilter && expenseWorkerFilter !== 'ALL') ? `&worker=${encodeURIComponent(expenseWorkerFilter)}` : '';
-        const searchParam = debouncedSearchQuery ? `&search=${encodeURIComponent(debouncedSearchQuery)}` : '';
         const paginationParams = `&page=${expensePage}&page_size=${expensePageSize}`;
-        const orderingParam = expenseOrdering ? `&ordering=${encodeURIComponent(expenseOrdering)}` : '';
-
-        const resExp = await fetch(`${API_URL}/finance/expense/?${paginationParams}${dateParams}${dateTypeQuery}${batchQuery}${statusQuery}${bundleQuery}${creditQuery}${workerQuery}${searchParam}${orderingParam}`, { headers, signal });
+        const resExp = await fetch(`${API_URL}/finance/expense/?include_drafts=true${paginationParams}${expenseFilterQuery}`, { headers, signal });
         if (signal.aborted) return;
         if (resExp.ok) {
           const expData = await resExp.json();
@@ -1261,6 +1329,8 @@ export const FinanceView: React.FC = () => {
     statusFilter,
     bundleFilter,
     creditFilter,
+    expenseVendorFilter,
+    expenseFilterQuery,
     expenseWorkerFilter,
     ledgerFilter,
     expensePage,
@@ -2955,6 +3025,33 @@ export const FinanceView: React.FC = () => {
                 placeholder="Bill Type"
               />
             </div>
+          )}
+
+          {/* Vendor Filter (Expenses subpage, Credit Bills only) */}
+          {subpage === 'expenses' && creditFilter === 'CREDIT' && (
+            <div className="w-full sm:w-44 lg:w-48 shrink-0">
+              <SearchableSelect
+                value={expenseVendorFilter}
+                onChange={(val) => setExpenseVendorFilter(val || 'ALL')}
+                className="w-full h-9 bg-surface-container-low border border-outline-variant hover:border-outline text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary transition-colors shadow-2xs"
+                options={[{ value: 'ALL', label: 'All Vendors' }, ...vendorOptions]}
+                placeholder="All Vendors"
+              />
+            </div>
+          )}
+
+          {/* Print all filtered expenses (every page) */}
+          {subpage === 'expenses' && (
+            <button
+              type="button"
+              onClick={handlePrintExpenses}
+              disabled={isPrintingExpenses}
+              title="Print all expenses matching the current filters"
+              className="h-9 px-3 rounded bg-surface-container-low border border-outline-variant hover:border-outline hover:bg-surface-container-high text-on-surface text-xs font-semibold transition-colors inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-2xs disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isPrintingExpenses ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Printer className="w-3.5 h-3.5" />}
+              Print
+            </button>
           )}
 
           {/* Ledger Batch Filter (Applicable for Expenses subpage) */}

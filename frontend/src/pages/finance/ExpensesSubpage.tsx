@@ -2,11 +2,12 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Receipt, PlusCircle, Trash2, X, AlertCircle, Loader2, FileText, Eye, CheckCircle2, Building2, Calendar, DollarSign, User, Paperclip, Upload, RotateCcw, RotateCw, Image as ImageIcon, ShieldCheck, Headphones, Video, Check, ChevronDown, ChevronRight, MessageSquare, Ticket, ExternalLink, Pencil, SlidersHorizontal, Rows3, ChevronsUp, RefreshCw, Plus, ArrowUpDown, ArrowUp, ArrowDown, Send, CreditCard,
-  MoveHorizontal
+  MoveHorizontal, AlertTriangle
 } from 'lucide-react';
 import type { ExpenseItem, ApprovalInstanceItem, ApprovalStepInfo } from './types';
 import { isCashOfficeRoleUser, isOfficeAdminOrAdminUser } from './types';
 import { resolveRemarkOnExpenseTypeChange } from './expenseStatus';
+import { sortExpenses } from './expenseSort';
 import { AiRemarkBadge, AiRemarkHover, AiOriginalRemark } from './AiRemarkBadge';
 import { VendorPicker, VendorSelectModal, type VendorItem, type VendorPromptRequest } from './VendorSelectModal';
 import { ApprovalsSubpage, type ApprovalsSubpageProps } from './ApprovalsSubpage';
@@ -1507,51 +1508,10 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
     }
   };
 
-  const sortedExpenses = useMemo(() => {
-    const list = [...paginatedExpenses];
-    if (!currentSortField) return list;
-    return list.sort((a: any, b: any) => {
-      let valA: any = '';
-      let valB: any = '';
-
-      if (currentSortField === 'expense_id') {
-        valA = Number(a.expense_id || 0);
-        valB = Number(b.expense_id || 0);
-        return currentSortDirection === 'asc' ? valA - valB : valB - valA;
-      } else if (currentSortField === 'amount') {
-        valA = parseFloat(String(a.amount || 0));
-        valB = parseFloat(String(b.amount || 0));
-        return currentSortDirection === 'asc' ? valA - valB : valB - valA;
-      } else if (currentSortField === 'expense_date') {
-        valA = new Date(a.expense_date || 0).getTime();
-        valB = new Date(b.expense_date || 0).getTime();
-        return currentSortDirection === 'asc' ? valA - valB : valB - valA;
-      } else if (currentSortField === 'category') {
-        valA = (a.expense_type_detail?.expense_name || (typeof a.expense_type === 'object' ? a.expense_type?.expense_name : '') || '').toLowerCase();
-        valB = (b.expense_type_detail?.expense_name || (typeof b.expense_type === 'object' ? b.expense_type?.expense_name : '') || '').toLowerCase();
-      } else if (currentSortField === 'remarks') {
-        valA = (a.remarks || '').toLowerCase();
-        valB = (b.remarks || '').toLowerCase();
-      } else if (currentSortField === 'worker') {
-        const workerA = a.worker_detail || (typeof a.worker === 'object' ? a.worker : null);
-        const workerB = b.worker_detail || (typeof b.worker === 'object' ? b.worker : null);
-        valA = (workerA?.full_name || workerA?.username || '').toLowerCase();
-        valB = (workerB?.full_name || workerB?.username || '').toLowerCase();
-      } else if (currentSortField === 'ticket') {
-        const rawTicketA = a.ticket_details || a.ticket;
-        const rawTicketB = b.ticket_details || b.ticket;
-        valA = (typeof rawTicketA === 'object' && rawTicketA ? (rawTicketA.work_order_no || `${rawTicketA.ticket_id || ''}`) : `${rawTicketA || ''}`).toLowerCase();
-        valB = (typeof rawTicketB === 'object' && rawTicketB ? (rawTicketB.work_order_no || `${rawTicketB.ticket_id || ''}`) : `${rawTicketB || ''}`).toLowerCase();
-      } else if (currentSortField === 'sub_department') {
-        valA = (a.ticket_details?.sub_department_name || a.sub_department_name || (typeof a.ticket === 'object' && a.ticket?.nature?.sub_department?.sub_department_name) || '').toLowerCase();
-        valB = (b.ticket_details?.sub_department_name || b.sub_department_name || (typeof b.ticket === 'object' && b.ticket?.nature?.sub_department?.sub_department_name) || '').toLowerCase();
-      }
-
-      if (valA < valB) return currentSortDirection === 'asc' ? -1 : 1;
-      if (valA > valB) return currentSortDirection === 'asc' ? 1 : -1;
-      return 0;
-    });
-  }, [paginatedExpenses, currentSortField, currentSortDirection]);
+  const sortedExpenses = useMemo(
+    () => sortExpenses(paginatedExpenses, currentSortField, currentSortDirection),
+    [paginatedExpenses, currentSortField, currentSortDirection]
+  );
 
   const renderSortHeader = (field: string, label: string, className = "px-4 py-3", alignRight = false) => {
     const isActive = currentSortField === field;
@@ -1940,7 +1900,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
         (approvalData?.app?.status === 'Rejected')
       );
       const requiresApproval = (exp.expense_type_detail as any)?.approve_required !== false && (exp.expense_type as any)?.approve_required !== false;
-      if (isPaid || isApproved || isRework || isRejected || !requiresApproval) return false;
+      if (exp.is_draft || isPaid || isApproved || isRework || isRejected || !requiresApproval) return false;
 
       // Check if current user is authorized to approve this specific active pending step
       if (isAdmin) return true;
@@ -2781,7 +2741,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                         canUserActionActiveStep = isUserMatch || isRoleMatch;
                       }
 
-                      const canActionExpense = canUserActionActiveStep;
+                      // Emergency-ticket expenses wait for the ticket's approval first.
+                      const isDraftExpense = Boolean(exp.is_draft);
+                      const canActionExpense = canUserActionActiveStep && !isDraftExpense;
 
                       // Person / Approver info
                       let approverDetailText = '';
@@ -2863,7 +2825,7 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                               setLastActiveExpenseId(exp.expense_id);
                               toggleExpandExpense(exp.expense_id);
                             }}
-                            className={`cursor-pointer transition-colors ${isLastActive
+                            className={`cursor-pointer transition-colors ${isDraftExpense && !isLastActive && !isExpanded ? 'bg-error-container/30 border-l-4 border-l-error ' : ''}${isLastActive
                               ? 'bg-blue-100/75 dark:bg-blue-900/40 border-l-4 border-l-blue-600 dark:border-l-blue-400 ring-1 ring-inset ring-blue-500/30'
                               : isExpanded
                                 ? 'bg-primary/10 dark:bg-primary/20 border-l-4 border-l-primary'
@@ -3057,34 +3019,41 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
                                       )}
                                     </div>
                                   ) : (
-                                  <div
-                                    className="whitespace-nowrap"
-                                    title={[
-                                      statusText,
-                                      statusText === 'Pending Approval' ? (activePendingInstance || activeApp)?.step_name : '',
-                                      approverDetailText && approverDetailText !== statusText ? approverDetailText : '',
-                                      'Unclaimed',
-                                    ].filter(Boolean).join(' • ')}
-                                  >
-                                    {renderStatusBadge(
-                                      statusText,
-                                      isExpensePending && !isRejectedOrRework && canActionExpense,
-                                      undefined,
-                                      isExpensePending && Boolean(
-                                        (approvalData?.group?.items || (exp as any).approval_instances || []).some(
-                                          (inst: any) => inst.status === 'Approved' && (
-                                            (inst.action_by_username && currentUsername && inst.action_by_username.toLowerCase() === currentUsername.toLowerCase()) ||
-                                            (inst.action_by && currentUserId && (String(inst.action_by) === String(currentUserId) || String((inst.action_by as any)?.id) === String(currentUserId)))
+                                    <div
+                                      className="whitespace-nowrap"
+                                      title={[
+                                        statusText,
+                                        statusText === 'Pending Approval' ? (activePendingInstance || activeApp)?.step_name : '',
+                                        approverDetailText && approverDetailText !== statusText ? approverDetailText : '',
+                                        'Unclaimed',
+                                      ].filter(Boolean).join(' • ')}
+                                    >
+                                      {isDraftExpense ? (
+                                        <span
+                                          className="px-2 py-1 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 text-[11px] font-semibold transition-colors inline-flex items-center gap-1 cursor-pointer shadow-2xs disabled:opacity-50"
+                                          title="Emergency ticket not approved yet. Approve the ticket first, then this expense goes for approval."
+                                        >
+                                          <AlertTriangle className="w-3 h-3" /> Approve EMR ticket
+                                        </span>
+                                      ) : renderStatusBadge(
+                                        statusText,
+                                        isExpensePending && !isRejectedOrRework && canActionExpense,
+                                        undefined,
+                                        isExpensePending && Boolean(
+                                          (approvalData?.group?.items || (exp as any).approval_instances || []).some(
+                                            (inst: any) => inst.status === 'Approved' && (
+                                              (inst.action_by_username && currentUsername && inst.action_by_username.toLowerCase() === currentUsername.toLowerCase()) ||
+                                              (inst.action_by && currentUserId && (String(inst.action_by) === String(currentUserId) || String((inst.action_by as any)?.id) === String(currentUserId)))
+                                            )
                                           )
                                         )
-                                      )
-                                    )}
-                                    {/* {isExpensePending && !isRejectedOrRework && approverDetailText && (
+                                      )}
+                                      {/* {isExpensePending && !isRejectedOrRework && approverDetailText && (
                                       <div className="text-[10px] text-on-surface-variant font-medium mt-0.5 truncate max-w-[190px]" title={approverDetailText}>
                                         {approverDetailText}
                                       </div>
                                     )} */}
-                                  </div>
+                                    </div>
                                   )
                                 )}
                               </div>
@@ -4858,12 +4827,12 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
         const gridCols = n <= 1 ? 1 : n <= 4 ? 2 : 3;
         const gridRows = Math.max(1, Math.ceil(n / gridCols));
 
-        // Desktop: the empty half opposite the click, full height. Small screens: a half-height sheet.
+        // Desktop: 1/3 of the screen opposite the click, full height. Small screens: a half-height sheet.
         const posCls = [
           'left-2 right-2',
           inlineEdit.vSide === 'top' ? 'top-2 bottom-[calc(50vh+4px)]' : 'top-[calc(50vh+4px)] bottom-2',
           'md:top-4 md:bottom-4',
-          inlineEdit.side === 'left' ? 'md:left-4 md:right-[calc(50vw+16px)]' : 'md:right-4 md:left-[calc(50vw+16px)]',
+          inlineEdit.side === 'left' ? 'md:left-4 md:right-[calc(66.666vw+16px)]' : 'md:right-4 md:left-[calc(66.666vw+16px)]',
         ].join(' ');
         // A user-chosen size replaces the default half-screen extent on the panel's inner edge
         const sizeStyle: React.CSSProperties = {};

@@ -77,7 +77,8 @@ class FinancialSystemTestCase(TestCase):
             nature=self.nature,
             priority=self.priority,
             status=self.status,
-            created_by=self.office_user
+            created_by=self.office_user,
+            approved_by=self.office_user,  # approved: its expenses count
         )
 
         # Seed Workflow
@@ -363,6 +364,7 @@ class ExpenseApiFlowTestCase(TestCase):
             priority=self.priority,
             status=self.status,
             created_by=self.office,
+            approved_by=self.office,  # approved: its expenses count
         )
 
         self.exp_wf = ApprovalWorkflow.objects.create(
@@ -559,12 +561,14 @@ class LedgerGroupBundleRemovalTestCase(TestCase):
         self.ticket1 = Ticket.objects.create(
             work_order_no="WO-1001", title="AC", department=self.dept,
             store=self.store, nature=self.nature1, priority=self.priority,
-            status=self.status, created_by=self.office_user
+            status=self.status, created_by=self.office_user,
+            approved_by=self.office_user,  # approved: its expenses count
         )
         self.ticket2 = Ticket.objects.create(
             work_order_no="WO-1002", title="Civil", department=self.dept,
             store=self.store, nature=self.nature2, priority=self.priority,
-            status=self.status, created_by=self.office_user
+            status=self.status, created_by=self.office_user,
+            approved_by=self.office_user,  # approved: its expenses count
         )
 
     def _make_approved_bundle(self, ticket, amount_str):
@@ -1272,6 +1276,7 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
             priority=self.priority,
             status=self.status_open,
             created_by=self.office_admin,
+            approved_by=self.office_admin,  # approved: its expenses count
         )
 
     def _create_bundle(self, worker, amount="33.500", approve=True):
@@ -2252,6 +2257,7 @@ class CreditBillMainCashOfficeTestCase(TestCase):
             status=self.status_open,
             priority=self.priority,
             created_by=self.worker,
+            approved_by=self.worker,  # approved: its expenses count
         )
 
     def test_credit_bill_lifecycle_and_main_cash_office_only_settlement(self):

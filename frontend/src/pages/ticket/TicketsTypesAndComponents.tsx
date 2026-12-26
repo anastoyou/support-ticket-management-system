@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Eye, FileText, Trash2, Headphones, X, Download, Play, Pause, Image as ImageIcon, Video, RotateCcw, RotateCw, RefreshCw, Save, Check, Loader2, Volume2, VolumeX, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Eye, FileText, Trash2, Headphones, X, Download, Play, Pause, Image as ImageIcon, Video, RotateCcw, RotateCw, RefreshCw, Save, Check, Loader2, Volume2, VolumeX, ChevronLeft, ChevronRight, Siren } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { MEDIA_BASE, getMediaUrl } from '@/utils/media';
@@ -43,6 +43,8 @@ export interface Ticket {
     created_by: UserStub;
     created_date: string;
     approved_by?: UserStub | null;
+    /** Open, unapproved ticket a worker raised and started on (emergency job). */
+    is_emergency?: boolean;
     approved_date?: string | null;
     rejected_by?: UserStub | null;
     rejected_date?: string | null;
@@ -922,6 +924,25 @@ export const SectionTitle: React.FC<{ icon: React.ReactNode; label: string }> = 
 );
 
 export const Divider = () => <div className="border-t border-outline-variant dark:border-dark-outline-variant" />;
+
+/**
+ * Emergency ticket: a worker raised it and started work before approval.
+ * Solid red with a pulsing beacon so it stands out among Open tickets.
+ */
+export const EmergencyBadge: React.FC<{ size?: 'sm' | 'md' }> = ({ size = 'sm' }) => (
+    <span
+        className={`inline-flex items-center gap-1 rounded bg-error text-on-error font-bold uppercase tracking-wider shadow-sm ring-2 ring-error/30 whitespace-nowrap ${size === 'md' ? 'px-2 py-0.5 text-[11px]' : 'px-1.5 py-0.5 text-[9px] h-4'}`}
+        title="Emergency: work started before approval. Needs office approval."
+    >
+        EMR
+        <span className="relative flex h-1.5 w-1.5">
+            {/* <span className="absolute inline-flex h-full w-full rounded-full bg-on-error opacity-75 " /> */}
+            <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-on-error animate-ping" />
+        </span>
+        {/* <Siren className={size === 'md' ? 'w-3.5 h-3.5' : 'w-3 h-3'} /> */}
+
+    </span>
+);
 
 export const statusColor = (s: string) => {
     switch (s) {

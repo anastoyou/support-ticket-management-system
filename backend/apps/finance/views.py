@@ -34,6 +34,7 @@ from .services import (
     get_cash_officer_allocated_claim_q, get_cash_officer_allocated_claims_qs,
     apply_expense_credit_mark, _is_office_admin_or_finance_admin, is_credit_claim
 )
+from apps.maintenance.drafts import exclude_drafts, is_record_draft, draft_block_message
 
 
 def _parse_optional_bool(val):
@@ -112,12 +113,12 @@ class FinancePagination(PageNumberPagination):
                             'pk', filter=Q(status='Approved'))
                     )
                     from apps.finance.models import Expense
-                    eligible_qs = Expense.objects.filter(
+                    eligible_qs = exclude_drafts(Expense.objects.filter(
                         is_claimed=False,
                         claim__isnull=True
                     ).filter(
                         Q(approved=True) | Q(expense_type__approve_required=False)
-                    )
+                    ))
                     req = getattr(self, 'request', None)
                     if req:
                         from_date = req.query_params.get(
@@ -302,7 +303,12 @@ class ExpenseViewSet(viewsets.ModelViewSet):
 
         ticket = self.request.query_params.get("ticket")
         if ticket:
+            # A ticket's own screen shows its draft expenses too.
             queryset = queryset.filter(ticket_id=ticket)
+        elif self.action == 'list' and _parse_optional_bool(
+                self.request.query_params.get("include_drafts")) is not True:
+            # Expenses of unapproved emergency tickets stay out of finance lists.
+            queryset = exclude_drafts(queryset)
 
         is_claimed = self.request.query_params.get("is_claimed")
         if is_claimed is not None:
@@ -341,6 +347,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 is_credit=True,
                 credit_assigned_to_id=int(credit_assigned_to_param),
             )
+
+        vendor_param = self.request.query_params.get("vendor")
+        if vendor_param and str(vendor_param).isdigit():
+            queryset = queryset.filter(is_credit=True, vendor_id=int(vendor_param))
 
         payee_param = self.request.query_params.get("payee")
         if payee_param and str(payee_param).isdigit():
@@ -715,6 +725,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
             expense.approved = True
             expense.approved_by = user
             expense.save(update_fields=['approved', 'approved_by'])
+        elif is_record_draft(expense):
+            # Draft: the approval workflow starts when the ticket is approved.
+            pass
         else:
             # Trigger single Expense approval workflow if an active Expense workflow exists
             wf = ApprovalWorkflow.objects.filter(
@@ -791,9 +804,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                 ['status'] if hasattr(updated_expense, 'status') else []))
 
             # Start/restart approval workflow so a fresh Pending instance is created at Step 1
+            # (held back for drafts until their ticket is approved)
             wf = ApprovalWorkflow.objects.filter(
                 entity_type='Expense', is_active=True).first()
-            if wf:
+            if wf and not is_record_draft(updated_expense):
                 ApprovalService.start_workflow(
                     updated_expense, user, ip_address=self.request.META.get('REMOTE_ADDR'))
 
@@ -844,6 +858,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         if expense.approved:
             raise exceptions.ValidationError(
                 {'detail': 'This expense is already approved.'})
+
+        if is_record_draft(expense):
+            raise exceptions.ValidationError(
+                {'detail': draft_block_message(expense)})
 
         role_name = (user.role.role_name.lower().strip() if hasattr(
             user, 'role') and user.role else '') if user else ''
@@ -899,6 +917,9 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         user = request.user
         if action_name == 'APPROVED':
             _require_vendor_for_credit(mark_as_credit, vendor)
+            if is_record_draft(expense):
+                raise exceptions.ValidationError(
+                    {'detail': draft_block_message(expense)})
 
         pending_instance = expense.approval_instances.filter(
             status='Pending').order_by('created_at').first()
@@ -1063,7 +1084,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         from django.core.exceptions import ValidationError as DjangoValidationError
 
         # Prefetch expenses and their active pending instances in a single query
-        expenses_qs = Expense.objects.filter(pk__in=expense_ids).prefetch_related(
+        expenses_qs = Expense.objects.filter(pk__in=expense_ids).select_related(
+            'ticket__status').prefetch_related(
             Prefetch(
                 'approval_instances',
                 queryset=ApprovalInstance.objects.filter(status='Pending').select_related(
@@ -1096,6 +1118,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     continue
 
                 if expense.approved:
+                    continue
+
+                if is_record_draft(expense):
+                    errors.append(draft_block_message(expense))
                     continue
 
                 # Check if there is an active pending approval instance
@@ -1223,10 +1249,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         def _fetch_period_data(from_date, to_date):
             if not from_date or not to_date:
                 return None
-            qs = Expense.objects.filter(
+            qs = exclude_drafts(Expense.objects.filter(
                 expense_date__gte=from_date,
                 expense_date__lte=to_date
-            )
+            ))
             if target_dept_ids:
                 qs = qs.filter(
                     Q(ticket__department_id__in=target_dept_ids) |
@@ -1442,10 +1468,10 @@ class ExpenseViewSet(viewsets.ModelViewSet):
                     return float(fallback_rate)
                 return 0.0
 
-            work_logs_qs = WorkLog.objects.filter(
+            work_logs_qs = exclude_drafts(WorkLog.objects.filter(
                 work_date__gte=from_date,
                 work_date__lte=to_date
-            ).select_related('ticket__store', 'ticket__nature', 'worker').prefetch_related('stores')
+            )).select_related('ticket__store', 'ticket__nature', 'worker').prefetch_related('stores')
 
             if target_dept_ids:
                 work_logs_qs = work_logs_qs.filter(
@@ -2576,9 +2602,9 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             'department') or request.query_params.get('department_id')
 
         # 1. Regular Worker Pool (is_credit=False): technician out-of-pocket expenses ONLY
-        exp_qs = Expense.objects.filter(
+        exp_qs = exclude_drafts(Expense.objects.filter(
             is_claimed=False, claim__isnull=True, is_credit=False
-        )
+        ))
         if from_date:
             exp_qs = exp_qs.filter(expense_date__gte=from_date)
         if to_date:
@@ -2626,9 +2652,9 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         agg_map = {item['worker_id']: item for item in aggregated}
         worker_ids_with_expenses = list(agg_map.keys())
 
-        # Base query for all technicians (role contains technician/worker OR anyone who has regular expenses)
+        # Base query for all technicians (role contains technician/worker/office admin OR anyone who has regular expenses)
         tech_filter = Q(role__role_name__icontains='technician') | Q(
-            role__role_name__icontains='worker')
+            role__role_name__icontains='worker') | Q(role__role_name__icontains='office admin')
         if worker_ids_with_expenses:
             tech_filter |= Q(pk__in=worker_ids_with_expenses)
 
@@ -2692,12 +2718,12 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             })
 
         # 2. Office Administrator Credit Bill Pool (is_credit=True, payable at Main Cash Office)
-        credit_qs = Expense.objects.filter(
+        credit_qs = exclude_drafts(Expense.objects.filter(
             is_claimed=False,
             claim__isnull=True,
             is_credit=True,
             credit_assigned_to__isnull=False,
-        )
+        ))
         if from_date:
             credit_qs = credit_qs.filter(expense_date__gte=from_date)
         if to_date:
@@ -4346,7 +4372,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['get'], url_path='available-approved-expenses')
     def available_approved_expenses(self, request):
         store_id = request.query_params.get('store_id')
-        qs = Expense.objects.filter(approved=True, ledgers__isnull=True)
+        qs = exclude_drafts(Expense.objects.filter(approved=True, ledgers__isnull=True))
         if store_id:
             from django.db.models import Q
             qs = qs.filter(Q(responsible_store_id=store_id)
@@ -4471,6 +4497,9 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         user = self.request.user
         if not user or user.is_anonymous:
             return ApprovalInstance.objects.none()
+
+        # Expenses of unapproved emergency tickets are not up for approval yet.
+        queryset = exclude_drafts(queryset, ticket_field='expense__ticket')
 
         my_role_only = self.request.query_params.get("assigned_to_me")
         if my_role_only is not None and my_role_only.lower() in ('true', '1', 'yes'):

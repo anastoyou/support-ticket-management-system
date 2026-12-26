@@ -45,7 +45,8 @@ class DashboardMetricsEngineTest(TestCase):
             status=self.status_open,
             title='AC Unit Leak',
             description='Fix water leakage',
-            created_by=self.admin_user
+            created_by=self.admin_user,
+            approved_by=self.admin_user,  # approved: its costs count
         )
 
         self.alloc = Allocation.objects.create(

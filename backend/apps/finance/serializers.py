@@ -397,10 +397,15 @@ class ExpenseSerializer(serializers.ModelSerializer):
     sub_department_name = serializers.SerializerMethodField()
     vendor_detail = serializers.SerializerMethodField()
     ledger_detail = serializers.SerializerMethodField()
+    is_draft = serializers.SerializerMethodField()
 
     class Meta:
         model = Expense
         fields = '__all__'
+
+    def get_is_draft(self, obj):
+        from apps.maintenance.drafts import is_record_draft
+        return is_record_draft(obj)
 
     def get_vendor_detail(self, obj):
         return serialize_vendor_summary(obj.vendor) if obj.vendor_id else None

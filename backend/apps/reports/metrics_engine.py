@@ -8,6 +8,7 @@ from datetime import datetime, time
 from django.db.models import Q, Sum, Count, Avg, F
 from django.utils import timezone
 from apps.maintenance.models import Ticket, Status, Allocation, WorkLog
+from apps.maintenance.drafts import exclude_drafts
 from apps.finance.models import Expense
 from apps.stores.models import Store, Department, SubDepartment
 from apps.accounts.models import CustomUser
@@ -253,7 +254,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     # Financial Aggregations for matching tickets
     matched_ticket_ids = ticket_qs.values_list('ticket_id', flat=True)
 
-    expense_qs = Expense.objects.filter(ticket_id__in=matched_ticket_ids)
+    expense_qs = exclude_drafts(Expense.objects.filter(ticket_id__in=matched_ticket_ids))
     if from_dt:
         expense_qs = expense_qs.filter(expense_date__gte=from_dt.date())
     if to_dt:
@@ -264,7 +265,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     unapproved_expense_count = unapproved_expense_qs.count()
     unapproved_expense_amount = float(unapproved_expense_qs.aggregate(total=Sum('amount'))['total'] or 0.0)
 
-    worklog_qs = WorkLog.objects.filter(ticket_id__in=matched_ticket_ids)
+    worklog_qs = exclude_drafts(WorkLog.objects.filter(ticket_id__in=matched_ticket_ids))
     if from_dt:
         worklog_qs = worklog_qs.filter(work_date__gte=from_dt.date())
     if to_dt:
@@ -302,7 +303,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
 
     for w in workers_qs[:50]:
         w_allocs = Allocation.objects.filter(worker=w, ticket_id__in=matched_ticket_ids)
-        w_logs = WorkLog.objects.filter(worker=w, ticket_id__in=matched_ticket_ids)
+        w_logs = exclude_drafts(WorkLog.objects.filter(worker=w, ticket_id__in=matched_ticket_ids))
         if from_dt:
             w_logs = w_logs.filter(work_date__gte=from_dt.date())
         if to_dt:
@@ -373,7 +374,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
         s_in_prog = s_tickets.filter(status__status_name__iexact='in progress').count()
         s_loc_appr = s_tickets.filter(status__status_name__iexact='location approval').count()
         s_compl = s_tickets.filter(status__status_name__iexact='completed').count()
-        s_cost = float(Expense.objects.filter(responsible_store=s).aggregate(total=Sum('amount'))['total'] or 0.0)
+        s_cost = float(exclude_drafts(Expense.objects.filter(responsible_store=s)).aggregate(total=Sum('amount'))['total'] or 0.0)
 
         store_breakdown.append({
             'store_id': s.store_id,
@@ -392,7 +393,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     for d in depts_list:
         d_count = ticket_qs.filter(department=d).count()
         if d_count > 0:
-            d_cost = float(Expense.objects.filter(ticket__department=d).aggregate(total=Sum('amount'))['total'] or 0.0)
+            d_cost = float(exclude_drafts(Expense.objects.filter(ticket__department=d)).aggregate(total=Sum('amount'))['total'] or 0.0)
             dept_distribution.append({
                 'department_id': d.department_id,
                 'department_name': d.department_name,

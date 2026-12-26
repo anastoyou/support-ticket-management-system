@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
     Search, Plus, AlertTriangle, FileText,
     ChevronLeft, ChevronRight, RefreshCw, Download, Filter,
-    MoreVertical, X, LayoutList, LayoutGrid, MapPin, Building2, Clock, User, Smartphone, Monitor
+    MoreVertical, X, LayoutList, LayoutGrid, MapPin, Building2, Clock, User, Smartphone, Monitor, Siren
 } from 'lucide-react';
 
 import { AgGridReact } from 'ag-grid-react';
@@ -14,7 +14,7 @@ import type { ColDef } from 'ag-grid-community';
 
 import Can from '@/hooks/Can';
 import {
-    API_URL, statusColor, getMediaUrl
+    API_URL, statusColor, getMediaUrl, EmergencyBadge
 } from './TicketsTypesAndComponents';
 import type { Ticket } from './TicketsTypesAndComponents';
 import { TicketDetailModal } from './TicketDetailModal';
@@ -146,6 +146,8 @@ export const TicketsView: React.FC = () => {
         const p = new URLSearchParams(window.location.search).get('worker');
         return p || '';
     });
+    const [filterEmergency, setFilterEmergency] = useState(() =>
+        new URLSearchParams(window.location.search).get('emergency') === 'true');
     const [filterSubDept, setFilterSubDept] = useState(() => {
         const p = new URLSearchParams(window.location.search).get('sub_department') || new URLSearchParams(window.location.search).get('sub_dept');
         return p || '';
@@ -194,7 +196,7 @@ export const TicketsView: React.FC = () => {
         try {
             const saved = localStorage.getItem('ticket-kanban-collapsed-statuses');
             if (saved) return JSON.parse(saved);
-        } catch {}
+        } catch { }
         return [];
     });
 
@@ -204,7 +206,7 @@ export const TicketsView: React.FC = () => {
             const next = prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key];
             try {
                 localStorage.setItem('ticket-kanban-collapsed-statuses', JSON.stringify(next));
-            } catch {}
+            } catch { }
             return next;
         });
     };
@@ -502,6 +504,7 @@ export const TicketsView: React.FC = () => {
             if (filterStatus) query.set('status', filterStatus);
             if (filterPriority) query.set('priority', filterPriority);
             if (filterWorker) query.set('worker', filterWorker);
+            if (filterEmergency) query.set('emergency', 'true');
             // Skip date filters when searching so results span all dates
             if (!debouncedSearch) {
                 if (fromDate) query.set('from_date', fromDate);
@@ -531,7 +534,7 @@ export const TicketsView: React.FC = () => {
         } finally {
             if (!silent && fetchId === latestFetchId.current) setLoading(false);
         }
-    }, [token, page, pageSize, debouncedSearch, filterStore, filterDept, filterSubDept, filterStatus, filterPriority, filterWorker, fromDate, toDate, dateType]);
+    }, [token, page, pageSize, debouncedSearch, filterStore, filterDept, filterSubDept, filterStatus, filterPriority, filterWorker, filterEmergency, fromDate, toDate, dateType]);
 
     const fetchWorkersForRange = useCallback(async () => {
         if (!token) return;
@@ -651,7 +654,7 @@ export const TicketsView: React.FC = () => {
     // Synchronize filters from URL query parameters (e.g. ?store=803&status=Location%20Approval)
     useEffect(() => {
         const urlParams = new URLSearchParams(location.search);
-        
+
         const storeParam = urlParams.get('store');
         const statusParam = urlParams.get('status');
         const deptParam = urlParams.get('department') || urlParams.get('dept');
@@ -673,9 +676,9 @@ export const TicketsView: React.FC = () => {
         if (statusParam !== null) {
             const normalizedParam = statusParam.replace(/_/g, ' ').trim().toLowerCase();
             const matchedStatus = statuses.find(
-                s => String(s.status_id) === statusParam || 
-                     s.status_name?.toLowerCase() === statusParam.toLowerCase() ||
-                     s.status_name?.toLowerCase() === normalizedParam
+                s => String(s.status_id) === statusParam ||
+                    s.status_name?.toLowerCase() === statusParam.toLowerCase() ||
+                    s.status_name?.toLowerCase() === normalizedParam
             );
             setFilterStatus(matchedStatus ? matchedStatus.status_name : statusParam.replace(/_/g, ' '));
             hasFilterParam = true;
@@ -814,6 +817,7 @@ export const TicketsView: React.FC = () => {
         setFilterStatus('');
         setFilterPriority('');
         setFilterWorker('');
+        setFilterEmergency(false);
         handleResetDates();
         if (location.search) {
             navigate(location.pathname, { replace: true });
@@ -948,8 +952,11 @@ export const TicketsView: React.FC = () => {
                     const statusName = params.data?.status?.status_name;
                     if (!statusName) return null;
                     return (
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium tracking-wide h-4 ${statusColor(statusName)}`}>
-                            {statusName}
+                        <span className="inline-flex items-center gap-1">
+                            <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium tracking-wide h-4 ${statusColor(statusName)}`}>
+                                {statusName}
+                            </span>
+                            {params.data?.is_emergency && <EmergencyBadge />}
                         </span>
                     );
                 }
@@ -1209,6 +1216,7 @@ export const TicketsView: React.FC = () => {
         if (filterStatus) query.set('status', filterStatus);
         if (filterPriority) query.set('priority', filterPriority);
         if (filterWorker) query.set('worker', filterWorker);
+        if (filterEmergency) query.set('emergency', 'true');
         if (!debouncedSearch) {
             if (fromDate) query.set('from_date', fromDate);
             if (toDate) query.set('to_date', toDate);
@@ -1449,6 +1457,18 @@ export const TicketsView: React.FC = () => {
                                     />
                                 </div>
                             </Can>
+                            <Can permission='maintenance.can_filter_worker_ticket'>
+                                <button
+                                    type="button"
+                                    onClick={() => { setFilterEmergency(v => !v); setPage(1); }}
+                                    aria-pressed={filterEmergency}
+                                    title="Show only emergency tickets raised by workers (Open, awaiting approval)"
+                                    className={`h-9 px-3 rounded inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide border transition-colors cursor-pointer shrink-0 ${filterEmergency ? 'bg-error text-on-error border-error ring-2 ring-error/30' : 'bg-surface text-error border-error/50 hover:bg-error-container/40'}`}
+                                >
+                                    {/* <Siren className="w-3.5 h-3.5" /> */}
+                                    EMR
+                                </button>
+                            </Can>
                             <DateRangePickerCard
                                 fromDate={fromDate}
                                 toDate={toDate}
@@ -1645,6 +1665,18 @@ export const TicketsView: React.FC = () => {
                                 />
                             </div>
                         </Can>
+                        <Can permission='maintenance.can_filter_worker_ticket'>
+                            <button
+                                type="button"
+                                onClick={() => { setFilterEmergency(v => !v); setPage(1); }}
+                                aria-pressed={filterEmergency}
+                                title="Show only emergency tickets raised by workers (Open, awaiting approval)"
+                                className={`h-9 px-3 rounded inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide border transition-colors cursor-pointer shrink-0 ${filterEmergency ? 'bg-error text-on-error border-error ring-2 ring-error/30' : 'bg-surface text-error border-error/50 hover:bg-error-container/40'}`}
+                            >
+                                {/* <Siren className="w-3.5 h-3.5" />  */}
+                                EMR
+                            </button>
+                        </Can>
                         <div className="col-span-2 sm:col-span-1 xl:w-auto">
                             <DateRangePickerCard
                                 fromDate={fromDate}
@@ -1693,15 +1725,20 @@ export const TicketsView: React.FC = () => {
                                             setSelectedTicket(ticket);
                                             setLastOpenedTicketId(ticket.ticket_id);
                                         }}
-                                        className={`text-left flex flex-col gap-2 p-3 rounded border active:scale-[0.97] transition-all cursor-pointer shadow-xs ${lastOpenedTicketId === ticket.ticket_id
-                                            ? 'bg-primary/5 border-primary'
-                                            : 'bg-surface border-outline-variant'
+                                        className={`text-left flex flex-col gap-2 p-3 rounded border active:scale-[0.97] transition-all cursor-pointer shadow-xs ${ticket.is_emergency
+                                            ? 'bg-error-container/40 border-error border-l-4 ring-1 ring-error/30'
+                                            : lastOpenedTicketId === ticket.ticket_id
+                                                ? 'bg-primary/5 border-primary'
+                                                : 'bg-surface border-outline-variant'
                                             }`}
                                     >
                                         {/* Status + Priority row */}
                                         <div className="flex items-center justify-between gap-1 flex-wrap">
-                                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${statusColor(ticket.status?.status_name)}`}>
-                                                {ticket.status?.status_name}
+                                            <span className="inline-flex items-center gap-1">
+                                                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${statusColor(ticket.status?.status_name)}`}>
+                                                    {ticket.status?.status_name}
+                                                </span>
+                                                {ticket.is_emergency && <EmergencyBadge />}
                                             </span>
                                             {ticket.priority && (
                                                 <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${isHigh ? 'bg-error-container text-on-error-container' : 'bg-tertiary-container text-on-tertiary-container'}`}>
@@ -1967,8 +2004,14 @@ export const TicketsView: React.FC = () => {
                                                                             }}
                                                                             className={`p-3 bg-surface border rounded-lg shadow-2xs hover:shadow-md hover:border-primary/50 cursor-grab active:cursor-grabbing transition-all space-y-2 relative overflow-hidden ${isDragging ? 'opacity-40 border-dashed border-primary' : 'border-outline-variant'
                                                                                 } ${isLastOpened ? 'border-primary ring-1 ring-primary/20 bg-primary/5 dark:bg-primary/10 border-l-4 border-l-primary' : ''
+                                                                                } ${ticket.is_emergency && !isLastOpened ? 'border-error border-l-4 bg-error-container/40 ring-1 ring-error/30' : ''
                                                                                 }`}
                                                                         >
+                                                                            {ticket.is_emergency && (
+                                                                                <div className="flex">
+                                                                                    <EmergencyBadge />
+                                                                                </div>
+                                                                            )}
                                                                             <div className="flex items-center justify-between gap-2">
                                                                                 <div className="flex items-center gap-1.5 min-w-0">
                                                                                     <span className=" text-xs font-bold text-primary truncate">
@@ -2099,7 +2142,8 @@ export const TicketsView: React.FC = () => {
                                         }}
                                         rowClass="cursor-pointer"
                                         rowClassRules={{
-                                            'ag-row-last-opened': (params: any) => params.data?.ticket_id === lastOpenedTicketId
+                                            'ag-row-last-opened': (params: any) => params.data?.ticket_id === lastOpenedTicketId,
+                                            'ag-row-emergency': (params: any) => Boolean(params.data?.is_emergency)
                                         }}
                                     />
                                 </div>

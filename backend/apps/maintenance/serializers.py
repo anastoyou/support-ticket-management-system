@@ -100,10 +100,19 @@ class TicketSerializer(serializers.ModelSerializer):
     rejected_by = TicketUserSerializer(read_only=True)
     closed_by = TicketUserSerializer(read_only=True)
     location_approved_by = TicketUserSerializer(read_only=True)
+    is_emergency = serializers.SerializerMethodField()
 
     class Meta:
         model = Ticket
         fields = '__all__'
+
+    def get_is_emergency(self, obj):
+        """Open, unapproved ticket a worker raised and was auto-assigned to (emergency job)."""
+        from .drafts import is_ticket_draft, AUTO_ALLOCATION_REMARK
+        if not is_ticket_draft(obj) or (obj.status.status_name or '').strip().lower() != 'open':
+            return False
+        return any(a.worker_id == obj.created_by_id and a.remarks == AUTO_ALLOCATION_REMARK
+                   for a in obj.allocations.all())
 
     def get_allocations(self, obj):
         return AllocationSerializer(obj.allocations.all(), many=True).data
@@ -203,7 +212,7 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             data['work_order_no'] = self.instance.work_order_no
         elif not data.get('work_order_no'):
             from .utils import generate_work_order_no
-            data['work_order_no'] = generate_work_order_no(store)
+            data['work_order_no'] = generate_work_order_no(store, nature=data.get('nature'))
 
         if priority and department and priority.department != department:
             from .models import Priority
@@ -314,10 +323,15 @@ class WorkLogSerializer(serializers.ModelSerializer):
     ticket = AllocationTicketSerializer(read_only=True)
     allocation = AllocationSerializer(read_only=True)
     stores = WorkLogStoreSerializer(many=True, read_only=True)
+    is_draft = serializers.SerializerMethodField()
 
     class Meta:
         model = WorkLog
         fields = '__all__'
+
+    def get_is_draft(self, obj):
+        from .drafts import is_record_draft
+        return is_record_draft(obj)
 
 class WorkLogWriteSerializer(serializers.ModelSerializer):
     stores = serializers.PrimaryKeyRelatedField(

@@ -6,8 +6,11 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
     X, Loader2, Camera, CheckCircle2, Clock, Lock,
     Building2, Wrench, AlertCircle, AlertTriangle, User, Edit2, Settings, Plus, DollarSign, Trash2, FileText,
-    UserPlus, Image, XCircle, Menu, Download, History as HistoryIcon, MessageCircle, Video, Upload, Phone, PhoneCall, UserCheck, ChevronDown, Headphones, Smartphone, Monitor, RotateCcw, RotateCw, RefreshCw, Save, Search, Receipt, Printer
+    UserPlus, Image, XCircle, Menu, Download, History as HistoryIcon, MessageCircle, Video, Upload, Phone, PhoneCall, UserCheck, ChevronDown, Headphones, Smartphone, Monitor, RotateCcw, RotateCw, RefreshCw, Save, Search, Receipt, Printer,
+    CloudOff, CloudUpload, FileClock
 } from 'lucide-react';
+import { useOfflineQueue } from '@/hooks/useOfflineQueue';
+import { enqueueJob, isNetworkError, isOffline, toQueuedFile, QUEUE_SYNCED_EVENT, type ExpenseJob } from '@/utils/offlineUploadQueue';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { TicketChatPanel } from './TicketChatPanel';
 import { ComplaintModal } from './ComplaintModal';
@@ -16,7 +19,7 @@ import Can, { permissionDebugEnabled } from '@/hooks/Can';
 import { usePermission } from '@/hooks/usePermission';
 import {
     API_URL, type Ticket, type Allocation, type WorkLog, type Expense, type MediaCategory, type Media,
-    AvatarCircle, MediaGrid, SectionTitle, Divider, statusColor, getMediaUrl, isImage, isVideo, isAudio, rotateImageFile, RotatableVideoPlayer
+    AvatarCircle, MediaGrid, SectionTitle, Divider, statusColor, getMediaUrl, isImage, isVideo, isAudio, rotateImageFile, RotatableVideoPlayer, EmergencyBadge
 } from './TicketsTypesAndComponents';
 import { resolveExpenseStatus, renderFinanceStatusBadge, resolveRemarkOnExpenseTypeChange } from '../finance/expenseStatus';
 import { VoiceRecorder } from '@/components/VoiceRecorder';
@@ -27,6 +30,16 @@ import { ZoomableImage } from '@/components/ZoomableImage';
 import { TimeSheetModal } from '@/components/timesheet/TimeSheetModal';
 
 const EMPTY_LIST: any[] = [];
+
+/** Marks an expense or work log on a ticket that is not approved yet. */
+const DraftChip: React.FC = () => (
+    <span
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-tertiary-container text-on-tertiary-container whitespace-nowrap"
+        title="Saved, but not counted until office staff approve this ticket"
+    >
+        <FileClock className="w-3 h-3" /> Draft
+    </span>
+);
 
 interface TicketDetailModalProps {
     selectedTicket: Ticket | null;
@@ -130,6 +143,14 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     const safeExpenses = useMemo(() => safeList(expenses), [expenses]);
     const safeWorkLogs = useMemo(() => safeList(workLogs), [workLogs]);
     const safeAllocations = useMemo(() => safeList(allocations), [allocations]);
+
+    // Emergency drafts: work on a ticket nobody has approved yet is saved but not counted.
+    const ticketStatusLower = (ticketDetails.status?.status_name || '').toLowerCase().trim();
+    const isTicketDraft = !ticketDetails.approved_by && (ticketStatusLower === 'open' || ticketStatusLower === 'rejected');
+
+    // Uploads saved on this device while offline, for this ticket.
+    const ticketQueue = useOfflineQueue(selectedTicket.ticket_id);
+    const [offlineNotice, setOfflineNotice] = useState<string | null>(null);
 
     const statuses = useMemo(() => (propStatuses && propStatuses.length > 0 ? propStatuses : fetchedStatuses), [propStatuses, fetchedStatuses]);
     const workers = useMemo(() => (propWorkers && propWorkers.length > 0 ? propWorkers : fetchedWorkers), [propWorkers, fetchedWorkers]);
@@ -1702,31 +1723,62 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
             }
         }
         setActionLoading(true);
-        try {
-            const hoursToSend = rawHoursVal.toFixed(2);
-            const response = await fetch(`${API_URL}/maintenance/worklog/`, {
-                method: 'POST',
-                headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    ticket: ticketDetails.ticket_id,
-                    worker: workerId,
-                    hours: hoursToSend,
-                    from_time: logWorkHoursForm.from_time ? (logWorkHoursForm.from_time.length === 5 ? `${logWorkHoursForm.from_time}:00` : logWorkHoursForm.from_time) : null,
-                    to_time: logWorkHoursForm.to_time ? (logWorkHoursForm.to_time.length === 5 ? `${logWorkHoursForm.to_time}:00` : logWorkHoursForm.to_time) : null,
-                    work_done: logWorkHoursForm.work_done,
-                    work_date: logWorkHoursForm.work_date || new Date().toISOString().split('T')[0]
-                })
+        const hoursToSend = rawHoursVal.toFixed(2);
+        const workLogBody = {
+            ticket: ticketDetails.ticket_id,
+            worker: workerId,
+            hours: hoursToSend,
+            from_time: logWorkHoursForm.from_time ? (logWorkHoursForm.from_time.length === 5 ? `${logWorkHoursForm.from_time}:00` : logWorkHoursForm.from_time) : null,
+            to_time: logWorkHoursForm.to_time ? (logWorkHoursForm.to_time.length === 5 ? `${logWorkHoursForm.to_time}:00` : logWorkHoursForm.to_time) : null,
+            work_done: logWorkHoursForm.work_done,
+            work_date: logWorkHoursForm.work_date || new Date().toISOString().split('T')[0]
+        };
+        const resetLogForm = () => {
+            setStatusError(null);
+            setLogWorkHoursForm({
+                work_date: new Date().toISOString().split('T')[0],
+                from_time: '',
+                to_time: '',
+                hours: '',
+                work_done: ''
             });
-            if (response.ok) {
-                setStatusError(null);
-                setLogWorkHoursForm({
-                    work_date: new Date().toISOString().split('T')[0],
-                    from_time: '',
-                    to_time: '',
-                    hours: '',
-                    work_done: ''
+            setIsLogHoursModalOpen(false);
+        };
+        const queueWorkLogOffline = async () => {
+            try {
+                await enqueueJob({
+                    kind: 'worklog',
+                    ticketId: ticketDetails.ticket_id,
+                    label: `Work log: ${hoursToSend} h on ${workLogBody.work_date}`,
+                    body: workLogBody,
                 });
-                setIsLogHoursModalOpen(false);
+                resetLogForm();
+                setOfflineNotice(OFFLINE_SAVED_MSG);
+            } catch (queueErr) {
+                reportQueueFailure(queueErr);
+            }
+        };
+        try {
+            if (isOffline()) {
+                await queueWorkLogOffline();
+                return;
+            }
+            let response: Response;
+            try {
+                response = await fetch(`${API_URL}/maintenance/worklog/`, {
+                    method: 'POST',
+                    headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(workLogBody)
+                });
+            } catch (netErr) {
+                if (isNetworkError(netErr)) {
+                    await queueWorkLogOffline();
+                    return;
+                }
+                throw netErr;
+            }
+            if (response.ok) {
+                resetLogForm();
                 await refreshTicketData();
             } else {
                 const errData = await response.json().catch(() => null);
@@ -1748,35 +1800,96 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         }
     };
 
-    const uploadMedia = async (file: File, categoryName: string, workerId?: number, expenseId?: number, skipRefresh = false, rotation = 0): Promise<Media | null> => {
+    // ---- Offline: save to this device and send when the connection is back ----
+
+    const OFFLINE_SAVED_MSG = 'No connection — saved on this device. It uploads automatically when you are back online.';
+
+    const reportQueueFailure = (err: unknown) => {
+        console.error('Could not save upload on this device:', err);
+        showError('No connection, and this device could not store the upload (storage may be full). Please try again when you are online.');
+    };
+
+    const queueMediaOffline = async (file: File | Blob, fields: Record<string, string>, categoryName: string): Promise<boolean> => {
+        try {
+            await enqueueJob({
+                kind: 'media',
+                ticketId: ticketDetails.ticket_id,
+                label: `${categoryName}: ${fields.file_name || (file as File).name || 'file'}`,
+                fields,
+                file: toQueuedFile(file, fields.file_name),
+            });
+            setOfflineNotice(OFFLINE_SAVED_MSG);
+            return true;
+        } catch (err) {
+            reportQueueFailure(err);
+            return false;
+        }
+    };
+
+    // Refresh when queued uploads for this ticket reach the server.
+    useEffect(() => {
+        const onSynced = (e: Event) => {
+            const ids: number[] = (e as CustomEvent).detail?.ticketIds || [];
+            if (ids.includes(ticketDetails.ticket_id)) {
+                setOfflineNotice(null);
+                refreshTicketData();
+            }
+        };
+        window.addEventListener(QUEUE_SYNCED_EVENT, onSynced);
+        return () => window.removeEventListener(QUEUE_SYNCED_EVENT, onSynced);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ticketDetails.ticket_id]);
+
+    /** Form fields for a ticket media upload (everything but the file). */
+    const buildMediaFields = (file: File, categoryName: string, workerId?: number, expenseId?: number, rotation = 0): Record<string, string> => {
+        const ticketDeptId = Number(ticketDetails.department?.department_id ?? ticketDetails.department);
+        const cat = mediaCategories.find(c => {
+            const isMatchName = c.category_name.toLowerCase() === categoryName.toLowerCase() ||
+                (categoryName.toLowerCase() === 'bills' && (c.category_name.toLowerCase() === 'bills' || c.category_name.toLowerCase() === 'bill' || c.category_name.toLowerCase() === 'receipt'));
+            if (!isMatchName) return false;
+            const cDeptId = Number(c.department?.department_id ?? c.department);
+            return !cDeptId || cDeptId === ticketDeptId;
+        }) || mediaCategories.find(c => c.category_name.toLowerCase() === categoryName.toLowerCase());
+
+        const fields: Record<string, string> = {
+            ticket: ticketDetails.ticket_id.toString(),
+            file_name: file.name,
+            uploaded_by: (workerId || user.user_id).toString(),
+        };
+        if (cat) fields.category = cat.category_id.toString();
+        if (expenseId) fields.expense = expenseId.toString();
+        if (rotation) fields.rotation = rotation.toString();
+        return fields;
+    };
+
+    /** Uploads one file. Resolves to 'queued' when there was no connection and it was saved on this device instead. */
+    const uploadMedia = async (file: File, categoryName: string, workerId?: number, expenseId?: number, skipRefresh = false, rotation = 0): Promise<Media | 'queued' | null> => {
         if (!user) return null;
         if (!skipRefresh) setActionLoading(true);
         const signal = uploadAbortRef.current?.signal;
         try {
-            const ticketDeptId = Number(ticketDetails.department?.department_id ?? ticketDetails.department);
-            const cat = mediaCategories.find(c => {
-                const isMatchName = c.category_name.toLowerCase() === categoryName.toLowerCase() ||
-                    (categoryName.toLowerCase() === 'bills' && (c.category_name.toLowerCase() === 'bills' || c.category_name.toLowerCase() === 'bill' || c.category_name.toLowerCase() === 'receipt'));
-                if (!isMatchName) return false;
-                const cDeptId = Number(c.department?.department_id ?? c.department);
-                return !cDeptId || cDeptId === ticketDeptId;
-            }) || mediaCategories.find(c => c.category_name.toLowerCase() === categoryName.toLowerCase());
+            const fields = buildMediaFields(file, categoryName, workerId, expenseId, rotation);
+
+            const queueOffline = async (): Promise<'queued' | null> =>
+                (await queueMediaOffline(file, fields, categoryName)) ? 'queued' : null;
+            if (isOffline()) return await queueOffline();
 
             const formData = new FormData();
-            formData.append('ticket', ticketDetails.ticket_id.toString());
+            Object.entries(fields).forEach(([k, v]) => formData.append(k, v));
             formData.append('file_url', file);
-            formData.append('file_name', file.name);
-            formData.append('uploaded_by', (workerId || user.user_id).toString());
-            if (cat) formData.append('category', cat.category_id.toString());
-            if (expenseId) formData.append('expense', expenseId.toString());
-            if (rotation) formData.append('rotation', rotation.toString());
 
-            const response = await fetch(`${API_URL}/common/media/`, {
-                method: 'POST',
-                headers: { Authorization: `Token ${token}` },
-                body: formData,
-                signal
-            });
+            let response: Response;
+            try {
+                response = await fetch(`${API_URL}/common/media/`, {
+                    method: 'POST',
+                    headers: { Authorization: `Token ${token}` },
+                    body: formData,
+                    signal
+                });
+            } catch (err) {
+                if (isNetworkError(err)) return await queueOffline();
+                throw err;
+            }
             if (response.ok) {
                 const createdMedia = await response.json();
                 if (!skipRefresh) await refreshTicketData();
@@ -1904,19 +2017,76 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         try {
             const signal = uploadAbortRef.current?.signal;
             const amountToSend = rawAmountVal.toFixed(3);
-            const response = await fetch(`${API_URL}/finance/expense/`, {
-                method: 'POST',
-                headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    ticket: ticketDetails.ticket_id,
-                    worker: workerId,
-                    expense_type: expTypeId,
-                    amount: amountToSend,
-                    remarks: remarksVal,
-                    expense_date: new Date().toISOString().split('T')[0]
-                }),
-                signal
-            });
+            const expenseBody = {
+                ticket: ticketDetails.ticket_id,
+                worker: workerId,
+                expense_type: expTypeId,
+                amount: amountToSend,
+                remarks: remarksVal,
+                expense_date: new Date().toISOString().split('T')[0]
+            };
+
+            const clearExpenseForm = () => {
+                const currentFiles = expenseFiles[workerId] || [];
+                setTimeout(() => {
+                    currentFiles.forEach(item => {
+                        try { URL.revokeObjectURL(item.previewUrl); } catch (_) { }
+                    });
+                }, 500);
+                setExpenseFiles(prev => { const next = { ...prev }; delete next[workerId]; return next; });
+                resetAddExpenseModalState();
+                setAddExpenseDinar('');
+                setAddExpenseFils('');
+            };
+
+            // No connection: keep the expense and its receipts on this device, send them later.
+            const queueExpenseOffline = async () => {
+                try {
+                    const receipts: ExpenseJob['receipts'] = [];
+                    for (const item of validFiles) {
+                        let fileToUpload = item.file;
+                        let rotToSave = item.rotation;
+                        if (item.rotation % 360 !== 0 && item.file.type.startsWith('image/')) {
+                            fileToUpload = await rotateImageFile(item.file, item.rotation);
+                            rotToSave = 0;
+                        }
+                        const fields = buildMediaFields(fileToUpload, 'Bills', workerId, undefined, rotToSave);
+                        receipts.push({ fields, file: toQueuedFile(fileToUpload, fields.file_name) });
+                    }
+                    await enqueueJob({
+                        kind: 'expense',
+                        ticketId: ticketDetails.ticket_id,
+                        label: `Expense: ${amountToSend}${selectedExpTypeObj ? ` (${selectedExpTypeObj.expense_name})` : ''}${receipts.length ? ` + ${receipts.length} receipt${receipts.length > 1 ? 's' : ''}` : ''}`,
+                        body: expenseBody,
+                        receipts,
+                    });
+                    clearExpenseForm();
+                    setOfflineNotice(OFFLINE_SAVED_MSG);
+                } catch (queueErr) {
+                    reportQueueFailure(queueErr);
+                }
+            };
+
+            if (isOffline()) {
+                await queueExpenseOffline();
+                return;
+            }
+
+            let response: Response;
+            try {
+                response = await fetch(`${API_URL}/finance/expense/`, {
+                    method: 'POST',
+                    headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(expenseBody),
+                    signal
+                });
+            } catch (netErr) {
+                if (isNetworkError(netErr)) {
+                    await queueExpenseOffline();
+                    return;
+                }
+                throw netErr;
+            }
 
             if (response.ok) {
                 const createdExpense = await response.json();
@@ -2303,6 +2473,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                 className={`relative bg-surface-container dark:bg-dark-surface-container border border-outline-variant dark:border-dark-outline-variant w-full ${isChatOpen ? 'max-w-7xl' : 'max-w-4xl'} max-h-[92dvh] sm:max-h-[90dvh] flex flex-col rounded-t-xl sm:rounded shadow-2xl overflow-hidden transition-all duration-300`}
             >
                 {/* Header Toolbar Standard */}
+                {ticketDetails.is_emergency && <EmergencyBadge />}
                 <div className="sticky top-0 z-10 bg-surface-container dark:bg-dark-surface-container border-b border-outline-variant dark:border-dark-outline-variant px-2 sm:px-5 py-2 flex items-center justify-between shrink-0">
                     <div className="flex flex-col items-start gap-1 sm:gap-1 min-w-0">
                         {isEditingTicket ? (
@@ -2504,6 +2675,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                             })()}
 
                                             <div className="flex items-center gap-2 text-xs text-outline shrink-0">
+
                                                 {/* <span className="font-semibold text-xs text-outline dark:text-dark-outline">Status:</span> */}
                                                 {allowedDropdownStatuses.length > 1 ? (
                                                     <SearchableSelect
@@ -2741,6 +2913,62 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                     </div>
                                 )}
 
+                                {offlineNotice && (
+                                    <div className="p-3 bg-inverse-surface text-inverse-on-surface rounded text-xs font-medium flex items-start justify-between gap-2 animate-fadeIn shadow-md">
+                                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                                            <CloudOff className="w-4 h-4 shrink-0 mt-0.5" />
+                                            <span className="leading-relaxed break-words">{offlineNotice}</span>
+                                        </div>
+                                        <button
+                                            onClick={() => setOfflineNotice(null)}
+                                            className="font-bold text-sm px-1.5 py-0.5 rounded cursor-pointer shrink-0 opacity-70 hover:opacity-100"
+                                            aria-label="Dismiss offline notice"
+                                        >
+                                            ✕
+                                        </button>
+                                    </div>
+                                )}
+
+                                {ticketQueue.jobs.length > 0 && (
+                                    <div className="p-3 rounded border border-outline-variant dark:border-dark-outline-variant bg-surface-container-low dark:bg-dark-surface-container-low text-xs">
+                                        <div className="flex items-center justify-between gap-2">
+                                            <p className="font-semibold text-on-surface dark:text-dark-on-surface flex items-center gap-2">
+                                                <CloudUpload className="w-4 h-4 text-primary" />
+                                                {ticketQueue.jobs.length} item{ticketQueue.jobs.length > 1 ? 's' : ''} saved on this device, not uploaded yet
+                                            </p>
+                                            {ticketQueue.online && ticketQueue.waiting.length > 0 && (
+                                                <button
+                                                    onClick={ticketQueue.syncNow}
+                                                    disabled={ticketQueue.syncing}
+                                                    className="shrink-0 border border-outline bg-surface-container hover:bg-surface-container-high dark:bg-dark-surface-container dark:hover:bg-dark-surface-container-high text-on-surface dark:text-dark-on-surface text-xs font-medium px-3 py-1.5 rounded flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {ticketQueue.syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCw className="w-4 h-4" />}
+                                                    <span>Sync now</span>
+                                                </button>
+                                            )}
+                                        </div>
+                                        <ul className="mt-2 space-y-1 text-on-surface-variant dark:text-dark-on-surface-variant">
+                                            {ticketQueue.jobs.map(job => (
+                                                <li key={job.id}>
+                                                    {job.label}
+                                                    {job.error && <span className="text-error"> — {job.error}</span>}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                        {!ticketQueue.online && (
+                                            <p className="mt-2 text-on-surface-variant dark:text-dark-on-surface-variant">No connection. They upload automatically when you are back online.</p>
+                                        )}
+                                    </div>
+                                )}
+
+                                {isTicketDraft && (safeExpenses.length > 0 || safeWorkLogs.length > 0) && (
+                                    <div className="p-3 rounded border border-tertiary/30 bg-tertiary-container text-on-tertiary-container text-xs flex items-start gap-2">
+                                        <FileClock className="w-4 h-4 shrink-0 mt-0.5" />
+                                        <span className="leading-relaxed">
+                                            <span className="font-semibold">Draft — awaiting approval.</span>   </span>
+                                    </div>
+                                )}
+
                                 {/* Allocated Personnel Section */}
                                 {(ticketDetails.status?.status_name || '').toLowerCase() !== 'rejected' && (
                                     <div>
@@ -2918,104 +3146,111 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
                                                     <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-outline-variant dark:divide-dark-outline-variant">
                                                         {/* Work Logs Sub-Panel */}
-                                                        <div className="p-2 space-y-2 bg-surface-container dark:bg-dark-surface-container">
-                                                            <div className="flex items-center justify-between">
-                                                                <p className="text-[11px] font-bold text-outline uppercase tracking-wider flex items-center gap-2"><Clock className="w-4 h-4" /> Work Logs</p>
+                                                        <div className="p-2 sm:p-3.5 space-y-2 sm:space-y-3 bg-surface-container dark:bg-dark-surface-container flex flex-col">
+                                                            <div className="flex items-center justify-between gap-2 pb-1.5 min-h-[30px] border-b border-outline-variant/50 dark:border-dark-outline-variant/50">
+                                                                <p className="text-[11px] font-bold text-outline uppercase tracking-wider flex items-center gap-1.5">
+                                                                    <Clock className="w-3.5 h-3.5 text-primary" />
+                                                                    <span>Work Logs ({workerLogs.length})</span>
+                                                                </p>
                                                                 {!readOnly && (
                                                                     <Can permission={isMyWorker ? 'maintenance.can_change_my_log_time' : 'maintenance.can_change_others_log_time'}>
                                                                         <button
                                                                             onClick={() => openLogHoursModal()}
-                                                                            className="min-h-[15px] hidden sm:flex items-center justify-center gap-1 px-2 py-2 border border-primary text-primary text-xs font-bold rounded cursor-pointer hover:bg-primary/10 active:scale-95 transition-all"
+                                                                            className="hidden sm:inline-flex items-center justify-center gap-1 px-2.5 py-1 border border-primary/60 text-primary text-[11px] font-semibold rounded-md cursor-pointer hover:bg-primary/10 active:scale-95 transition-all"
                                                                         >
-                                                                            <Plus className="w-4 h-4" /> Log Hours
+                                                                            <Plus className="w-3.5 h-3.5" /> Log Hours
                                                                         </button>
                                                                     </Can>
                                                                 )}
                                                             </div>
                                                             {workerLogs.length === 0 ? (
-                                                                <div className="p-4 text-center border border-dashed border-outline-variant dark:border-dark-outline-variant rounded">
-                                                                    <Clock className="w-6 h-6 mx-auto text-outline mb-1" />
+                                                                <div className="flex-1 min-h-[140px] py-4 px-2 sm:py-6 sm:px-4 text-center border border-dashed border-outline-variant/70 dark:border-dark-outline-variant/70 rounded-lg bg-surface/50 dark:bg-dark-surface/40 flex flex-col items-center justify-center">
+                                                                    <Clock className="w-5 h-5 mx-auto text-outline/60 mb-1.5" />
                                                                     <p className="text-xs text-outline italic">No work hours logged yet.</p>
                                                                 </div>
                                                             ) : (
-                                                                <div className="space-y-2 max-h-60 overflow-y-auto scrollbar-thin">
-                                                                    {workerLogs.map((wl: any) => (
-                                                                        <div key={wl.worklog_id} className="flex items-start justify-between text-xs p-3 bg-surface dark:bg-dark-surface rounded border border-outline-variant/50">
-                                                                            <div>
-                                                                                <p className="font-medium text-on-surface dark:text-dark-on-surface">{wl.work_done}</p>
-                                                                                <div className="flex items-center gap-2 text-[10px] text-outline mt-0.5">
-                                                                                    <span>
-                                                                                        {new Date(wl.work_date).toLocaleDateString('en-GB', {
-                                                                                            day: '2-digit',
-                                                                                            month: '2-digit',
-                                                                                            year: '2-digit'
-                                                                                        }).replace(/\//g, '-')}
-                                                                                    </span>
-                                                                                    {wl.from_time && wl.to_time && (
-                                                                                        <span className="px-1.5 py-0.5 bg-surface-container-high rounded text-[10px] font-medium text-on-surface/80 dark:text-dark-on-surface/80">
-                                                                                            {new Date(`2000-01-01T${wl.from_time}`).toLocaleTimeString('en-US', {
-                                                                                                hour: '2-digit',
-                                                                                                minute: '2-digit',
-                                                                                                hour12: true
-                                                                                            })}
-                                                                                            {' - '}
-                                                                                            {new Date(`2000-01-01T${wl.to_time}`).toLocaleTimeString('en-US', {
-                                                                                                hour: '2-digit',
-                                                                                                minute: '2-digit',
-                                                                                                hour12: true
-                                                                                            })}
+                                                                <div className="space-y-1.5 sm:space-y-2 max-h-64 overflow-y-auto sm:pr-1 scrollbar-thin">
+                                                                    {workerLogs.map((wl: any) => {
+                                                                        const canEditWorkLog = !readOnly && !wl.is_claimed && hasPermission(isMyWorker ? 'maintenance.can_change_my_log_time' : 'maintenance.can_change_others_log_time');
+                                                                        return (
+                                                                            <div
+                                                                                key={wl.worklog_id}
+                                                                                onClick={() => {
+                                                                                    if (!canEditWorkLog) return;
+                                                                                    setEditingWorkLog(wl);
+                                                                                    const urlParams = new URLSearchParams(window.location.search);
+                                                                                    urlParams.set('log', String(wl.worklog_id));
+                                                                                    const newUrl = `${window.location.pathname}?${urlParams.toString()}`;
+                                                                                    window.history.replaceState(null, '', newUrl);
+                                                                                }}
+                                                                                className={`flex items-start justify-between gap-2 sm:gap-3 text-xs p-2 sm:p-3 bg-surface dark:bg-dark-surface rounded-lg border border-outline-variant/60 transition-colors shadow-2xs ${canEditWorkLog ? 'cursor-pointer hover:border-primary/60 active:scale-[0.99]' : 'hover:border-outline/50'}`}
+                                                                                title={canEditWorkLog ? 'Click to edit work log' : undefined}
+                                                                            >
+                                                                                <div className="min-w-0 flex-1">
+                                                                                    <p className="font-semibold text-on-surface dark:text-dark-on-surface leading-snug break-words">{wl.work_done}</p>
+                                                                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-outline mt-1.5">
+                                                                                        <span className="font-medium">
+                                                                                            {new Date(wl.work_date).toLocaleDateString('en-GB', {
+                                                                                                day: '2-digit',
+                                                                                                month: '2-digit',
+                                                                                                year: '2-digit'
+                                                                                            }).replace(/\//g, '-')}
                                                                                         </span>
-                                                                                    )}
+                                                                                        {wl.from_time && wl.to_time && (
+                                                                                            <span className="px-1.5 py-0.5 bg-surface-container-high rounded text-[10px] font-medium text-on-surface/80 dark:text-dark-on-surface/80">
+                                                                                                {new Date(`2000-01-01T${wl.from_time}`).toLocaleTimeString('en-US', {
+                                                                                                    hour: '2-digit',
+                                                                                                    minute: '2-digit',
+                                                                                                    hour12: true
+                                                                                                })}
+                                                                                                {' - '}
+                                                                                                {new Date(`2000-01-01T${wl.to_time}`).toLocaleTimeString('en-US', {
+                                                                                                    hour: '2-digit',
+                                                                                                    minute: '2-digit',
+                                                                                                    hour12: true
+                                                                                                })}
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
                                                                                 </div>
-                                                                            </div>
-                                                                            <div className="text-right flex flex-col items-end gap-1">
-                                                                                <div className="flex items-center gap-2">
-                                                                                    <span className="font-bold text-primary">{wl.hours}h</span>
-                                                                                    {!readOnly && !wl.is_claimed ? (
-                                                                                        <Can permission={isMyWorker ? 'maintenance.can_change_my_log_time' : 'maintenance.can_change_others_log_time'}>
-                                                                                            <button
-                                                                                                onClick={() => {
-                                                                                                    setEditingWorkLog(wl);
-                                                                                                    const urlParams = new URLSearchParams(window.location.search);
-                                                                                                    urlParams.set('log', String(wl.worklog_id));
-                                                                                                    const newUrl = `${window.location.pathname}?${urlParams.toString()}`;
-                                                                                                    window.history.replaceState(null, '', newUrl);
-                                                                                                }}
-                                                                                                className="p-1 rounded text-outline hover:text-primary cursor-pointer active:scale-95"
-                                                                                                aria-label="Edit Work Log"
+                                                                                <div className="text-right flex flex-col items-end gap-1.5 shrink-0">
+                                                                                    <div className="flex items-center gap-1.5">
+                                                                                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{wl.labour_amount} KWD</span>
+                                                                                        {(readOnly || wl.is_claimed) && (
+                                                                                            <span
+                                                                                                title={wl.is_claimed ? 'Claimed work log (locked)' : 'Read-only log'}
+                                                                                                className="p-0.5 text-outline/60 flex items-center"
                                                                                             >
-                                                                                                <Edit2 className="w-4 h-4" />
-                                                                                            </button>
-                                                                                        </Can>
-                                                                                    ) : (
-                                                                                        <span
-                                                                                            title={wl.is_claimed ? 'Claimed work log (locked)' : 'Read-only log'}
-                                                                                            className="p-1 text-outline/60 flex items-center"
-                                                                                        >
-                                                                                            <Lock className="w-4 h-4" />
-                                                                                        </span>
-                                                                                    )}
-                                                                                </div>
-                                                                                <div className="flex items-center gap-1.5">
-                                                                                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">{wl.labour_amount} KWD</span>
-                                                                                    <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${wl.is_claimed ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20' : 'bg-slate-500/10 text-slate-600 dark:text-slate-400'}`}>
-                                                                                        {wl.is_claimed ? 'Claimed' : 'Unclaimed'}
-                                                                                    </span>
+                                                                                                <Lock className="w-3.5 h-3.5" />
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
+                                                                                    <div className="flex items-center gap-1.5">
+                                                                                        <span className="px-1.5 py-0.5 rounded bg-primary/10 text-primary font-bold text-[10px] tabular-nums">{wl.hours}h</span>
+                                                                                        {wl.is_draft ? (
+                                                                                            <DraftChip />
+                                                                                        ) : (
+                                                                                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${wl.is_claimed ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20' : 'bg-slate-500/10 text-slate-600 dark:text-slate-400'}`}>
+                                                                                                {wl.is_claimed ? 'Claimed' : 'Unclaimed'}
+                                                                                            </span>
+                                                                                        )}
+                                                                                    </div>
                                                                                 </div>
                                                                             </div>
-                                                                        </div>
-                                                                    ))}
+                                                                        );
+                                                                    })}
                                                                 </div>
                                                             )}
                                                         </div>
 
                                                         {/* Expenses Sub-Panel */}
-                                                        <div className="p-2 space-y-2 bg-surface-container-low dark:bg-dark-surface-container-low">
-                                                            <div className="flex items-center justify-between">
-                                                                <p className="text-[11px] font-bold text-outline uppercase tracking-wider flex items-center gap-1.5">
+                                                        <div className="p-2 sm:p-3.5 space-y-2 sm:space-y-3 bg-surface-container dark:bg-dark-surface-container flex flex-col">
+                                                            <div className="flex items-center justify-between gap-2 pb-1.5 min-h-[30px] border-b border-outline-variant/50 dark:border-dark-outline-variant/50">
+                                                                <p className="text-[11px] font-bold text-outline uppercase tracking-wider flex items-center gap-1.5 flex-wrap">
+                                                                    <FileText className="w-3.5 h-3.5 text-primary" />
                                                                     <span>Logged Expenses ({workerExpenses.length})</span>
-                                                                    <span className="text-emerald-600 dark:text-emerald-400 font-bold normal-case tracking-normal">
-                                                                        • {workerExpensesTotal.toFixed(3)} KWD
+                                                                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold normal-case tracking-normal tabular-nums">
+                                                                        {workerExpensesTotal.toFixed(3)} KWD
                                                                     </span>
                                                                 </p>
                                                                 {!readOnly && (
@@ -3023,9 +3258,9 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                                         <Can permission={isMyWorker ? 'maintenance.change_my_expence' : 'accounts.change_others_expence'}>
                                                                             <button
                                                                                 onClick={() => setIsAddExpenseModalOpen(true)}
-                                                                                className="min-h-[15px] hidden sm:flex items-center justify-center gap-1 px-2 py-2 border border-primary text-primary text-xs font-bold rounded cursor-pointer hover:bg-primary/10 active:scale-95 transition-all"
+                                                                                className="hidden sm:inline-flex items-center justify-center gap-1 px-2.5 py-1 border border-primary/60 text-primary text-[11px] font-semibold rounded-md cursor-pointer hover:bg-primary/10 active:scale-95 transition-all"
                                                                             >
-                                                                                <Plus className="w-4 h-4" /> Add Expense
+                                                                                <Plus className="w-3.5 h-3.5" /> Add Expense
                                                                             </button>
                                                                         </Can>
                                                                     ) : null
@@ -3041,12 +3276,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                                 </div>
                                                             )}
                                                             {workerExpenses.length === 0 ? (
-                                                                <div className="p-4 text-center border border-dashed border-outline-variant dark:border-dark-outline-variant rounded">
-                                                                    {/* <DollarSign className="w-6 h-6 mx-auto text-outline mb-1" /> */}
+                                                                <div className="flex-1 min-h-[140px] py-4 px-2 sm:py-6 sm:px-4 text-center border border-dashed border-outline-variant/70 dark:border-dark-outline-variant/70 rounded-lg bg-surface/50 dark:bg-dark-surface/40 flex flex-col items-center justify-center">
+                                                                    <FileText className="w-5 h-5 mx-auto text-outline/60 mb-1.5" />
                                                                     <p className="text-xs text-outline italic">No expenses logged yet.</p>
                                                                 </div>
                                                             ) : (
-                                                                <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1 scrollbar-thin">
+                                                                <div className="space-y-1.5 sm:space-y-2 max-h-64 overflow-y-auto sm:pr-1 scrollbar-thin">
                                                                     {workerExpenses.map((exp: any) => {
                                                                         const receiptsList: Media[] = [];
                                                                         if (exp.receipt) receiptsList.push(exp.receipt);
@@ -3060,74 +3295,73 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
                                                                         const expStatus = resolveExpenseStatus(exp, user);
                                                                         const { isRejected, isRework, isApproved, isPaid, rejectReasonText } = expStatus;
+                                                                        const canEditExpense = !readOnly && !isApproved && !isPaid && !exp.is_claimed && hasPermission(isMyWorker ? 'maintenance.change_my_expence' : 'accounts.change_others_expence');
 
                                                                         return (
-                                                                            <div key={exp.expense_id} className={`text-xs p-2 bg-surface dark:bg-dark-surface rounded border ${isRejected ? 'border-rose-300 dark:border-rose-900/50 bg-rose-50/20 dark:bg-rose-950/10' : isRework ? 'border-purple-300 dark:border-purple-900/50 bg-purple-50/20 dark:bg-purple-950/10' : 'border-outline-variant/50'}`}>
-                                                                                <div className="flex items-start justify-between gap-2">
+                                                                            <div
+                                                                                key={exp.expense_id}
+                                                                                onClick={() => {
+                                                                                    if (!canEditExpense) return;
+                                                                                    setEditingExpense(exp);
+                                                                                    const { dinar, fils } = splitAmountToDinarAndFils(exp.amount);
+                                                                                    setEditExpenseForm({
+                                                                                        amount: exp.amount,
+                                                                                        dinar,
+                                                                                        fils,
+                                                                                        remarks: exp.remarks || '',
+                                                                                        expense_type_id: exp.expense_type.expense_type_id.toString()
+                                                                                    });
+                                                                                    lastAutoFilledEditRemarkRef.current = '';
+                                                                                    setEditExpenseRemarksError(null);
+                                                                                }}
+                                                                                title={canEditExpense ? 'Click to edit expense' : undefined}
+                                                                                className={`text-xs p-2 sm:p-3 bg-surface dark:bg-dark-surface rounded-lg border transition-colors shadow-2xs ${isRejected ? 'border-rose-300 dark:border-rose-900/50 bg-rose-50/20 dark:bg-rose-950/10' : isRework ? 'border-purple-300 dark:border-purple-900/50 bg-purple-50/20 dark:bg-purple-950/10' : 'border-outline-variant/60'} ${canEditExpense ? 'cursor-pointer hover:border-primary/60 active:scale-[0.99]' : 'hover:border-outline/50'}`}
+                                                                            >
+                                                                                <div className="flex items-center justify-between gap-2 sm:gap-3">
                                                                                     <div className="min-w-0 flex-1">
-                                                                                        <p className="font-semibold text-on-surface dark:text-dark-on-surface">{exp.expense_type.expense_name}</p>
-                                                                                        {exp.remarks && <p className="text-outline mt-0.5 italic break-words">{exp.remarks}</p>}
-                                                                                        {receiptsList.length > 0 && (
-                                                                                            <div className="mt-2 flex flex-wrap gap-2">
-                                                                                                {receiptsList.map(r => {
-                                                                                                    const url = getMediaUrl(r.file_url);
-                                                                                                    const isImg = isImage(r.file_name);
-                                                                                                    return (
-                                                                                                        <a
-                                                                                                            key={r.media_id}
-                                                                                                            href={url}
-                                                                                                            onClick={(e) => {
-                                                                                                                e.preventDefault();
-                                                                                                                setPreviewItem({ url, name: r.file_name, media_id: r.media_id });
-                                                                                                            }}
-                                                                                                            className="relative w-12 h-12 rounded border border-outline-variant bg-surface dark:bg-dark-surface overflow-hidden flex items-center justify-center cursor-pointer hover:border-primary transition-colors shrink-0 group shadow-xs"
-                                                                                                            title={r.file_name}
-                                                                                                        >
-                                                                                                            {isImg ? (
-                                                                                                                <img src={url} alt={r.file_name} className="w-full h-full object-cover" />
-                                                                                                            ) : (
-                                                                                                                <div className="flex flex-col items-center justify-center text-center p-0.5">
-                                                                                                                    <FileText className="w-5 h-5 text-outline group-hover:text-primary transition-colors" />
-                                                                                                                    <span className="text-[7px] text-outline truncate w-10 mt-0.5">{r.file_name.split('.').pop()?.toUpperCase()}</span>
-                                                                                                                </div>
-                                                                                                            )}
-                                                                                                        </a>
-                                                                                                    );
-                                                                                                })}
-                                                                                            </div>
-                                                                                        )}
+                                                                                        <p className="font-semibold text-on-surface dark:text-dark-on-surface truncate">{exp.expense_type.expense_name}</p>
+                                                                                        {exp.remarks && <p className="text-outline mt-0.5 italic break-words line-clamp-1">{exp.remarks}</p>}
                                                                                     </div>
-                                                                                    <div className="flex flex-col items-end gap-1 shrink-0">
-                                                                                        <span className="font-bold text-emerald-600 dark:text-emerald-400">{exp.amount} KWD</span>
-                                                                                        {renderFinanceStatusBadge(
+                                                                                    {receiptsList.length > 0 && (
+                                                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                                                            {receiptsList.map(r => {
+                                                                                                const url = getMediaUrl(r.file_url);
+                                                                                                const isImg = isImage(r.file_name);
+                                                                                                return (
+                                                                                                    <a
+                                                                                                        key={r.media_id}
+                                                                                                        href={url}
+                                                                                                        onClick={(e) => {
+                                                                                                            e.preventDefault();
+                                                                                                            e.stopPropagation();
+                                                                                                            setPreviewItem({ url, name: r.file_name, media_id: r.media_id });
+                                                                                                        }}
+                                                                                                        className="relative w-9 h-9 rounded-md border border-outline-variant bg-surface dark:bg-dark-surface overflow-hidden flex items-center justify-center cursor-pointer hover:border-primary transition-colors shrink-0 group shadow-xs"
+                                                                                                        title={r.file_name}
+                                                                                                    >
+                                                                                                        {isImg ? (
+                                                                                                            <img src={url} alt={r.file_name} className="w-full h-full object-cover" />
+                                                                                                        ) : (
+                                                                                                            <div className="flex flex-col items-center justify-center text-center p-0.5">
+                                                                                                                <FileText className="w-4 h-4 text-outline group-hover:text-primary transition-colors" />
+                                                                                                                <span className="text-[6px] text-outline truncate w-8">{r.file_name.split('.').pop()?.toUpperCase()}</span>
+                                                                                                            </div>
+                                                                                                        )}
+                                                                                                    </a>
+                                                                                                );
+                                                                                            })}
+                                                                                        </div>
+                                                                                    )}
+                                                                                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                                                                        <span className="font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">{exp.amount} KWD</span>
+                                                                                        {exp.is_draft ? (
+                                                                                            <DraftChip />
+                                                                                        ) : renderFinanceStatusBadge(
                                                                                             expStatus.statusText,
                                                                                             expStatus.isActionableForMe,
                                                                                             expStatus.stepName,
                                                                                             expStatus.hasCurrentUserApproved,
                                                                                             { align: 'end', title: expStatus.tooltip }
-                                                                                        )}
-                                                                                        {!readOnly && !isApproved && !isPaid && !exp.is_claimed && (
-                                                                                            <Can permission={isMyWorker ? 'maintenance.change_my_expence' : 'accounts.change_others_expence'}>
-                                                                                                <button
-                                                                                                    onClick={() => {
-                                                                                                        setEditingExpense(exp);
-                                                                                                        const { dinar, fils } = splitAmountToDinarAndFils(exp.amount);
-                                                                                                        setEditExpenseForm({
-                                                                                                            amount: exp.amount,
-                                                                                                            dinar,
-                                                                                                            fils,
-                                                                                                            remarks: exp.remarks || '',
-                                                                                                            expense_type_id: exp.expense_type.expense_type_id.toString()
-                                                                                                        });
-                                                                                                        lastAutoFilledEditRemarkRef.current = '';
-                                                                                                        setEditExpenseRemarksError(null);
-                                                                                                    }}
-                                                                                                    className="p-1 rounded text-outline hover:text-primary cursor-pointer active:scale-95"
-                                                                                                    aria-label="Edit Expense"
-                                                                                                >
-                                                                                                    <Edit2 className="w-4 h-4" />
-                                                                                                </button>
-                                                                                            </Can>
                                                                                         )}
                                                                                     </div>
                                                                                 </div>
@@ -3158,7 +3392,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
 
 
                                 {/* After Repair Media Section */}
-                                {Boolean(ticketDetails.approved_by || ((ticketDetails.status?.status_name || '').toLowerCase() !== 'open' && (ticketDetails.status?.status_name || '').toLowerCase() !== 'rejected')) && (completedMedia.length > 0 || hasCompletedCategoryForDept) && (
+                                {Boolean(ticketDetails.approved_by || ((ticketDetails.status?.status_name || '').toLowerCase() !== 'open' && (ticketDetails.status?.status_name || '').toLowerCase() !== 'rejected') || (ticketStatusLower === 'open' && safeAllocations.length > 0)) && (completedMedia.length > 0 || hasCompletedCategoryForDept) && (
                                     <div>
                                         <div className="flex items-center justify-between mb-3">
                                             <SectionTitle icon={<CheckCircle2 className="w-[18px] h-[18px]" />} label="After Repair" />
@@ -3468,7 +3702,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                 color: 'bg-amber-500 hover:bg-amber-600 text-white',
                                 onClick: () => { openLogHoursModal(); setIsFabOpen(false); },
                                 permission: isMyWorker ? 'maintenance.can_change_my_log_time' : 'maintenance.can_change_others_log_time',
-                                show: (isInProgress || statusName === 'Completed') && hasAlloc,
+                                // Open too: emergency work is logged as a draft before approval.
+                                show: (isOpen || isInProgress || statusName === 'Completed') && hasAlloc,
                             },
                             // Log Expense
                             {
@@ -3478,7 +3713,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                 color: 'bg-teal-600 hover:bg-teal-700 text-white',
                                 onClick: () => { setIsAddExpenseModalOpen(true); setIsFabOpen(false); },
                                 permission: isMyWorker ? 'maintenance.change_my_expence' : 'accounts.change_others_expence',
-                                show: (isInProgress || statusName === 'Completed') && hasAlloc,
+                                // Open too: emergency work is logged as a draft before approval.
+                                show: (isOpen || isInProgress || statusName === 'Completed') && hasAlloc,
                             },
                             // After Repair Media
                             {
@@ -3488,7 +3724,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                 color: 'bg-violet-600 hover:bg-violet-700 text-white',
                                 onClick: () => { setIsManageCompletedMediaOpen(true); setIsFabOpen(false); },
                                 permission: 'maintenance.update_after_repair',
-                                show: isInProgress || statusName === 'Completed',
+                                show: (isOpen && hasAlloc) || isInProgress || statusName === 'Completed',
                             },
 
                             {
@@ -4607,7 +4843,7 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                     editingExpense && (
                         <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4">
                             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 0.65 }} exit={{ opacity: 0 }} onClick={() => setEditingExpense(null)} className="absolute inset-0 bg-black touch-manipulation" />
-                            <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="relative bg-surface-container dark:bg-dark-surface-container border border-outline-variant dark:border-dark-outline-variant w-full max-w-md p-4 sm:p-5 rounded-t-xl sm:rounded shadow-2xl overflow-y-auto max-h-[90vh] scrollbar-thin">
+                            <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="relative bg-surface-container dark:bg-dark-surface-container border border-outline-variant dark:border-dark-outline-variant w-full max-w-md p-3 sm:p-4 rounded-t-xl sm:rounded shadow-2xl overflow-y-auto max-h-[90vh] scrollbar-thin">
                                 {(() => {
                                     const expStatus = resolveExpenseStatus(editingExpense, user);
                                     const claimStatus = expStatus.claimStatus;

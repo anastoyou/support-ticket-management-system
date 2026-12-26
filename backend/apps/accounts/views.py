@@ -243,6 +243,7 @@ class CustomUserViewSet(viewsets.ModelViewSet):
         base_qs = CustomUser.objects.filter(active=True).filter(
             Q(role__role_name__icontains='technician')
             | Q(role__role_name__icontains='worker')
+            | Q(role__role_name__icontains='office admin')
         )
 
         effective_dept_ids = list(user_dept_ids)

@@ -20,6 +20,7 @@ from .serializers import (
     WorkNatureWriteSerializer, NatureWorkerWriteSerializer,
     ComplaintIssueTypeSerializer, ComplaintSerializer, WorkerLeaveSerializer
 )
+from .drafts import draft_ticket_q, ensure_creator_allocated, is_record_draft
 
 
 class TicketPagination(PageNumberPagination):
@@ -203,8 +204,11 @@ class TicketViewSet(viewsets.ModelViewSet):
                     disallowed_status_ids.append(s.status_id)
 
             if disallowed_status_ids:
-                queryset = queryset.exclude(
-                    status_id__in=disallowed_status_ids)
+                hidden = Q(status_id__in=disallowed_status_ids)
+                if role_name == 'technician':
+                    # A worker always sees the emergency (draft) tickets they raised.
+                    hidden &= ~(Q(created_by=user) & draft_ticket_q())
+                queryset = queryset.exclude(hidden)
 
             # Technicians only see tickets allocated to them
             if role_name == 'technician':
@@ -312,6 +316,17 @@ class TicketViewSet(viewsets.ModelViewSet):
                     allocations__worker_id=worker).distinct()
             else:
                 queryset = queryset.none()
+
+        # Emergency jobs: Open, unapproved, creator auto-assigned when raising it.
+        if (params.get('emergency') or '').strip().lower() in ('1', 'true', 'yes'):
+            from django.db.models import F
+            from .drafts import AUTO_ALLOCATION_REMARK
+            queryset = queryset.filter(
+                approved_by__isnull=True,
+                status__status_name__iexact='open',
+                allocations__worker_id=F('created_by_id'),
+                allocations__remarks=AUTO_ALLOCATION_REMARK,
+            ).distinct()
 
         # Normalise date params: invalid values are ignored instead of raising a 500, and
         # date-only values are zero-padded to YYYY-MM-DD so the end-of-day handling below
@@ -516,7 +531,12 @@ class TicketViewSet(viewsets.ModelViewSet):
         kwargs = {}
         if user and not user.is_anonymous:
             kwargs['created_by'] = user
-        serializer.save(**kwargs)
+        ticket = serializer.save(**kwargs)
+        # A worker raising an emergency ticket is put on it right away, so they
+        # can upload media, log hours and add expenses before it is approved.
+        # The worker picks Emergency or Normal when raising the ticket.
+        if str(self.request.data.get('emergency', '')).strip().lower() in ('1', 'true', 'yes'):
+            ensure_creator_allocated(ticket, user)
 
     def perform_update(self, serializer):
         user = self.request.user
@@ -622,7 +642,7 @@ class AllocationViewSet(viewsets.ModelViewSet):
 
 
 class WorkLogViewSet(viewsets.ModelViewSet):
-    queryset = WorkLog.objects.all().select_related('ticket', 'ticket__store',
+    queryset = WorkLog.objects.all().select_related('ticket', 'ticket__store', 'ticket__status',
                                                     'worker', 'allocation').prefetch_related('stores')
     serializer_class = WorkLogSerializer
 
@@ -775,7 +795,7 @@ class WorkLogViewSet(viewsets.ModelViewSet):
         logs = WorkLog.objects.filter(
             worker=worker,
             work_date=target_date
-        ).select_related('ticket', 'ticket__store', 'worker').prefetch_related('stores').order_by('from_time', 'created_date')
+        ).select_related('ticket', 'ticket__store', 'ticket__status', 'worker').prefetch_related('stores').order_by('from_time', 'created_date')
 
         from datetime import timedelta, time
         next_date = target_date + timedelta(days=1)
@@ -783,7 +803,7 @@ class WorkLogViewSet(viewsets.ModelViewSet):
             worker=worker,
             work_date=next_date,
             from_time__lt=time(8, 0)
-        ).select_related('ticket', 'ticket__store', 'worker').prefetch_related('stores').order_by('from_time', 'created_date')
+        ).select_related('ticket', 'ticket__store', 'ticket__status', 'worker').prefetch_related('stores').order_by('from_time', 'created_date')
 
         daily_goal_hours = 10.0
         total_hours = sum([float(log.hours or 0) for log in logs])
@@ -838,6 +858,7 @@ class WorkLogViewSet(viewsets.ModelViewSet):
                 'locations': loc_list,
                 'locationIds': [l['id'] for l in loc_list],
                 'is_claimed': log.is_claimed,
+                'is_draft': is_record_draft(log),
                 'is_locked': bool(is_ticket or log.is_claimed)
             })
 
@@ -887,6 +908,7 @@ class WorkLogViewSet(viewsets.ModelViewSet):
                 'locations': loc_list,
                 'locationIds': [l['id'] for l in loc_list],
                 'is_claimed': log.is_claimed,
+                'is_draft': is_record_draft(log),
                 'is_locked': bool(is_ticket or log.is_claimed)
             })
 

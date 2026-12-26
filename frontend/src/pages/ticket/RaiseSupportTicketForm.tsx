@@ -1,10 +1,11 @@
 import React, { useState, useMemo, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FileText, Plus, Loader2, X, Upload, Trash2, Image as ImageIcon, AlertCircle, Headphones, Camera, Video, RotateCcw, RotateCw, RefreshCw } from 'lucide-react';
+import { FileText, Plus, Loader2, X, Upload, Trash2, Image as ImageIcon, AlertCircle, Headphones, Camera, Video, RotateCcw, RotateCw, RefreshCw, Siren } from 'lucide-react';
 import { API_URL, RotatableVideoPlayer, rotateImageFile } from './TicketsTypesAndComponents';
 import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect } from '@/components/SearchableSelect';
+import { enqueueJob, isNetworkError, toQueuedFile } from '@/utils/offlineUploadQueue';
 
 const inputCls = "w-full bg-surface-container border border-outline-variant text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors placeholder:text-on-surface-variant/60";
 
@@ -52,6 +53,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             ''
         ).toLowerCase().trim();
     }, [user]);
+
+    const isTechnician = userRoleName.includes('technician');
+    const [typeChoiceOpen, setTypeChoiceOpen] = useState(false);
 
     const isAdminOrOfficeAdmin = useMemo(() => {
         return Boolean(
@@ -298,6 +302,15 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             return;
         }
 
+        if (isTechnician) {
+            setTypeChoiceOpen(true);
+            return;
+        }
+        submitTicket(false);
+    };
+
+    const submitTicket = async (emergency: boolean) => {
+        setTypeChoiceOpen(false);
         setActionLoading(true);
         setErrorMessage(null);
 
@@ -332,7 +345,8 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                     nature: createForm.nature_id,
                     title: createForm.title,
                     description: createForm.description,
-                    device_info: detectDeviceInfo()
+                    device_info: detectDeviceInfo(),
+                    emergency
                 })
             });
 
@@ -387,14 +401,18 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                         rotToSave = 0;
                     }
 
-                    const formData = new FormData();
-                    formData.append('ticket', String(createdTicket.ticket_id));
-                    formData.append('file_url', fileToUpload);
-                    formData.append('file_name', fileToUpload.name);
-                    if (categoryId) formData.append('category', categoryId);
+                    const fields: Record<string, string> = {
+                        ticket: String(createdTicket.ticket_id),
+                        file_name: fileToUpload.name,
+                    };
+                    if (categoryId) fields.category = categoryId;
                     const uid = user?.user_id || user?.id;
-                    if (uid) formData.append('uploaded_by', String(uid));
-                    if (rotToSave % 360 !== 0) formData.append('rotation', rotToSave.toString());
+                    if (uid) fields.uploaded_by = String(uid);
+                    if (rotToSave % 360 !== 0) fields.rotation = rotToSave.toString();
+
+                    const formData = new FormData();
+                    Object.entries(fields).forEach(([k, v]) => formData.append(k, v));
+                    formData.append('file_url', fileToUpload);
 
                     try {
                         await fetch(`${API_URL}/common/media/`, {
@@ -403,7 +421,18 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                             body: formData
                         });
                     } catch (mediaErr) {
-                        console.error('Failed to upload file:', item.file.name, mediaErr);
+                        if (isNetworkError(mediaErr)) {
+                            // Connection dropped after the ticket was created: keep the photo and send it later.
+                            await enqueueJob({
+                                kind: 'media',
+                                ticketId: createdTicket.ticket_id,
+                                label: `Before Repair: ${fileToUpload.name}`,
+                                fields,
+                                file: toQueuedFile(fileToUpload, fileToUpload.name),
+                            }).catch(queueErr => console.error('Could not save upload on this device:', queueErr));
+                        } else {
+                            console.error('Failed to upload file:', item.file.name, mediaErr);
+                        }
                     }
                 }
             }
@@ -962,7 +991,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                             initial={{ opacity: 0, scale: 0.95, y: 12 }}
                             animate={{ opacity: 1, scale: 1, y: 0 }}
                             exit={{ opacity: 0, scale: 0.95, y: 12 }}
-                            className="relative bg-surface dark:bg-dark-surface border border-outline-variant dark:border-dark-outline-variant w-full max-w-xl max-h-[85vh] flex flex-col rounded-2xl shadow-2xl overflow-hidden z-10 p-4 sm:p-5"
+                            className="relative bg-surface dark:bg-dark-surface border border-outline-variant dark:border-dark-outline-variant w-full max-w-xl max-h-[85vh] flex flex-col rounded shadow-2xl overflow-hidden z-10 p-4 sm:p-5"
                         >
                             <div className="flex items-center justify-between pb-3 border-b border-outline-variant/60">
                                 <div>
@@ -972,7 +1001,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                                 <button
                                     type="button"
                                     onClick={handleCancelOrientationQueue}
-                                    className="p-1.5 rounded-full hover:bg-surface-container-high text-on-surface cursor-pointer"
+                                    className="p-1.5 rounded hover:bg-surface-container-high text-on-surface cursor-pointer"
                                 >
                                     <X className="w-5 h-5" />
                                 </button>
@@ -981,7 +1010,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                             <div className="py-4 overflow-y-auto max-h-[58vh] space-y-4 my-2">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                                     {pendingOrientationQueue.map((item, idx) => (
-                                        <div key={item.id} className="bg-surface dark:bg-dark-surface p-3 rounded-xl border border-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 relative">
+                                        <div key={item.id} className="bg-surface dark:bg-dark-surface p-3 rounded border border-outline-variant dark:border-dark-outline-variant flex flex-col gap-2 relative">
                                             <div className="w-full h-44 bg-black/80 rounded-lg overflow-hidden flex items-center justify-center relative p-1">
                                                 {item.isImg ? (
                                                     <img
@@ -1044,14 +1073,14 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                                 <button
                                     type="button"
                                     onClick={handleCancelOrientationQueue}
-                                    className="px-4 py-2 rounded-xl border border-outline-variant text-xs font-medium text-on-surface hover:bg-surface-container-high cursor-pointer transition-colors"
+                                    className="px-4 py-2 rounded border border-outline-variant text-xs font-medium text-on-surface hover:bg-surface-container-high cursor-pointer transition-colors"
                                 >
                                     Cancel
                                 </button>
                                 <button
                                     type="button"
                                     onClick={handleConfirmOrientationQueue}
-                                    className="px-4 py-2 rounded-xl bg-primary text-on-primary text-xs font-medium hover:bg-primary-container cursor-pointer transition-colors"
+                                    className="px-4 py-2 rounded bg-primary text-on-primary text-xs font-medium hover:bg-primary-container cursor-pointer transition-colors"
                                 >
                                     Attach Media
                                 </button>
@@ -1069,6 +1098,56 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                     handleFileSelect([capturedFile]);
                 }}
             />
+
+            {/* Technician: emergency or normal ticket? */}
+            <AnimatePresence>
+                {typeChoiceOpen && (
+                    <div className="fixed inset-0 z-110 flex items-center justify-center bg-black/60 p-4" onClick={() => setTypeChoiceOpen(false)}>
+                        <motion.div
+                            initial={{ opacity: 0, scale: 0.95 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.95 }}
+                            onClick={e => e.stopPropagation()}
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="ticket-type-title"
+                            className="w-full max-w-md rounded bg-surface border border-outline-variant shadow-xl p-5 space-y-4"
+                        >
+                            <div>
+                                <h3 id="ticket-type-title" className="text-base font-bold text-on-surface">What kind of ticket is this?</h3>
+                                <p className="text-xs text-on-surface-variant mt-1">Choose Emergency only if you must start work before office approval.</p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => submitTicket(true)}
+                                className="w-full text-left p-4 rounded-md border-2 border-error bg-error-container/40 hover:bg-error-container/70 ring-2 ring-error/20 transition-colors cursor-pointer flex gap-3"
+                            >
+                                <span className="shrink-0 w-10 h-10 rounded-full bg-error text-on-error flex items-center justify-center"><Siren className="w-5 h-5" /></span>
+                                <span>
+                                    <span className="block text-sm font-bold text-error uppercase tracking-wide">Emergency</span>
+                                    <span className="block text-xs text-on-surface-variant mt-0.5">You are assigned now and can add media, hours and expenses. They stay as drafts until the office approves.</span>
+                                </span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => submitTicket(false)}
+                                className="w-full text-left p-4 rounded-md border border-outline-variant bg-surface-container hover:bg-surface-container-high transition-colors cursor-pointer flex gap-3"
+                            >
+                                <span className="shrink-0 w-10 h-10 rounded-full bg-primary-container text-on-primary-container flex items-center justify-center"><FileText className="w-5 h-5" /></span>
+                                <span>
+                                    <span className="block text-sm font-bold text-on-surface">Normal</span>
+                                    <span className="block text-xs text-on-surface-variant mt-0.5">The office reviews and assigns the ticket as usual.</span>
+                                </span>
+                            </button>
+                            <div className="flex justify-end">
+                                <button type="button" onClick={() => setTypeChoiceOpen(false)} className="px-4 py-2 rounded border border-outline-variant text-xs font-medium text-on-surface hover:bg-surface-container-high cursor-pointer transition-colors">
+                                    Cancel
+                                </button>
+                            </div>
+                        </motion.div>
+                    </div>
+                )}
+            </AnimatePresence>
         </>
     );
 };

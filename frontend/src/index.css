@@ -675,3 +675,12 @@ body {
     transform: translateX(300%);
   }
 }
+/* Emergency ticket (worker started before approval): red stripe + tint */
+.ag-row.ag-row-emergency {
+  background-color: color-mix(in srgb, var(--error) 8%, transparent) !important;
+  border-left: 4px solid var(--error) !important;
+}
+
+.ag-row.ag-row-emergency:hover {
+  background-color: color-mix(in srgb, var(--error) 14%, transparent) !important;
+}

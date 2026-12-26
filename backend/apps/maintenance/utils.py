@@ -1,25 +1,29 @@
 from django.db import transaction
 from django.core.exceptions import ValidationError
 
+
 def is_admin_or_office_admin(user):
     if not user or getattr(user, 'is_anonymous', True):
         return False
     if getattr(user, 'is_superuser', False) or getattr(user, 'is_staff', False):
         return True
-    role_name = (getattr(user.role, 'role_name', '') or '').lower().strip() if hasattr(user, 'role') and user.role else ''
+    role_name = (getattr(user.role, 'role_name', '') or '').lower(
+    ).strip() if hasattr(user, 'role') and user.role else ''
     if any(r in role_name for r in ('office administrator', 'office admin', 'administrator', 'admin', 'main_admin', 'main administrator')):
         return True
     if getattr(user, 'pk', None):
-        user_groups_lower = [g.lower().strip() for g in user.groups.values_list('name', flat=True)]
+        user_groups_lower = [g.lower().strip()
+                             for g in user.groups.values_list('name', flat=True)]
         if any(any(r in g for r in ('office administrator', 'office admin', 'administrator', 'admin', 'main_admin', 'main administrator')) for g in user_groups_lower):
             return True
     return False
+
 
 def get_value_from_path(obj, path):
     """
     Recursively extracts the value from the object given a nested path.
     e.g. 'store.name', 'created_by.username', 'allocations.status', 'attachments'.
-    
+
     If path points to ManyToMany or reverse ForeignKey:
         - Return the related manager.
     """
@@ -28,18 +32,19 @@ def get_value_from_path(obj, path):
     parts = path.split('.')
     return _get_value_from_path_parts(obj, parts)
 
+
 def _get_value_from_path_parts(obj, parts):
     if obj is None:
         return None
     if not parts:
         return obj
-        
+
     current_part = parts[0]
     remaining_parts = parts[1:]
-    
+
     from django.db.models import Manager
     from django.db.models.query import QuerySet
-    
+
     # If the object is a manager or queryset, evaluate subsequent parts on all items
     if isinstance(obj, (Manager, QuerySet)):
         results = []
@@ -50,7 +55,7 @@ def _get_value_from_path_parts(obj, parts):
             else:
                 results.append(val)
         return results
-        
+
     try:
         if isinstance(obj, dict):
             val = obj.get(current_part)
@@ -58,8 +63,9 @@ def _get_value_from_path_parts(obj, parts):
             val = getattr(obj, current_part)
     except AttributeError:
         return None
-        
+
     return _get_value_from_path_parts(val, remaining_parts)
+
 
 def compare_values(obj_value, rule_value):
     """
@@ -68,16 +74,17 @@ def compare_values(obj_value, rule_value):
     - Otherwise compares string representation.
     """
     rule_str = str(rule_value) if rule_value is not None else ""
-    
+
     from django.db.models import Manager
     from django.db.models.query import QuerySet
     if isinstance(obj_value, (Manager, QuerySet)):
         obj_value = list(obj_value.all())
-        
+
     if isinstance(obj_value, (list, tuple, set)):
         return any(str(item) == rule_str for item in obj_value)
-        
+
     return str(obj_value) == rule_str
+
 
 def set_value_on_path(obj, path, value):
     """
@@ -89,27 +96,27 @@ def set_value_on_path(obj, path, value):
     """
     if not path:
         return
-        
+
     parts = path.split('.')
     parent = obj
     for part in parts[:-1]:
         parent = getattr(parent, part, None)
         if parent is None:
             return
-            
+
     field_name = parts[-1]
-    
+
     # Check if field is a relation (e.g. ForeignKey) on parent
     from django.db.models import fields
     try:
         model_field = parent._meta.get_field(field_name)
     except Exception:
         model_field = None
-        
+
     if model_field and model_field.is_relation:
         # Resolve the related model
         related_model = model_field.related_model
-        
+
         # Try to find a matching object
         related_obj = None
         if value:
@@ -118,10 +125,12 @@ def set_value_on_path(obj, path, value):
                 related_obj = related_model.objects.get(pk=value)
             except (related_model.DoesNotExist, ValueError):
                 # 2. Try finding by name field (e.g., status_name, priority_name, username, etc.)
-                name_fields = [f.name for f in related_model._meta.get_fields() if isinstance(f, (fields.CharField, fields.TextField))]
+                name_fields = [f.name for f in related_model._meta.get_fields(
+                ) if isinstance(f, (fields.CharField, fields.TextField))]
                 for name_field in name_fields:
                     try:
-                        related_obj = related_model.objects.get(**{name_field: value})
+                        related_obj = related_model.objects.get(
+                            **{name_field: value})
                         break
                     except (related_model.DoesNotExist, ValueError, TypeError):
                         continue
@@ -134,6 +143,7 @@ def set_value_on_path(obj, path, value):
             elif str(value).lower() in ('false', '0', 'no'):
                 value = False
         setattr(parent, field_name, value)
+
 
 def change_status(obj, new_status, changed_by=None, remarks=None):
     """
@@ -153,20 +163,23 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
         return
 
     from apps.maintenance.models import StatusChangeRule, Status
-    
+
     # Resolve new_status if it's a PK or status name
     if not isinstance(new_status, Status):
         try:
             new_status = Status.objects.get(pk=new_status)
         except (Status.DoesNotExist, ValueError):
             new_status = Status.objects.get(status_name=new_status)
-        
+
     rules = StatusChangeRule.objects.filter(
         from_status=current_status,
         to_status=new_status,
         is_active=True
     )
-    
+
+    from .drafts import is_ticket_draft
+    was_draft = is_ticket_draft(obj)
+
     with transaction.atomic():
         # 1. Run delete rules
         deleted_warnings = []
@@ -189,13 +202,13 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
                     deleted_any = True
             if deleted_any and rule.message:
                 deleted_warnings.append(rule.message)
-                
+
         obj._deleted_warnings = deleted_warnings
-                
+
         # 2. Run set rules
         for rule in rules.filter(mode="set"):
             set_value_on_path(obj, rule.path, rule.value)
-                
+
         # 3. Run warning rules
         for rule in rules.filter(mode="warning"):
             val = get_value_from_path(obj, rule.path)
@@ -230,7 +243,7 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
                 continue
 
             val = get_value_from_path(obj, rule.path)
-            
+
             # Check if rule.value is empty/null
             if rule.value is None or rule.value == "":
                 if rule.type == "field":
@@ -250,19 +263,21 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
                 # Compare the object value with rule.value
                 if not compare_values(val, rule.value):
                     raise ValidationError(rule.message)
-                    
+
         # Validation: Strictly prohibit moving to Location Approval if any allocated worker has not logged work hours (exempt Office Admin & Administrator)
         if new_status.status_name.lower().strip() == 'location approval' and not is_exempt:
             allocations = obj.allocations.all()
             if not allocations.exists():
-                raise ValidationError("Cannot move ticket to Location Approval: No workers are allocated to this ticket. At least one worker must be assigned and have logged work hours.")
+                raise ValidationError(
+                    "Cannot move ticket to Location Approval: No workers are allocated to this ticket. At least one worker must be assigned and have logged work hours.")
             missing_workers = []
             for alloc in allocations:
                 if not obj.work_logs.filter(worker=alloc.worker).exists():
                     name = alloc.worker.full_name or alloc.worker.username or f"Worker #{alloc.worker.pk}"
                     missing_workers.append(name)
             if missing_workers:
-                raise ValidationError(f"Cannot move ticket to Location Approval: The following allocated worker(s) have not logged their work hours: {', '.join(missing_workers)}. All allocated workers must log their work hours before applying for location approval.")
+                raise ValidationError(
+                    f"Cannot move ticket to Location Approval: The following allocated worker(s) have not logged their work hours: {', '.join(missing_workers)}. All allocated workers must log their work hours before applying for location approval.")
 
         # Update status and save
         obj._bypass_status_rule = True
@@ -286,56 +301,109 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
         finally:
             obj._bypass_status_rule = False
 
+        # Approving an emergency ticket turns its draft work into counted work.
+        from .drafts import is_ticket_draft, activate_ticket_drafts
+        if was_draft and not is_ticket_draft(obj):
+            transaction.on_commit(
+                lambda: activate_ticket_drafts(obj, actor=changed_by))
 
-def generate_work_order_no(store=None):
+
+def generate_work_order_no(store=None, nature=None):
     """
     Generates a unique work order number for a ticket.
-    If store has a short_code:
-        Format: [short_code]-[DDMMYY]-[hhmmA/P] (e.g. WHD-250623-1026A)
-        If repeating:
-            Add seconds: [short_code]-[DDMMYY]-[hhmmssA/P] (e.g. WHD-250623-102645A)
-            If still colliding: append suffix (-1, -2, etc.) to guarantee uniqueness.
-    Else (no short_code):
-        Fall back to: WO-{timestamp}-{uuid}
+    mode = 1 (before 01-01-2027): [store_short_code]-[DDMMYY]-[hhmmA/P]
+    mode = 2 (from 01-01-2027):   [store_short_code]-[subdept_short_code][count]
     """
+    import re
     import uuid
     import time
     from datetime import datetime
     from django.utils import timezone
+    from apps.maintenance.models import Ticket
+
+    now = timezone.localtime(timezone.now()) if timezone.is_aware(
+        timezone.now()) else datetime.now()
+
+    # Automatically switch to mode = 2 from 01-01-2027 (change condition to `if True:` to force mode 2)
+    if now.date() >= datetime(2026, 1, 1).date():
+        mode = 2
+    else:
+        mode = 1
 
     store_obj = store
     if isinstance(store, (int, str)):
         from apps.stores.models import Store
         store_obj = Store.objects.filter(pk=store).first()
 
-    if store_obj and getattr(store_obj, 'short_code', None) and str(store_obj.short_code).strip():
-        short_code = str(store_obj.short_code).strip().upper()
-        now = timezone.localtime(timezone.now()) if timezone.is_aware(timezone.now()) else datetime.now()
+    if mode == 1:
+        if store_obj and getattr(store_obj, 'short_code', None) and str(store_obj.short_code).strip():
+            short_code = str(store_obj.short_code).strip().upper()
 
-        date_str = now.strftime("%d%m%y")
-        am_pm = now.strftime("%p")[0].upper()  # 'A' for AM, 'P' for PM
-        time_no_sec = f"{now.strftime('%I%M')}{am_pm}"  # hhmmA/P, e.g. 1026A
+            date_str = now.strftime("%d%m%y")
+            am_pm = now.strftime("%p")[0].upper()  # 'A' for AM, 'P' for PM
+            # hhmmA/P, e.g. 1026A
+            time_no_sec = f"{now.strftime('%I%M')}{am_pm}"
 
-        candidate = f"{short_code}-{date_str}-{time_no_sec}"
+            candidate = f"{short_code}-{date_str}-{time_no_sec}"
 
-        from apps.maintenance.models import Ticket
-        if not Ticket.objects.filter(work_order_no=candidate).exists():
-            return candidate
+            if not Ticket.objects.filter(work_order_no=candidate).exists():
+                return candidate
 
-        # If work order number is repeating, add seconds
-        time_with_sec = f"{now.strftime('%I%M%S')}{am_pm}"  # hhmmssA/P, e.g. 102645A
-        candidate_sec = f"{short_code}-{date_str}-{time_with_sec}"
+            # If work order number is repeating, add seconds
+            # hhmmssA/P, e.g. 102645A
+            time_with_sec = f"{now.strftime('%I%M%S')}{am_pm}"
+            candidate_sec = f"{short_code}-{date_str}-{time_with_sec}"
 
-        if not Ticket.objects.filter(work_order_no=candidate_sec).exists():
-            return candidate_sec
+            if not Ticket.objects.filter(work_order_no=candidate_sec).exists():
+                return candidate_sec
 
-        # If still repeating (same second collision), append suffix
-        counter = 1
+            # If still repeating (same second collision), append suffix
+            counter = 1
+            while True:
+                candidate_suffix = f"{short_code}-{date_str}-{time_with_sec}-{counter}"
+                if not Ticket.objects.filter(work_order_no=candidate_suffix).exists():
+                    return candidate_suffix
+                counter += 1
+
+    elif mode == 2:
+        store_code = (
+            str(store_obj.short_code).strip().upper()
+            if store_obj and getattr(store_obj, 'short_code', None) and str(store_obj.short_code).strip()
+            else 'WO'
+        )
+
+        nature_obj = nature
+        if isinstance(nature, (int, str)):
+            from apps.maintenance.models import WorkNature
+            nature_obj = WorkNature.objects.select_related(
+                'sub_department').filter(pk=nature).first()
+
+        sub_dept = getattr(nature_obj, 'sub_department',
+                           None) if nature_obj else None
+        if sub_dept:
+            raw_sd_code = getattr(sub_dept, 'short_code', None)
+            if raw_sd_code and str(raw_sd_code).strip():
+                subdept_code = str(raw_sd_code).strip().upper()
+            else:
+                cleaned = re.sub(r'[^A-Za-z0-9]', '',
+                                 sub_dept.sub_department_name or '').upper()
+                subdept_code = cleaned[:3] or 'GEN'
+
+            count = Ticket.objects.filter(
+                nature__sub_department=sub_dept,
+                created_date__year__gte=2027,
+            ).count() + 1
+        else:
+            subdept_code = 'GEN'
+            count = Ticket.objects.filter(
+                nature__sub_department__isnull=True,
+                created_date__year__gte=2027,
+            ).count() + 1
+
         while True:
-            candidate_suffix = f"{short_code}-{date_str}-{time_with_sec}-{counter}"
-            if not Ticket.objects.filter(work_order_no=candidate_suffix).exists():
-                return candidate_suffix
-            counter += 1
+            candidate = f"{store_code}-{subdept_code}{count}"
+            if not Ticket.objects.filter(work_order_no=candidate).exists():
+                return candidate
+            count += 1
 
     return f"WO-{int(time.time())}-{uuid.uuid4().hex[:4].upper()}"
-
