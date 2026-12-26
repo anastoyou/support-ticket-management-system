@@ -387,7 +387,7 @@ def generate_work_order_no(store=None, nature=None):
             else:
                 cleaned = re.sub(r'[^A-Za-z0-9]', '',
                                  sub_dept.sub_department_name or '').upper()
-                subdept_code = cleaned[:3] or 'GEN'
+                subdept_code = cleaned[:2] or 'GE'
 
             count = Ticket.objects.filter(
                 nature__sub_department=sub_dept,
