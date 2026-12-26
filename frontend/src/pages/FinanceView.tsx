@@ -341,7 +341,7 @@ export const FinanceView: React.FC = () => {
       const data = await res.json();
       const rows = sortExpenses<ExpenseItem>(Array.isArray(data) ? data : (data.results || []), expenseSortField, expenseSortDirection);
 
-      const labelOf = (opts: { value: string; label: string }[], v: string) => opts.find(o => o.value === v)?.label || v;
+      const labelOf = (opts: { value: string | number; label: string }[], v: string) => opts.find(o => String(o.value) === String(v))?.label || v;
       const filters: ExpensePrintFilter[] = [];
       if (filterDateFrom || filterDateTo) {
         const fmt = (d: string) => d.split('-').reverse().join('-');

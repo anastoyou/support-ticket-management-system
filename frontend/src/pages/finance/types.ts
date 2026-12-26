@@ -17,6 +17,7 @@ export interface ExpenseItem {
   ref_remark?: string | null;
   ai_remark_at?: string | null;
   is_claimed: boolean;
+  is_draft?: boolean;
   worker: any;
   worker_detail?: { id: number; username: string; full_name?: string; employee_no?: string; profile_image?: string | null; sub_departments?: SubDepartmentDetailItem[] };
   added_by?: any;
