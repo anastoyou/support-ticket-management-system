@@ -551,6 +551,14 @@ class TicketViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='check-throttle')
     def check_throttle(self, request):
+        user = request.user
+        role_name = (user.role.role_name.lower() if hasattr(
+            user, 'role') and user.role else '') if user else ''
+        user_groups_lower = [g.lower().strip() for g in user.groups.values_list(
+            'name', flat=True)] if user and user.is_authenticated else []
+        if role_name in ('technician', 'worker') or any(g in ('technician', 'worker') for g in user_groups_lower):
+            return Response({'throttled': False, 'is_throttled': False})
+
         store_id = request.query_params.get('store_id')
         dept_id = request.query_params.get('department_id')
         if not store_id or not dept_id:
@@ -1023,8 +1031,10 @@ class WorkLogViewSet(viewsets.ModelViewSet):
                 days_map[dt_key]['leave_status'] = l.status
                 days_map[dt_key]['leave_reason'] = l.reason
                 days_map[dt_key]['is_half_day'] = l.is_half_day
-                days_map[dt_key]['half_day_slot'] = getattr(l, 'half_day_slot', '')
-                days_map[dt_key]['half_day_slot_display'] = l.get_half_day_slot_display() if getattr(l, 'half_day_slot', '') else ''
+                days_map[dt_key]['half_day_slot'] = getattr(
+                    l, 'half_day_slot', '')
+                days_map[dt_key]['half_day_slot_display'] = l.get_half_day_slot_display(
+                ) if getattr(l, 'half_day_slot', '') else ''
                 cur += timedelta(days=1)
 
         return Response({
@@ -1355,7 +1365,8 @@ class WorkerLeaveViewSet(viewsets.ModelViewSet):
                 from datetime import date
                 y, m = int(year), int(month)
                 _, last_day = calendar.monthrange(y, m)
-                qs = qs.filter(start_date__lte=date(y, m, last_day), end_date__gte=date(y, m, 1))
+                qs = qs.filter(start_date__lte=date(
+                    y, m, last_day), end_date__gte=date(y, m, 1))
             except (ValueError, TypeError):
                 pass
 
@@ -1365,9 +1376,11 @@ class WorkerLeaveViewSet(viewsets.ModelViewSet):
         user = self.request.user
         role_name = (user.role.role_name.lower() if hasattr(
             user, 'role') and user.role else '')
-        is_admin_or_mgmt = user.is_superuser or any(x in role_name for x in ['admin', 'office', 'management'])
+        is_admin_or_mgmt = user.is_superuser or any(
+            x in role_name for x in ['admin', 'office', 'management'])
         worker = user
-        worker_id = self.request.data.get('worker_id') or self.request.data.get('worker')
+        worker_id = self.request.data.get(
+            'worker_id') or self.request.data.get('worker')
         if worker_id and is_admin_or_mgmt:
             from apps.accounts.models import CustomUser
             target_worker = CustomUser.objects.filter(pk=worker_id).first()
@@ -1388,17 +1401,22 @@ class WorkerLeaveViewSet(viewsets.ModelViewSet):
         first_day_of_month = date(today.year, today.month, 1)
 
         user = request.user
-        role_name = (user.role.role_name.lower() if hasattr(user, 'role') and user.role else '')
-        user_groups_lower = [g.lower().strip() for g in user.groups.values_list('name', flat=True)]
+        role_name = (user.role.role_name.lower() if hasattr(
+            user, 'role') and user.role else '')
+        user_groups_lower = [g.lower().strip()
+                             for g in user.groups.values_list('name', flat=True)]
         is_admin_or_mgmt = user.is_superuser or any(x in role_name for x in ['admin', 'office', 'management']) or any(
             x in ' '.join(user_groups_lower) for x in ['admin', 'office', 'management']
         )
 
-        base_qs = WorkerLeave.objects.all() if is_admin_or_mgmt else WorkerLeave.objects.filter(worker=user)
+        base_qs = WorkerLeave.objects.all(
+        ) if is_admin_or_mgmt else WorkerLeave.objects.filter(worker=user)
 
         pending_count = base_qs.filter(status='pending').count()
-        approved_this_month = base_qs.filter(status='approved', start_date__gte=first_day_of_month).count()
-        active_today = base_qs.filter(status='approved', start_date__lte=today, end_date__gte=today).count()
+        approved_this_month = base_qs.filter(
+            status='approved', start_date__gte=first_day_of_month).count()
+        active_today = base_qs.filter(
+            status='approved', start_date__lte=today, end_date__gte=today).count()
         rejected_count = base_qs.filter(status='rejected').count()
         all_count = base_qs.count()
 
@@ -1465,7 +1483,8 @@ class WorkerLeaveViewSet(viewsets.ModelViewSet):
         if not isinstance(leave_ids, list) or not leave_ids:
             return Response({'error': 'No leave IDs provided'}, status=status.HTTP_400_BAD_REQUEST)
 
-        leaves = list(WorkerLeave.objects.filter(leave_id__in=leave_ids, status='pending').select_related('worker'))
+        leaves = list(WorkerLeave.objects.filter(
+            leave_id__in=leave_ids, status='pending').select_related('worker'))
         approved_count = 0
         skipped_conflicts = 0
 
@@ -1498,4 +1517,3 @@ class WorkerLeaveViewSet(viewsets.ModelViewSet):
             'approved_count': approved_count,
             'skipped_conflicts': skipped_conflicts,
         })
-

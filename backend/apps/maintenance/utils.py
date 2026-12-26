@@ -400,8 +400,9 @@ def generate_work_order_no(store=None, nature=None):
                 created_date__year__gte=2027,
             ).count() + 1
 
+        date_str = now.strftime("%d%m%y")
         while True:
-            candidate = f"{store_code}-{subdept_code}{count}"
+            candidate = f"{store_code}-{date_str}-{subdept_code}{count}"
             if not Ticket.objects.filter(work_order_no=candidate).exists():
                 return candidate
             count += 1

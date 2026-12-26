@@ -230,7 +230,10 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             request = self.context.get('request')
             user = request.user if request else getattr(self.instance, '_changed_by', None)
             from .utils import is_admin_or_office_admin
-            if not is_admin_or_office_admin(user):
+            role_name = (user.role.role_name.lower() if hasattr(user, 'role') and user.role else '') if user else ''
+            user_groups_lower = [g.lower().strip() for g in user.groups.values_list('name', flat=True)] if user and getattr(user, 'is_authenticated', False) else []
+            is_worker_user = role_name in ('technician', 'worker') or any(g in ('technician', 'worker') for g in user_groups_lower)
+            if not is_admin_or_office_admin(user) and not is_worker_user:
                 from apps.stores.models import check_location_approval_throttle
                 throttle_info = check_location_approval_throttle(store, department)
                 if throttle_info.get('is_throttled'):
@@ -248,7 +251,10 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             request = self.context.get('request')
             user = request.user if request else getattr(self.instance, '_changed_by', None)
             from .utils import is_admin_or_office_admin
-            if not is_admin_or_office_admin(user):
+            role_name = (user.role.role_name.lower() if hasattr(user, 'role') and user.role else '') if user else ''
+            user_groups_lower = [g.lower().strip() for g in user.groups.values_list('name', flat=True)] if user and getattr(user, 'is_authenticated', False) else []
+            is_worker_user = role_name in ('technician', 'worker') or any(g in ('technician', 'worker') for g in user_groups_lower)
+            if not is_admin_or_office_admin(user) and not is_worker_user:
                 if self.instance:
                     allocations = self.instance.allocations.all()
                     if not allocations.exists():
