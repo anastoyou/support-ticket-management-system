@@ -325,10 +325,7 @@ def generate_work_order_no(store=None, nature=None):
         timezone.now()) else datetime.now()
 
     # Automatically switch to mode = 2 from 01-01-2027 (change condition to `if True:` to force mode 2)
-    if now.date() >= datetime(2026, 1, 1).date():
-        mode = 2
-    else:
-        mode = 1
+    mode = 2
 
     store_obj = store
     if isinstance(store, (int, str)):
