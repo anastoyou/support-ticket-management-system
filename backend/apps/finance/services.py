@@ -877,9 +877,10 @@ def resolve_bundle_collector(bundle, collector_id=None, actor=None):
             )
         return collector, True
 
-    if 'technician' not in role_name:
+    # Must match get_eligible_bundle_collectors(): Technicians and Office Administrators
+    if 'technician' not in role_name and 'office admin' not in role_name:
         raise ValidationError(
-            "Only active Technicians under the same department can receive payment on behalf of the worker."
+            "Only active Technicians or Office Administrators under the same department can receive payment on behalf of the worker."
         )
 
     worker_dept_ids = get_bundle_department_ids(bundle)

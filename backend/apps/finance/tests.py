@@ -2032,8 +2032,17 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 tech_other.sub_departments.add(other_subdept)
                 tech_other.user_permissions.add(perm_worker_pay)
 
-                # Non-technician in same department must NOT be eligible
+                # Office Administrator in same department IS eligible
                 self.office_admin.sub_departments.add(self.subdept)
+
+                # Other roles (e.g. Cash Officer) in same department must NOT be eligible
+                cashier_same = User.objects.create_user(
+                    username="cashier_same_dept",
+                    password="pw",
+                    role=self.role_cashier,
+                    full_name="Cashier Same Dept",
+                )
+                cashier_same.sub_departments.add(self.subdept)
 
                 bundle = self._create_bundle(
                     self.worker1, amount="25.000", approve=True)
@@ -2041,12 +2050,12 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 co1_client = APIClient()
                 co1_client.force_authenticate(user=self.co1)
 
-                # Eligible collectors endpoint returns only active same-dept technicians (not worker1, not other dept, not office_admin)
+                # Eligible collectors: same-dept technicians and office admins (not worker1, not other dept, not cashier)
                 elig_resp = co1_client.get(
                     f"/api/finance/claim/{bundle.claim_id}/eligible-collectors/")
                 self.assertEqual(elig_resp.status_code, 200, elig_resp.data)
-                elig_ids = [r["user_id"] for r in elig_resp.data]
-                self.assertEqual(elig_ids, [tech_same.pk])
+                elig_ids = {r["user_id"] for r in elig_resp.data}
+                self.assertEqual(elig_ids, {tech_same.pk, self.office_admin.pk})
 
                 # Reject other-dept technician
                 bad_otp = co1_client.post(
@@ -2056,13 +2065,32 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
                 )
                 self.assertEqual(bad_otp.status_code, 400)
 
-                # Reject non-technician
+                # Reject roles other than Technician / Office Administrator
                 bad_role_otp = co1_client.post(
+                    f"/api/finance/claim/{bundle.claim_id}/create-otp/",
+                    {"collector_id": cashier_same.pk},
+                    format="json",
+                )
+                self.assertEqual(bad_role_otp.status_code, 400)
+
+                # Office Administrator in same department can receive an OTP,
+                # and it shows on their Payment screen
+                admin_otp = co1_client.post(
                     f"/api/finance/claim/{bundle.claim_id}/create-otp/",
                     {"collector_id": self.office_admin.pk},
                     format="json",
                 )
-                self.assertEqual(bad_role_otp.status_code, 400)
+                self.assertEqual(admin_otp.status_code, 201, admin_otp.data)
+                self.assertEqual(
+                    admin_otp.data["otp_status"]["collector_id"], self.office_admin.pk)
+                oa_client = APIClient()
+                oa_client.force_authenticate(user=self.office_admin)
+                oa_wp = oa_client.get("/api/finance/claim/worker-payments/")
+                self.assertEqual(oa_wp.status_code, 200)
+                oa_wb = next(
+                    w for w in oa_wp.data["waiting_bundles"] if w["claim_id"] == bundle.claim_id)
+                self.assertIsNotNone(oa_wb["active_otp"])
+                self.assertTrue(oa_wb["is_alternate_collector"])
 
                 # Generate OTP for same-department technician
                 ok_otp = co1_client.post(

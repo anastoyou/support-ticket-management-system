@@ -568,7 +568,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const handleCreateOtp = async () => {
     if (!isClaim || !claimItem || !token) return;
     if (useAlternateCollector && !selectedCollector) {
-      setOtpError('Please select a Technician from the same department first.');
+      setOtpError('Please select a Technician or Office Admin from the same department first.');
       return;
     }
     setOtpError(null);
@@ -1123,7 +1123,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <label className="font-semibold text-on-surface flex items-center gap-1.5">
                             <UserCheck className="w-3.5 h-3.5 text-primary shrink-0" />
-                            <span>Receiving Technician</span>
+                            <span>Receiving Staff</span>
                           </label>
                           <div className="inline-flex rounded border border-outline-variant bg-surface p-0.5 gap-0.5">
                             <button
@@ -1155,7 +1155,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                                 : 'text-on-surface-variant hover:text-on-surface'
                                 }`}
                             >
-                              Other Technician (Same Dept)
+                              Other Staff (Same Dept)
                             </button>
                           </div>
                         </div>
@@ -1173,10 +1173,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                               loading={loadingCollectors}
                               placeholder={
                                 loadingCollectors
-                                  ? 'Loading same-department technicians...'
+                                  ? 'Loading same-department staff...'
                                   : eligibleCollectors.length === 0
-                                    ? 'No other active technicians found in same department'
-                                    : 'Select Technician (same department)...'
+                                    ? 'No other active Technicians or Office Admins found in same department'
+                                    : 'Select Technician / Office Admin (same department)...'
                               }
                               className="w-full bg-surface-container border border-outline-variant rounded px-2.5 py-2 text-xs text-on-surface focus:outline-none focus:border-primary"
                             />
@@ -1222,7 +1222,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                                 {claimItem.worker_detail.signature_status === 'pending_verification'
                                   ? 'awaiting Administrator verification in Workforce'
                                   : 'missing'}. If the worker is unavailable, select{' '}
-                                <strong>Other Technician (Same Dept)</strong> above.
+                                <strong>Other Staff (Same Dept)</strong> above.
                               </span>
                             </div>
                           )}
@@ -1833,7 +1833,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                     !canPayThisClaim
                       ? claimItem?.payment_access_reason || 'Assigned to another Cash Office'
                       : !collectorSatisfied
-                        ? 'Please select a receiving Technician from the same department'
+                        ? 'Please select a receiving Technician or Office Admin from the same department'
                         : !collectorSignatureValid
                           ? 'Selected technician must have a verified digital signature'
                           : !otpSatisfied
