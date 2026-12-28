@@ -1,7 +1,7 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from .speech import TranscribeView
-from .views import MediaCategoryViewSet, MediaViewSet, NotificationViewSet, SubscribePushView, UnsubscribePushView, GithubWebhookView, DashboardUpdateViewSet
+from .views import MediaCategoryViewSet, MediaViewSet, NotificationViewSet, SubscribePushView, UnsubscribePushView, GithubWebhookView, DashboardUpdateViewSet, ServerStatusView, ServerRestartView
 
 router = DefaultRouter()
 router.register(r'mediacategory', MediaCategoryViewSet)
@@ -31,5 +31,8 @@ urlpatterns = [
         GithubWebhookView.as_view(),
         name='deploy-webhook'
     ),
+
+    path('system/status/', ServerStatusView.as_view(), name='system-status'),
+    path('system/restart/', ServerRestartView.as_view(), name='system-restart'),
 
 ]

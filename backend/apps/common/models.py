@@ -59,6 +59,7 @@ class DashboardUpdate(models.Model):
         verbose_name_plural = 'Dashboard Updates'
         permissions = [
             ("can_use_ai", "Can use AI / Connect with Claude"),
+            ("can_restart_servers", "Can restart the app server and database"),
         ]
 
     def __str__(self):

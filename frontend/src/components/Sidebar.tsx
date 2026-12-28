@@ -4,17 +4,21 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useSelector } from 'react-redux';
 import {
   Home, Ticket, Store, Wrench, Users, FileBarChart2,
-  ChevronDown, X, User, Shield, Building2, Receipt, AlertTriangle, Sparkles, Wallet
+  ChevronDown, X, User, Shield, Building2, Receipt, AlertTriangle, Sparkles, Wallet, ArrowLeftRight, Power
 } from 'lucide-react';
 import type { RootState } from '../store';
 import { usePermission } from '../hooks/usePermission';
+import { useTransferRequestCount } from '../hooks/useTransferRequestCount';
 import type { PermissionKey } from '@/hooks/Can';
 import Can from '@/hooks/Can';
+
+export type BadgeKey = 'transferRequests';
 
 export interface SubItem {
   title: string;
   path: string;
   permission?: PermissionKey | (string & {});
+  badge?: BadgeKey;
 }
 
 export interface MenuItem {
@@ -24,7 +28,16 @@ export interface MenuItem {
   subItems?: SubItem[];
   permission?: PermissionKey | (string & {});
   workerOnly?: boolean;
+  /** Only for users whose role is Store Manager (admins/superusers never see it). */
+  storeManagerOnly?: boolean;
 }
+
+const SidebarBadge: React.FC<{ count: number }> = ({ count }) =>
+  count > 0 ? (
+    <span className="ml-auto min-w-4.5 h-4.5 px-1 rounded bg-error text-on-error text-[10px] font-semibold flex items-center justify-center leading-none">
+      {count > 99 ? '99+' : count}
+    </span>
+  ) : null;
 
 export interface FlatMenuItem {
   title: string;
@@ -32,6 +45,12 @@ export interface FlatMenuItem {
   permission?: PermissionKey | (string & {});
   workerOnly?: boolean;
 }
+
+export const isStoreManagerAccount = (user: any): boolean => {
+  if (!user) return false;
+  const rawRole = typeof user.role === 'string' ? user.role : (user.role?.role_name || '');
+  return rawRole.toLowerCase().includes('store manager');
+};
 
 export const isWorkerUserAccount = (user: any, permissions: string[] = []): boolean => {
   if (!user || user.is_superuser) return false;
@@ -77,7 +96,15 @@ export const menuItems: MenuItem[] = [
     subItems: [
       { title: 'Stores', path: '/stores/all', permission: 'stores.view_store' },
       { title: 'Managers', path: '/stores/managers', permission: 'stores.view_store' },
+      { title: 'Transfer Requests', path: '/stores/transfer-request', permission: 'stores.can_approve_store_transfer', badge: 'transferRequests' },
     ],
+  },
+  {
+    title: 'Self Transfer',
+    icon: <ArrowLeftRight className="w-4 h-4" />,
+    path: '/self-transfer',
+    permission: 'stores.can_request_store_transfer',
+    storeManagerOnly: true,
   },
   {
     title: 'Department',
@@ -129,6 +156,12 @@ export const menuItems: MenuItem[] = [
     path: '/worker/payment',
     permission: 'finance.can_view_worker_payments',
     workerOnly: true,
+  },
+  {
+    title: 'Server Control',
+    icon: <Power className="w-4 h-4" />,
+    path: '/system/restart',
+    permission: 'common.can_restart_servers',
   }
 ];
 
@@ -263,6 +296,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
   const { user, accessibleStores, permissions } = useSelector((state: RootState) => state.auth);
   const { hasPermission } = usePermission();
   const isWorkerUser = isWorkerUserAccount(user, permissions);
+  const transferRequestCount = useTransferRequestCount(hasPermission('stores.can_approve_store_transfer'));
+  const badgeCounts: Record<BadgeKey, number> = { transferRequests: transferRequestCount };
 
   const toggleExpand = (title: string) => {
     setExpandedMenus((prev) => ({
@@ -366,6 +401,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
             if (item.subItems) {
               return item.subItems.length > 0;
             }
+            if (item.storeManagerOnly) {
+              return isStoreManagerAccount(user);
+            }
             return hasPermission(item.permission);
           })
           .map((item, idx) => {
@@ -379,6 +417,8 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
 
             const active = isPathActive(targetPath, item.subItems);
             const expanded = expandedMenus[item.title] ?? active;
+            const groupBadgeCount = (item.subItems || []).reduce(
+              (sum, sub) => sum + (sub.badge ? badgeCounts[sub.badge] : 0), 0);
 
             return (
               <div key={idx} className="space-y-0.5">
@@ -398,10 +438,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                         </span>
                         <span>{item.title}</span>
                       </div>
-                      <ChevronDown
-                        className={`w-3.5 h-3.5 text-on-surface-variant transition-transform duration-200 ${expanded ? 'transform rotate-180' : ''
-                          }`}
-                      />
+                      <div className="flex items-center gap-1.5">
+                        {!expanded && <SidebarBadge count={groupBadgeCount} />}
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 text-on-surface-variant transition-transform duration-200 ${expanded ? 'transform rotate-180' : ''
+                            }`}
+                        />
+                      </div>
                     </button>
 
                     {/* Submenu Accordion Container */}
@@ -423,7 +466,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                                 onClick={() => {
                                   if (window.innerWidth < 1024) onClose();
                                 }}
-                                className={`block px-2.5 py-1.5 rounded text-xs transition-colors ${subActive
+                                className={`flex items-center gap-2 px-2.5 py-1.5 rounded text-xs transition-colors ${subActive
                                   ? 'text-primary bg-primary/10 font-semibold'
                                   : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
                                   }`}
@@ -435,6 +478,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                                 ) : (
                                   sub.title
                                 )}
+                                {sub.badge && <SidebarBadge count={badgeCounts[sub.badge]} />}
                               </Link>
                             );
                           })}
@@ -464,6 +508,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                     ) : (
                       <span>{targetTitle}</span>
                     )}
+                    {singleSubItem?.badge && <SidebarBadge count={badgeCounts[singleSubItem.badge]} />}
                   </Link>
                 )}
               </div>

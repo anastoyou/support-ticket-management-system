@@ -250,6 +250,82 @@ class SubDepartmentWriteSerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
+def _store_brief(store):
+    if not store:
+        return None
+    return {
+        'store_id': store.store_id,
+        'store_name': str(store),
+        'short_code': store.short_code,
+        'area': store.area.area_name if store.area_id and store.area else None,
+    }
+
+
+def _user_brief(user):
+    if not user:
+        return None
+    return {
+        'user_id': user.user_id,
+        'full_name': user.full_name,
+        'employee_no': user.employee_no,
+        'username': user.username,
+    }
+
+
+class StoreTransferRequestSerializer(serializers.ModelSerializer):
+    requested_store = serializers.PrimaryKeyRelatedField(
+        queryset=Store.objects.filter(active=True), required=False, allow_null=True)
+    requested_accessible_stores = serializers.PrimaryKeyRelatedField(
+        many=True, queryset=Store.objects.filter(active=True), required=False)
+
+    class Meta:
+        from .models import StoreTransferRequest
+        model = StoreTransferRequest
+        fields = [
+            'request_id', 'requested_store', 'requested_accessible_stores', 'reason',
+            'status', 'modified_by_admin', 'admin_remarks', 'reviewed_at',
+            'created_at', 'updated_at',
+        ]
+        read_only_fields = [
+            'status', 'modified_by_admin', 'admin_remarks', 'reviewed_at',
+            'created_at', 'updated_at',
+        ]
+
+    def validate(self, attrs):
+        store = attrs.get('requested_store')
+        access = attrs.get('requested_accessible_stores') or []
+        if not store and not access:
+            raise serializers.ValidationError(
+                'Select the store you want to manage or at least one store to access.')
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        requester = instance.requester
+        live_store = getattr(requester, 'managed_store', None) if requester else None
+
+        data['requester'] = _user_brief(requester)
+        data['reviewed_by'] = _user_brief(instance.reviewed_by)
+        data['previous_store'] = _store_brief(instance.previous_store)
+        data['previous_accessible_stores'] = [
+            _store_brief(s) for s in instance.previous_accessible_stores.all()]
+        data['requested_store'] = _store_brief(instance.requested_store)
+        data['requested_accessible_stores'] = [
+            _store_brief(s) for s in instance.requested_accessible_stores.all()]
+        # Live assignment, so an admin sees what will actually change right now
+        data['current_store'] = _store_brief(live_store)
+        data['current_accessible_stores'] = [
+            _store_brief(s) for s in requester.accessible_stores.all()] if requester else []
+
+        # One store has only one manager: flag who would be displaced
+        target = instance.requested_store
+        conflict = None
+        if target and target.manager_id and target.manager_id != instance.requester_id:
+            conflict = _user_brief(target.manager)
+        data['requested_store_current_manager'] = conflict
+        return data
+
+
 class StoreDepartmentThrottleSerializer(serializers.ModelSerializer):
     store_name = serializers.CharField(source='store.store_name', read_only=True)
     department_name = serializers.CharField(source='department.department_name', read_only=True)

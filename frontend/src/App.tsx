@@ -28,6 +28,9 @@ import { ReportsView } from './pages/ReportsView';
 import { FinanceView } from './pages/FinanceView';
 import { WorkerPaymentView } from './pages/finance/WorkerPaymentView';
 import { ComplaintsView } from './pages/ComplaintsView';
+import { SelfTransferView } from './pages/stores/SelfTransferView';
+import { TransferRequestsView } from './pages/stores/TransferRequestsView';
+import { ServerControlView } from './pages/system/ServerControlView';
 import Test from './Test';
 import PageTitle from './PageTitle';
 import { TicketsView } from './pages/ticket/TicketsView';
@@ -173,6 +176,23 @@ const App: React.FC = () => {
             </ProtectedRoute>
           } />
 
+          <Route path="/stores/transfer-request" element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <TransferRequestsView />
+              </DashboardLayout>
+            </ProtectedRoute>
+          } />
+          <Route path="/stores/tranfer-request" element={<Navigate to="/stores/transfer-request" replace />} />
+
+          <Route path="/self-transfer" element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <SelfTransferView />
+              </DashboardLayout>
+            </ProtectedRoute>
+          } />
+
           <Route path="/stores/:subpage" element={
             <ProtectedRoute>
               <DashboardLayout>
@@ -233,6 +253,14 @@ const App: React.FC = () => {
             <ProtectedRoute>
               <DashboardLayout>
                 <ComplaintsView />
+              </DashboardLayout>
+            </ProtectedRoute>
+          } />
+
+          <Route path="/system/restart" element={
+            <ProtectedRoute>
+              <DashboardLayout>
+                <ServerControlView />
               </DashboardLayout>
             </ProtectedRoute>
           } />

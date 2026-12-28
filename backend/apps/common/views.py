@@ -666,6 +666,40 @@ class GithubWebhookView(APIView):
 
 
 
+class CanRestartServers(IsAuthenticated):
+    message = "You do not have permission to restart the servers."
+
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and request.user.has_perm(
+            "common.can_restart_servers")
+
+
+class ServerStatusView(APIView):
+    """GET: state of the app and database services and the last restart."""
+    permission_classes = [CanRestartServers]
+
+    def get(self, request):
+        from . import server_control
+        return Response(server_control.get_status())
+
+
+class ServerRestartView(APIView):
+    """POST {"target": "server" | "db" | "all"}: restart those services (no code pull)."""
+    permission_classes = [CanRestartServers]
+
+    def post(self, request):
+        from . import server_control
+        target = str(request.data.get("target", "")).strip().lower()
+        try:
+            restart = server_control.start_restart(target, request.user)
+        except server_control.RestartError as exc:
+            return Response({"success": False, "message": exc.message}, status=exc.status_code)
+        return Response(
+            {"success": True, "message": "Restart started.", "last_restart": restart},
+            status=status.HTTP_202_ACCEPTED,
+        )
+
+
 class DashboardUpdateViewSet(viewsets.ModelViewSet):
     """
     API endpoint for viewing and managing Dashboard Updates (What's New / Tutorials).

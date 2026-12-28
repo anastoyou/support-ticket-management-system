@@ -107,9 +107,234 @@ class StoreDepartmentThrottleViewSet(viewsets.ModelViewSet):
     serializer_class = StoreDepartmentThrottleSerializer
 
 
-from rest_framework.decorators import api_view, permission_classes
-from rest_framework import permissions
+from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework import permissions, mixins, status as http_status
 from rest_framework.response import Response
+from django.db import transaction
+from django.utils import timezone
+
+
+def _is_system_admin(user):
+    role_name = (user.role.role_name.lower().strip() if getattr(user, 'role', None) else '')
+    return user.is_superuser or role_name == 'administrator'
+
+
+def can_approve_store_transfer(user):
+    return _is_system_admin(user) or user.has_perm('stores.can_approve_store_transfer')
+
+
+def can_request_store_transfer(user):
+    """Self transfer is for the Store Manager role only (not admins/superusers)."""
+    role_name = (user.role.role_name.lower() if getattr(user, 'role', None) else '')
+    return 'store manager' in role_name
+
+
+def _notify(users, title, message, notification_type='store_transfer_request'):
+    from apps.common.models import Notification
+    for u in users:
+        try:
+            Notification.objects.create(
+                user=u, notification_type=notification_type, title=title, message=message)
+        except Exception as err:  # notifications must never block the workflow
+            print("Failed to create store transfer notification:", err)
+
+
+def _transfer_approvers():
+    from apps.accounts.models import CustomUser
+    from django.contrib.auth.models import Permission
+    from django.db.models import Q
+    cond = Q(is_superuser=True) | Q(role__role_name__iexact='Administrator')
+    perm = Permission.objects.filter(
+        codename='can_approve_store_transfer', content_type__app_label='stores').first()
+    if perm:
+        cond |= Q(groups__permissions=perm) | Q(user_permissions=perm)
+    return CustomUser.objects.filter(cond, is_active=True).distinct()
+
+
+class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
+                                  mixins.CreateModelMixin, viewsets.GenericViewSet):
+    """
+    Store managers raise self-transfer requests; administrators review them.
+    Approvers see every request, everyone else sees only their own.
+    """
+    from .serializers import StoreTransferRequestSerializer
+    serializer_class = StoreTransferRequestSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        from .models import StoreTransferRequest
+        user = self.request.user
+        qs = StoreTransferRequest.objects.select_related(
+            'requester', 'requester__managed_store', 'reviewed_by',
+            'previous_store__area', 'requested_store__area', 'requested_store__manager',
+        ).prefetch_related(
+            'previous_accessible_stores__area', 'requested_accessible_stores__area',
+            'requester__accessible_stores__area',
+        )
+        mine = str(self.request.query_params.get('mine', '')).lower() in ('true', '1')
+        if mine or not can_approve_store_transfer(user):
+            qs = qs.filter(requester=user)
+        status_param = self.request.query_params.get('status')
+        if status_param:
+            qs = qs.filter(status=status_param.upper())
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        from .models import StoreTransferRequest
+        user = request.user
+        if not can_request_store_transfer(user):
+            return Response({'detail': 'Only store managers can request a store transfer.'},
+                            status=http_status.HTTP_403_FORBIDDEN)
+        if StoreTransferRequest.objects.filter(
+                requester=user, status=StoreTransferRequest.Status.PENDING).exists():
+            return Response({'detail': 'You already have a pending transfer request. '
+                                       'Cancel it before raising a new one.'},
+                            status=http_status.HTTP_400_BAD_REQUEST)
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        with transaction.atomic():
+            obj = serializer.save(
+                requester=user, previous_store=getattr(user, 'managed_store', None))
+            obj.previous_accessible_stores.set(user.accessible_stores.all())
+
+        target = obj.requested_store
+        _notify(
+            _transfer_approvers(),
+            'New store transfer request',
+            f"{user.full_name} requested a transfer"
+            + (f" to {target}" if target else " of store access") + '.',
+        )
+        return Response(self.get_serializer(obj).data, status=http_status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=['get'], url_path='pending-count')
+    def pending_count(self, request):
+        from .models import StoreTransferRequest
+        if not can_approve_store_transfer(request.user):
+            return Response({'pending': 0})
+        count = StoreTransferRequest.objects.filter(
+            status=StoreTransferRequest.Status.PENDING).count()
+        return Response({'pending': count})
+
+    def _get_pending_for_review(self, pk):
+        from .models import StoreTransferRequest
+        obj = StoreTransferRequest.objects.select_for_update().filter(pk=pk).first()
+        if not obj:
+            return None, Response({'detail': 'Transfer request not found.'}, status=404)
+        if obj.status != StoreTransferRequest.Status.PENDING:
+            return None, Response(
+                {'detail': f'This request is already {obj.get_status_display().lower()}.'},
+                status=400)
+        return obj, None
+
+    @action(detail=True, methods=['post'])
+    def approve(self, request, pk=None):
+        """
+        Approve a request, optionally overriding the selections first:
+        { requested_store, requested_accessible_stores: [...], admin_remarks }.
+        requested_accessible_stores is the full list of stores the manager will access;
+        the managed store is always included.
+        """
+        from .models import StoreTransferRequest
+        if not can_approve_store_transfer(request.user):
+            return Response({'detail': 'You do not have permission to approve transfer requests.'},
+                            status=403)
+
+        with transaction.atomic():
+            obj, error = self._get_pending_for_review(pk)
+            if error:
+                return error
+
+            before_store = obj.requested_store_id
+            before_access = set(obj.requested_accessible_stores.values_list('store_id', flat=True))
+
+            override = {k: request.data[k] for k in ('requested_store', 'requested_accessible_stores')
+                        if k in request.data}
+            if override:
+                serializer = self.get_serializer(obj, data=override, partial=True)
+                serializer.is_valid(raise_exception=True)
+                serializer.save()
+                obj.refresh_from_db()
+
+            after_access = set(obj.requested_accessible_stores.values_list('store_id', flat=True))
+            if not obj.requested_store_id and not after_access:
+                return Response({'detail': 'Select a store or at least one accessible store.'},
+                                status=400)
+            modified = (obj.requested_store_id != before_store) or (after_access != before_access)
+
+            manager = obj.requester
+            target = obj.requested_store
+            displaced = None
+            if target:
+                target = Store.objects.select_for_update().get(pk=target.pk)
+                if target.manager_id and target.manager_id != manager.pk:
+                    displaced = target.manager
+                if target.manager_id != manager.pk:
+                    # Store signals unassign the manager's previous store and the
+                    # displaced manager, keeping one manager per store.
+                    target.manager = manager
+                    target.save()
+
+            managed = Store.objects.filter(manager=manager).first()
+            final_access = set(after_access)
+            if managed:
+                final_access.add(managed.pk)
+            manager.accessible_stores.set(Store.objects.filter(pk__in=final_access))
+
+            obj.status = StoreTransferRequest.Status.APPROVED
+            obj.modified_by_admin = obj.modified_by_admin or modified
+            obj.admin_remarks = request.data.get('admin_remarks') or obj.admin_remarks
+            obj.reviewed_by = request.user
+            obj.reviewed_at = timezone.now()
+            obj.save()
+
+        _notify([manager], 'Store transfer approved',
+                'Your store transfer request was approved'
+                + (' with changes by the administrator' if obj.modified_by_admin else '')
+                + (f'. You now manage {managed}.' if managed else '.'),
+                notification_type='store_transfer_decision')
+        if displaced:
+            _notify([displaced], 'Store assignment changed',
+                    f'You are no longer the manager of {target}. '
+                    'Contact your administrator for your new assignment.',
+                    notification_type='store_transfer_decision')
+
+        return Response(self.get_serializer(obj).data)
+
+    @action(detail=True, methods=['post'])
+    def reject(self, request, pk=None):
+        from .models import StoreTransferRequest
+        if not can_approve_store_transfer(request.user):
+            return Response({'detail': 'You do not have permission to reject transfer requests.'},
+                            status=403)
+        with transaction.atomic():
+            obj, error = self._get_pending_for_review(pk)
+            if error:
+                return error
+            obj.status = StoreTransferRequest.Status.REJECTED
+            obj.admin_remarks = request.data.get('admin_remarks') or None
+            obj.reviewed_by = request.user
+            obj.reviewed_at = timezone.now()
+            obj.save()
+
+        _notify([obj.requester], 'Store transfer rejected',
+                'Your store transfer request was rejected'
+                + (f': {obj.admin_remarks}' if obj.admin_remarks else '.'),
+                notification_type='store_transfer_decision')
+        return Response(self.get_serializer(obj).data)
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        from .models import StoreTransferRequest
+        with transaction.atomic():
+            obj, error = self._get_pending_for_review(pk)
+            if error:
+                return error
+            if obj.requester_id != request.user.pk:
+                return Response({'detail': 'You can only cancel your own requests.'}, status=403)
+            obj.status = StoreTransferRequest.Status.CANCELLED
+            obj.save(update_fields=['status', 'updated_at'])
+        return Response(self.get_serializer(obj).data)
 
 
 @api_view(['GET', 'POST', 'DELETE'])

@@ -92,6 +92,59 @@ class Store(models.Model):
         return f"{self.store_name}{suffix}"
 
 
+class StoreTransferRequest(models.Model):
+    """
+    A store manager's request to move to another store and/or change the stores
+    they can access. An administrator may adjust the selections before approving.
+    """
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        APPROVED = "APPROVED", "Approved"
+        REJECTED = "REJECTED", "Rejected"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    request_id = models.AutoField(primary_key=True)
+    requester = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+        related_name='store_transfer_requests')
+
+    # Snapshot of the requester's assignment when the request was raised (the "old" side)
+    previous_store = models.ForeignKey(
+        Store, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='transfer_requests_from')
+    previous_accessible_stores = models.ManyToManyField(
+        Store, blank=True, related_name='transfer_requests_previous_access')
+
+    # Requested assignment (the "new" side); an admin may edit these before approving
+    requested_store = models.ForeignKey(
+        Store, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='transfer_requests_to')
+    requested_accessible_stores = models.ManyToManyField(
+        Store, blank=True, related_name='transfer_requests_requested_access')
+
+    reason = models.TextField(null=True, blank=True)
+    status = models.CharField(
+        max_length=20, choices=Status.choices, default=Status.PENDING, db_index=True)
+    modified_by_admin = models.BooleanField(default=False)
+    admin_remarks = models.TextField(null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='reviewed_store_transfer_requests')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        permissions = [
+            ("can_request_store_transfer", "Can request a store transfer for self"),
+            ("can_approve_store_transfer", "Can approve or reject store transfer requests"),
+        ]
+
+    def __str__(self):
+        return f"Transfer #{self.request_id} - {self.requester} ({self.status})"
+
+
 class Department(models.Model):
     department_id = models.AutoField(primary_key=True)
     department_name = models.CharField(max_length=255)

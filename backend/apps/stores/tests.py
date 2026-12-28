@@ -172,3 +172,93 @@ class ThrottleSettingsAPITests(APITestCase):
         })
         self.assertEqual(resp_maint.status_code, 403)
 
+
+
+from rest_framework.test import APIClient
+from apps.accounts.models import Role
+from apps.stores.models import StoreTransferRequest
+
+
+class StoreTransferRequestTests(TestCase):
+    def setUp(self):
+        manager_role = Role.objects.create(role_name="Store Manager")
+        admin_role = Role.objects.create(role_name="Administrator")
+        self.manager = User.objects.create_user(
+            username="sm1", employee_no="SM1", full_name="Store Manager One", role=manager_role)
+        self.other_manager = User.objects.create_user(
+            username="sm2", employee_no="SM2", full_name="Store Manager Two", role=manager_role)
+        self.admin = User.objects.create_user(
+            username="adm", employee_no="ADM", full_name="Admin", role=admin_role)
+        self.store_a = Store.objects.create(store_id="A", store_name="Store A", short_code="A")
+        self.store_b = Store.objects.create(store_id="B", store_name="Store B", short_code="B")
+        self.store_c = Store.objects.create(store_id="C", store_name="Store C", short_code="C")
+        self.store_a.manager = self.manager
+        self.store_a.save()
+        self.store_b.manager = self.other_manager
+        self.store_b.save()
+        self.client = APIClient()
+
+    def _raise(self, payload):
+        self.client.force_authenticate(self.manager)
+        return self.client.post('/api/stores/transfer-requests/', payload, format='json')
+
+    def test_create_snapshots_old_assignment_and_blocks_duplicates(self):
+        res = self._raise({'requested_store': 'B', 'requested_accessible_stores': ['B', 'C']})
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['previous_store']['store_id'], 'A')
+        self.assertEqual(res.data['requested_store_current_manager']['user_id'],
+                         self.other_manager.pk)
+        self.assertEqual(self._raise({'requested_store': 'C'}).status_code, 400)
+
+    def test_non_manager_cannot_request(self):
+        self.client.force_authenticate(self.admin)
+        res = self.client.post('/api/stores/transfer-requests/', {'requested_store': 'C'},
+                               format='json')
+        self.assertEqual(res.status_code, 403)
+
+        superuser = User.objects.create_superuser(
+            username="root", employee_no="ROOT", full_name="Root", password="x")
+        self.client.force_authenticate(superuser)
+        res = self.client.post('/api/stores/transfer-requests/', {'requested_store': 'C'},
+                               format='json')
+        self.assertEqual(res.status_code, 403)
+
+    def test_approve_with_admin_override_keeps_one_manager_per_store(self):
+        req_id = self._raise({'requested_store': 'C'}).data['request_id']
+        self.client.force_authenticate(self.admin)
+        self.assertEqual(self.client.get(
+            '/api/stores/transfer-requests/pending-count/').data['pending'], 1)
+
+        res = self.client.post(f'/api/stores/transfer-requests/{req_id}/approve/', {
+            'requested_store': 'B', 'requested_accessible_stores': ['A'],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data['modified_by_admin'])
+
+        for s in (self.store_a, self.store_b):
+            s.refresh_from_db()
+        self.assertEqual(self.store_b.manager, self.manager)
+        self.assertIsNone(self.store_a.manager)
+        self.assertEqual(Store.objects.filter(manager=self.manager).count(), 1)
+        self.assertEqual(set(self.manager.accessible_stores.values_list('store_id', flat=True)),
+                         {'A', 'B'})
+        self.assertNotIn(self.store_b, self.other_manager.accessible_stores.all())
+        self.assertEqual(self.client.get(
+            '/api/stores/transfer-requests/pending-count/').data['pending'], 0)
+
+    def test_reject_and_cancel(self):
+        req_id = self._raise({'requested_store': 'C'}).data['request_id']
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(self.client.post(
+            f'/api/stores/transfer-requests/{req_id}/approve/').status_code, 403)
+        self.assertEqual(self.client.post(
+            f'/api/stores/transfer-requests/{req_id}/cancel/').status_code, 200)
+
+        req2 = self._raise({'requested_store': 'C'}).data['request_id']
+        self.client.force_authenticate(self.admin)
+        res = self.client.post(f'/api/stores/transfer-requests/{req2}/reject/',
+                               {'admin_remarks': 'Not now'}, format='json')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(StoreTransferRequest.objects.get(pk=req2).status, 'REJECTED')
+        self.store_a.refresh_from_db()
+        self.assertEqual(self.store_a.manager, self.manager)
