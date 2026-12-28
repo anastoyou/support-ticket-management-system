@@ -34,7 +34,6 @@ KEEP_LOGS = 30
 STALE_AFTER = timedelta(minutes=10)
 
 # Windows process creation flags
-DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 CREATE_NO_WINDOW = 0x08000000
@@ -201,7 +200,9 @@ def start_restart(target, user):
         "DB_PORT": str(settings.DATABASES.get("default", {}).get("PORT") or 5432),
     })
 
-    base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+    # A hidden console (CREATE_NO_WINDOW), not DETACHED_PROCESS: with no console
+    # at all, the script's "start /b" copy never runs and nothing is restarted.
+    base_flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     cmd = ["cmd.exe", "/d", "/c", str(SCRIPT_PATH), "launch", target]
     with open(log_file, "ab") as log:
         try:
