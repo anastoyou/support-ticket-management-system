@@ -3717,7 +3717,7 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                   {cluster.groupName}
                                 </span>
                                 <span className="text-[10px] text-on-surface-variant mt-0.5">
-                                  {cluster.groupId}{formatShortDate(cluster.createdAt) ? ` · ${formatShortDate(cluster.createdAt)}` : ''}
+                                  {cluster.groupId} | {formatShortDate(cluster.createdAt) ? ` · ${formatShortDate(cluster.createdAt)}` : ''}
                                 </span>
                               </div>
                             </div>
@@ -4819,643 +4819,643 @@ export const LedgersSubpage: React.FC<LedgersSubpageProps> = ({
                                           </p>
                                         ) : (
                                           <>
-                                          {renderReportOrderButton(!flatExpenseSortField, () => {
-                                            setFlatExpenseSortField(null);
-                                            setFlatExpenseSortDirection('asc');
-                                          })}
-                                          <div className="overflow-x-auto rounded border border-outline-variant bg-surface-container shadow-2xs">
-                                            <table className="w-full text-xs text-left text-on-surface">
-                                              <thead className="bg-surface-container-high/80 text-on-surface-variant uppercase text-[9px] tracking-wider border-b border-outline-variant select-none">
-                                                <tr>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('exp')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Expense ID"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Exp</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'exp', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('description')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Description"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Description</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'description', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('ticket')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Ticket / WO"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Ticket / WO</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'ticket', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('category')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Category"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Category</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'category', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('date')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Date"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Date</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'date', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('source_bundle')}
-                                                    className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Source Bundle"
-                                                  >
-                                                    <div className="inline-flex items-center gap-1">
-                                                      <span>Source Bundle</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'source_bundle', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th
-                                                    onClick={() => handleFlatExpenseSort('amount')}
-                                                    className="px-3 py-2.5 text-right cursor-pointer hover:text-primary transition-colors group"
-                                                    title="Sort by Amount"
-                                                  >
-                                                    <div className="inline-flex items-center justify-end gap-1 w-full">
-                                                      <span>Amount</span>
-                                                      {renderSortIndicator(flatExpenseSortField, 'amount', flatExpenseSortDirection)}
-                                                    </div>
-                                                  </th>
-                                                  <th className="px-3 py-2.5 text-right">Actions</th>
-                                                </tr>
-                                              </thead>
-                                              <tbody className="divide-y divide-outline-variant/40">
-                                                {/* VIEW MODE 1: BY SUB-DEPARTMENT */}
-                                                {activeViewMode === 'by_sub_department' && (
-                                                  getSubDepartmentBreakdown(ledgerExpenses).map(sd => {
-                                                    const sdKey = String(sd.subDeptId || sd.subDeptName);
-                                                    const isExpanded = !!expandedSubDepts[`${l.ledger_id}_${sdKey}`];
+                                            {renderReportOrderButton(!flatExpenseSortField, () => {
+                                              setFlatExpenseSortField(null);
+                                              setFlatExpenseSortDirection('asc');
+                                            })}
+                                            <div className="overflow-x-auto rounded border border-outline-variant bg-surface-container shadow-2xs">
+                                              <table className="w-full text-xs text-left text-on-surface">
+                                                <thead className="bg-surface-container-high/80 text-on-surface-variant uppercase text-[9px] tracking-wider border-b border-outline-variant select-none">
+                                                  <tr>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('exp')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Expense ID"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Exp</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'exp', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('description')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Description"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Description</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'description', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('ticket')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Ticket / WO"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Ticket / WO</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'ticket', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('category')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Category"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Category</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'category', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('date')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Date"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Date</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'date', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('source_bundle')}
+                                                      className="px-3 py-2.5 cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Source Bundle"
+                                                    >
+                                                      <div className="inline-flex items-center gap-1">
+                                                        <span>Source Bundle</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'source_bundle', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th
+                                                      onClick={() => handleFlatExpenseSort('amount')}
+                                                      className="px-3 py-2.5 text-right cursor-pointer hover:text-primary transition-colors group"
+                                                      title="Sort by Amount"
+                                                    >
+                                                      <div className="inline-flex items-center justify-end gap-1 w-full">
+                                                        <span>Amount</span>
+                                                        {renderSortIndicator(flatExpenseSortField, 'amount', flatExpenseSortDirection)}
+                                                      </div>
+                                                    </th>
+                                                    <th className="px-3 py-2.5 text-right">Actions</th>
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-outline-variant/40">
+                                                  {/* VIEW MODE 1: BY SUB-DEPARTMENT */}
+                                                  {activeViewMode === 'by_sub_department' && (
+                                                    getSubDepartmentBreakdown(ledgerExpenses).map(sd => {
+                                                      const sdKey = String(sd.subDeptId || sd.subDeptName);
+                                                      const isExpanded = !!expandedSubDepts[`${l.ledger_id}_${sdKey}`];
 
-                                                    const isLastActiveSd = lastActiveRowKey === `sd_${l.ledger_id}_${sdKey}`;
+                                                      const isLastActiveSd = lastActiveRowKey === `sd_${l.ledger_id}_${sdKey}`;
 
-                                                    return (
-                                                      <React.Fragment key={sdKey}>
-                                                        {/* LEVEL 3: Sub-Department Header */}
-                                                        <tr
-                                                          onClick={() => {
-                                                            setLastActiveRowKey(`sd_${l.ledger_id}_${sdKey}`);
-                                                            toggleSubDeptAccordion(l.ledger_id, sdKey);
-                                                          }}
-                                                          className={`cursor-pointer transition-all select-none ${isLastActiveSd
-                                                            ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none shadow-2xs'
-                                                            : isExpanded
-                                                              ? 'border-t border-outline-variant/60 bg-purple-50/90 dark:bg-purple-950/40 hover:bg-purple-100/80 dark:hover:bg-purple-950/60 shadow-2xs'
-                                                              : 'border-t border-outline-variant/60 bg-surface-container/80 hover:bg-surface-container-high text-on-surface'
-                                                            }`}
-                                                        >
-                                                          <td colSpan={6} className="py-2.5 pr-3 pl-3.5 relative">
-                                                            <div className="flex items-center gap-2 pl-1">
-                                                              <button
-                                                                type="button"
-                                                                className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer transition-transform"
-                                                                onClick={(e) => {
-                                                                  e.stopPropagation();
-                                                                  setLastActiveRowKey(`sd_${l.ledger_id}_${sdKey}`);
-                                                                  toggleSubDeptAccordion(l.ledger_id, sdKey);
-                                                                }}
-                                                                title={isExpanded ? 'Collapse sub-department' : 'Expand sub-department'}
-                                                              >
-                                                                {isExpanded ? (
-                                                                  <ChevronDown className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                                                                ) : (
-                                                                  <ChevronRight className="w-4 h-4 text-on-surface-variant" />
-                                                                )}
-                                                              </button>
-                                                              <Building2 className={`w-4 h-4 ${isExpanded ? 'text-purple-600 dark:text-purple-400' : 'text-on-surface-variant'}`} />
-                                                              <span className={`text-xs ${isExpanded ? 'font-bold text-purple-950 dark:text-purple-100' : 'font-semibold text-on-surface'}`}>
-                                                                {sd.subDeptName}
-                                                              </span>
-                                                              <span className={`text-[10px] px-2 py-0.5 roundedf font-medium ${isExpanded
-                                                                ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300'
-                                                                : 'bg-surface-container-highest text-on-surface-variant'
-                                                                }`}>
-                                                                {sd.expenses.length} exp • {sd.workersCount} worker{sd.workersCount > 1 ? 's' : ''}
-                                                              </span>
-                                                            </div>
-                                                          </td>
-                                                          <td className="px-3 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 text-xs">
-                                                            {sd.totalAmount.toFixed(3)}
-                                                          </td>
-                                                          <td className="px-3 py-2.5 text-right">
-                                                            <span className={`text-[10px] font-medium px-2 py-0.5 rounded ${isExpanded
-                                                              ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
-                                                              : 'text-on-surface-variant'
-                                                              }`}>
-                                                              {isExpanded ? 'Expanded' : 'Collapsed'}
-                                                            </span>
-                                                          </td>
-                                                        </tr>
-
-                                                        {/* LEVEL 4: Nested Worker Accordions */}
-                                                        {isExpanded && sd.workers.map(w => {
-                                                          const wKey = String(w.workerId || w.workerName);
-                                                          const isChildExpanded = !!expandedNestedWorkers[`${l.ledger_id}_${sdKey}_${wKey}`];
-
-                                                          return (
-                                                            <React.Fragment key={wKey}>
-                                                              <tr
-                                                                onClick={() => toggleNestedWorkerAccordion(l.ledger_id, sdKey, wKey)}
-                                                                className={`cursor-pointer transition-all select-none border-t border-outline-variant/40 ${isChildExpanded
-                                                                  ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/80 dark:hover:bg-rose-950/60 shadow-2xs'
-                                                                  : 'bg-surface-container-low/70 hover:bg-surface-container text-on-surface'
-                                                                  }`}
-                                                              >
-                                                                <td colSpan={6} className="py-2 pr-3 pl-8 relative">
-                                                                  {/* Rose Child continuous vertical line running through children */}
-                                                                  <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                  {/* Branch connector from Rose line to Child */}
-                                                                  <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                  <div className="flex items-center gap-2 pl-1">
-                                                                    <button
-                                                                      type="button"
-                                                                      className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer"
-                                                                      onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        toggleNestedWorkerAccordion(l.ledger_id, sdKey, wKey);
-                                                                      }}
-                                                                      title={isChildExpanded ? 'Collapse worker expenses' : 'Expand worker expenses'}
-                                                                    >
-                                                                      {isChildExpanded ? (
-                                                                        <ChevronDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                                                                      ) : (
-                                                                        <ChevronRight className="w-3.5 h-3.5 text-on-surface-variant" />
-                                                                      )}
-                                                                    </button>
-                                                                    <AvatarCircle
-                                                                      user={w.workerObj}
-                                                                      name={w.workerName}
-                                                                      image={w.profileImage || w.workerObj?.profile_image}
-                                                                      size="xs"
-                                                                    />
-                                                                    <span className={`text-xs truncate ${isChildExpanded ? 'font-bold text-rose-950 dark:text-rose-100' : 'font-semibold text-on-surface'}`}>
-                                                                      {w.workerName}
-                                                                    </span>
-                                                                    <span className={`text-[10px] px-1.5 py-0.2 roundedf font-medium ${isChildExpanded
-                                                                      ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
-                                                                      : 'bg-surface-container-highest text-on-surface-variant'
-                                                                      }`}>
-                                                                      {w.expenses.length} exp
-                                                                    </span>
-                                                                  </div>
-                                                                </td>
-                                                                <td className="px-3 py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400 text-xs">
-                                                                  {w.totalAmount.toFixed(3)}
-                                                                </td>
-                                                                <td className="px-3 py-2 text-right">
-                                                                  <span className={`text-[10px] px-1.5 py-0.2 rounded ${isChildExpanded
-                                                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium'
-                                                                    : 'text-on-surface-variant/70'
-                                                                    }`}>
-                                                                    {isChildExpanded ? 'Expanded' : 'Collapsed'}
-                                                                  </span>
-                                                                </td>
-                                                              </tr>
-
-                                                              {/* EXPENSES (CHILDREN OF WORKER) */}
-                                                              {isChildExpanded && getSortedLedgerExpenses(w.expenses, activeViewMode).map(exp => {
-                                                                const ticketLabel = formatTicketDisplay(exp);
-                                                                const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
-                                                                const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || 'General';
-
-                                                                const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
-
-                                                                return (
-                                                                  <tr
-                                                                    key={exp.expense_id}
-                                                                    onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
-                                                                    className={`cursor-pointer transition-colors ${isLastActiveExp
-                                                                      ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
-                                                                      : 'border-b border-outline-variant/30 bg-surface hover:bg-surface-container/70'
-                                                                      }`}
-                                                                  >
-                                                                    <td className="py-2 pr-3 pl-12 font-medium text-primary relative">
-                                                                      {/* Rose Child line */}
-                                                                      <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                      {/* Horizontal connector to expense from Rose line */}
-                                                                      <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                      <div className="flex items-center gap-1.5 pl-0.5">
-                                                                        <span>{exp.expense_id}</span>
-                                                                      </div>
-                                                                    </td>
-                                                                    <td className="px-3 py-2 font-medium text-on-surface">
-                                                                      <span className="truncate max-w-xs block" title={expDescription}>
-                                                                        {expDescription}
-                                                                      </span>
-                                                                    </td>
-                                                                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                                                                      {exp.ticket_details || exp.ticket ? (
-                                                                        <button
-                                                                          type="button"
-                                                                          onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
-                                                                          className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer"
-                                                                        >
-                                                                          {ticketLabel}
-                                                                        </button>
-                                                                      ) : (
-                                                                        <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
-                                                                      )}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-on-surface-variant">
-                                                                      {exp.expense_type_detail?.expense_name || 'General'}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
-                                                                    <td className="px-3 py-2">
-                                                                      {claimId ? (
-                                                                        <span className="text-[11px] font-semibold text-primary">
-                                                                          Bundle {claimId}
-                                                                        </span>
-                                                                      ) : (
-                                                                        <span className="text-[10px] text-on-surface-variant italic">Direct</span>
-                                                                      )}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                                                                      {parseFloat(exp.amount).toFixed(3)}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                                                                      {isLedgerEditable && (
-                                                                        <button
-                                                                          onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            if (isOnlyExpenseInBundleOrLedger(l, exp)) {
-                                                                              confirmPopup({
-                                                                                preset: "remove",
-                                                                                button2: "Close",
-                                                                                title: "Cannot Remove Expense",
-                                                                                description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
-                                                                                showButton1: false,
-                                                                              });
-                                                                              return;
-                                                                            }
-                                                                            handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
-                                                                          }}
-                                                                          className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
-                                                                          title="Remove Expense from this Ledger Batch"
-                                                                        >
-                                                                          <Trash2 className="w-3 h-3" />
-                                                                          <span>Remove</span>
-                                                                        </button>
-                                                                      )}
-                                                                    </td>
-                                                                  </tr>
-                                                                );
-                                                              })}
-                                                            </React.Fragment>
-                                                          );
-                                                        })}
-                                                      </React.Fragment>
-                                                    );
-                                                  })
-                                                )}
-                                                {/* VIEW MODE 2: BY WORKER */}
-                                                {activeViewMode === 'by_worker' && (
-                                                  getWorkerBreakdown(ledgerExpenses).map(w => {
-                                                    const wKey = String(w.workerId || w.workerName);
-                                                    const isExpanded = !!expandedWorkers[`${l.ledger_id}_${wKey}`];
-
-                                                    return (
-                                                      <React.Fragment key={wKey}>
-                                                        {/* LEVEL 3: Worker Header */}
-                                                        <tr
-                                                          onClick={() => toggleWorkerAccordion(l.ledger_id, wKey)}
-                                                          className={`cursor-pointer transition-all select-none border-t border-outline-variant/60 ${isExpanded
-                                                            ? 'bg-purple-50/90 dark:bg-purple-950/40 hover:bg-purple-100/80 dark:hover:bg-purple-950/60 shadow-2xs'
-                                                            : 'bg-surface-container/80 hover:bg-surface-container-high text-on-surface'
-                                                            }`}
-                                                        >
-                                                          <td colSpan={6} className="py-2.5 pr-3 pl-3.5 relative">
-                                                            <div className="flex items-center gap-2 pl-1">
-                                                              <button
-                                                                type="button"
-                                                                className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer transition-transform"
-                                                                onClick={(e) => {
-                                                                  e.stopPropagation();
-                                                                  toggleWorkerAccordion(l.ledger_id, wKey);
-                                                                }}
-                                                                title={isExpanded ? 'Collapse worker' : 'Expand worker'}
-                                                              >
-                                                                {isExpanded ? (
-                                                                  <ChevronDown className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                                                                ) : (
-                                                                  <ChevronRight className="w-4 h-4 text-on-surface-variant" />
-                                                                )}
-                                                              </button>
-                                                              <AvatarCircle
-                                                                user={w.workerObj}
-                                                                name={w.workerName}
-                                                                image={w.profileImage || w.workerObj?.profile_image}
-                                                                size="xs"
-                                                              />
-                                                              <span className={`text-xs truncate ${isExpanded ? 'font-bold text-purple-950 dark:text-purple-100' : 'font-semibold text-on-surface'}`}>
-                                                                {w.workerName}
-                                                              </span>
-
-                                                              <span
-                                                                className={`text-[10px] px-2 py-0.5 roundedf font-medium ${isExpanded
+                                                      return (
+                                                        <React.Fragment key={sdKey}>
+                                                          {/* LEVEL 3: Sub-Department Header */}
+                                                          <tr
+                                                            onClick={() => {
+                                                              setLastActiveRowKey(`sd_${l.ledger_id}_${sdKey}`);
+                                                              toggleSubDeptAccordion(l.ledger_id, sdKey);
+                                                            }}
+                                                            className={`cursor-pointer transition-all select-none ${isLastActiveSd
+                                                              ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none shadow-2xs'
+                                                              : isExpanded
+                                                                ? 'border-t border-outline-variant/60 bg-purple-50/90 dark:bg-purple-950/40 hover:bg-purple-100/80 dark:hover:bg-purple-950/60 shadow-2xs'
+                                                                : 'border-t border-outline-variant/60 bg-surface-container/80 hover:bg-surface-container-high text-on-surface'
+                                                              }`}
+                                                          >
+                                                            <td colSpan={6} className="py-2.5 pr-3 pl-3.5 relative">
+                                                              <div className="flex items-center gap-2 pl-1">
+                                                                <button
+                                                                  type="button"
+                                                                  className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer transition-transform"
+                                                                  onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    setLastActiveRowKey(`sd_${l.ledger_id}_${sdKey}`);
+                                                                    toggleSubDeptAccordion(l.ledger_id, sdKey);
+                                                                  }}
+                                                                  title={isExpanded ? 'Collapse sub-department' : 'Expand sub-department'}
+                                                                >
+                                                                  {isExpanded ? (
+                                                                    <ChevronDown className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                                                                  ) : (
+                                                                    <ChevronRight className="w-4 h-4 text-on-surface-variant" />
+                                                                  )}
+                                                                </button>
+                                                                <Building2 className={`w-4 h-4 ${isExpanded ? 'text-purple-600 dark:text-purple-400' : 'text-on-surface-variant'}`} />
+                                                                <span className={`text-xs ${isExpanded ? 'font-bold text-purple-950 dark:text-purple-100' : 'font-semibold text-on-surface'}`}>
+                                                                  {sd.subDeptName}
+                                                                </span>
+                                                                <span className={`text-[10px] px-2 py-0.5 roundedf font-medium ${isExpanded
                                                                   ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300'
                                                                   : 'bg-surface-container-highest text-on-surface-variant'
-                                                                  }`}
-                                                              >
-                                                                {w.expenses.length} exp
+                                                                  }`}>
+                                                                  {sd.expenses.length} exp • {sd.workersCount} worker{sd.workersCount > 1 ? 's' : ''}
+                                                                </span>
+                                                              </div>
+                                                            </td>
+                                                            <td className="px-3 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 text-xs">
+                                                              {sd.totalAmount.toFixed(3)}
+                                                            </td>
+                                                            <td className="px-3 py-2.5 text-right">
+                                                              <span className={`text-[10px] font-medium px-2 py-0.5 rounded ${isExpanded
+                                                                ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                                                                : 'text-on-surface-variant'
+                                                                }`}>
+                                                                {isExpanded ? 'Expanded' : 'Collapsed'}
                                                               </span>
+                                                            </td>
+                                                          </tr>
+
+                                                          {/* LEVEL 4: Nested Worker Accordions */}
+                                                          {isExpanded && sd.workers.map(w => {
+                                                            const wKey = String(w.workerId || w.workerName);
+                                                            const isChildExpanded = !!expandedNestedWorkers[`${l.ledger_id}_${sdKey}_${wKey}`];
+
+                                                            return (
+                                                              <React.Fragment key={wKey}>
+                                                                <tr
+                                                                  onClick={() => toggleNestedWorkerAccordion(l.ledger_id, sdKey, wKey)}
+                                                                  className={`cursor-pointer transition-all select-none border-t border-outline-variant/40 ${isChildExpanded
+                                                                    ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/80 dark:hover:bg-rose-950/60 shadow-2xs'
+                                                                    : 'bg-surface-container-low/70 hover:bg-surface-container text-on-surface'
+                                                                    }`}
+                                                                >
+                                                                  <td colSpan={6} className="py-2 pr-3 pl-8 relative">
+                                                                    {/* Rose Child continuous vertical line running through children */}
+                                                                    <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                    {/* Branch connector from Rose line to Child */}
+                                                                    <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                    <div className="flex items-center gap-2 pl-1">
+                                                                      <button
+                                                                        type="button"
+                                                                        className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer"
+                                                                        onClick={(e) => {
+                                                                          e.stopPropagation();
+                                                                          toggleNestedWorkerAccordion(l.ledger_id, sdKey, wKey);
+                                                                        }}
+                                                                        title={isChildExpanded ? 'Collapse worker expenses' : 'Expand worker expenses'}
+                                                                      >
+                                                                        {isChildExpanded ? (
+                                                                          <ChevronDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                                                        ) : (
+                                                                          <ChevronRight className="w-3.5 h-3.5 text-on-surface-variant" />
+                                                                        )}
+                                                                      </button>
+                                                                      <AvatarCircle
+                                                                        user={w.workerObj}
+                                                                        name={w.workerName}
+                                                                        image={w.profileImage || w.workerObj?.profile_image}
+                                                                        size="xs"
+                                                                      />
+                                                                      <span className={`text-xs truncate ${isChildExpanded ? 'font-bold text-rose-950 dark:text-rose-100' : 'font-semibold text-on-surface'}`}>
+                                                                        {w.workerName}
+                                                                      </span>
+                                                                      <span className={`text-[10px] px-1.5 py-0.2 roundedf font-medium ${isChildExpanded
+                                                                        ? 'bg-rose-500/20 text-rose-700 dark:text-rose-300'
+                                                                        : 'bg-surface-container-highest text-on-surface-variant'
+                                                                        }`}>
+                                                                        {w.expenses.length} exp
+                                                                      </span>
+                                                                    </div>
+                                                                  </td>
+                                                                  <td className="px-3 py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400 text-xs">
+                                                                    {w.totalAmount.toFixed(3)}
+                                                                  </td>
+                                                                  <td className="px-3 py-2 text-right">
+                                                                    <span className={`text-[10px] px-1.5 py-0.2 rounded ${isChildExpanded
+                                                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium'
+                                                                      : 'text-on-surface-variant/70'
+                                                                      }`}>
+                                                                      {isChildExpanded ? 'Expanded' : 'Collapsed'}
+                                                                    </span>
+                                                                  </td>
+                                                                </tr>
+
+                                                                {/* EXPENSES (CHILDREN OF WORKER) */}
+                                                                {isChildExpanded && getSortedLedgerExpenses(w.expenses, activeViewMode).map(exp => {
+                                                                  const ticketLabel = formatTicketDisplay(exp);
+                                                                  const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
+                                                                  const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || 'General';
+
+                                                                  const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
+
+                                                                  return (
+                                                                    <tr
+                                                                      key={exp.expense_id}
+                                                                      onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
+                                                                      className={`cursor-pointer transition-colors ${isLastActiveExp
+                                                                        ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
+                                                                        : 'border-b border-outline-variant/30 bg-surface hover:bg-surface-container/70'
+                                                                        }`}
+                                                                    >
+                                                                      <td className="py-2 pr-3 pl-12 font-medium text-primary relative">
+                                                                        {/* Rose Child line */}
+                                                                        <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                        {/* Horizontal connector to expense from Rose line */}
+                                                                        <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                        <div className="flex items-center gap-1.5 pl-0.5">
+                                                                          <span>{exp.expense_id}</span>
+                                                                        </div>
+                                                                      </td>
+                                                                      <td className="px-3 py-2 font-medium text-on-surface">
+                                                                        <span className="truncate max-w-xs block" title={expDescription}>
+                                                                          {expDescription}
+                                                                        </span>
+                                                                      </td>
+                                                                      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                                                                        {exp.ticket_details || exp.ticket ? (
+                                                                          <button
+                                                                            type="button"
+                                                                            onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
+                                                                            className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer"
+                                                                          >
+                                                                            {ticketLabel}
+                                                                          </button>
+                                                                        ) : (
+                                                                          <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
+                                                                        )}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-on-surface-variant">
+                                                                        {exp.expense_type_detail?.expense_name || 'General'}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
+                                                                      <td className="px-3 py-2">
+                                                                        {claimId ? (
+                                                                          <span className="text-[11px] font-semibold text-primary">
+                                                                            Bundle {claimId}
+                                                                          </span>
+                                                                        ) : (
+                                                                          <span className="text-[10px] text-on-surface-variant italic">Direct</span>
+                                                                        )}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                                                                        {parseFloat(exp.amount).toFixed(3)}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                                                                        {isLedgerEditable && (
+                                                                          <button
+                                                                            onClick={(e) => {
+                                                                              e.stopPropagation();
+                                                                              if (isOnlyExpenseInBundleOrLedger(l, exp)) {
+                                                                                confirmPopup({
+                                                                                  preset: "remove",
+                                                                                  button2: "Close",
+                                                                                  title: "Cannot Remove Expense",
+                                                                                  description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
+                                                                                  showButton1: false,
+                                                                                });
+                                                                                return;
+                                                                              }
+                                                                              handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
+                                                                            }}
+                                                                            className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
+                                                                            title="Remove Expense from this Ledger Batch"
+                                                                          >
+                                                                            <Trash2 className="w-3 h-3" />
+                                                                            <span>Remove</span>
+                                                                          </button>
+                                                                        )}
+                                                                      </td>
+                                                                    </tr>
+                                                                  );
+                                                                })}
+                                                              </React.Fragment>
+                                                            );
+                                                          })}
+                                                        </React.Fragment>
+                                                      );
+                                                    })
+                                                  )}
+                                                  {/* VIEW MODE 2: BY WORKER */}
+                                                  {activeViewMode === 'by_worker' && (
+                                                    getWorkerBreakdown(ledgerExpenses).map(w => {
+                                                      const wKey = String(w.workerId || w.workerName);
+                                                      const isExpanded = !!expandedWorkers[`${l.ledger_id}_${wKey}`];
+
+                                                      return (
+                                                        <React.Fragment key={wKey}>
+                                                          {/* LEVEL 3: Worker Header */}
+                                                          <tr
+                                                            onClick={() => toggleWorkerAccordion(l.ledger_id, wKey)}
+                                                            className={`cursor-pointer transition-all select-none border-t border-outline-variant/60 ${isExpanded
+                                                              ? 'bg-purple-50/90 dark:bg-purple-950/40 hover:bg-purple-100/80 dark:hover:bg-purple-950/60 shadow-2xs'
+                                                              : 'bg-surface-container/80 hover:bg-surface-container-high text-on-surface'
+                                                              }`}
+                                                          >
+                                                            <td colSpan={6} className="py-2.5 pr-3 pl-3.5 relative">
+                                                              <div className="flex items-center gap-2 pl-1">
+                                                                <button
+                                                                  type="button"
+                                                                  className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer transition-transform"
+                                                                  onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    toggleWorkerAccordion(l.ledger_id, wKey);
+                                                                  }}
+                                                                  title={isExpanded ? 'Collapse worker' : 'Expand worker'}
+                                                                >
+                                                                  {isExpanded ? (
+                                                                    <ChevronDown className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                                                                  ) : (
+                                                                    <ChevronRight className="w-4 h-4 text-on-surface-variant" />
+                                                                  )}
+                                                                </button>
+                                                                <AvatarCircle
+                                                                  user={w.workerObj}
+                                                                  name={w.workerName}
+                                                                  image={w.profileImage || w.workerObj?.profile_image}
+                                                                  size="xs"
+                                                                />
+                                                                <span className={`text-xs truncate ${isExpanded ? 'font-bold text-purple-950 dark:text-purple-100' : 'font-semibold text-on-surface'}`}>
+                                                                  {w.workerName}
+                                                                </span>
+
+                                                                <span
+                                                                  className={`text-[10px] px-2 py-0.5 roundedf font-medium ${isExpanded
+                                                                    ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300'
+                                                                    : 'bg-surface-container-highest text-on-surface-variant'
+                                                                    }`}
+                                                                >
+                                                                  {w.expenses.length} exp
+                                                                </span>
+                                                              </div>
+                                                            </td>
+                                                            <td className="px-3 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 text-xs">
+                                                              {w.totalAmount.toFixed(3)}
+                                                            </td>
+                                                            <td className="px-3 py-2.5 text-right">
+                                                              <span className={`text-[10px] font-medium px-2 py-0.5 rounded ${isExpanded
+                                                                ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
+                                                                : 'text-on-surface-variant'
+                                                                }`}>
+                                                                {isExpanded ? 'Expanded' : 'Collapsed'}
+                                                              </span>
+                                                            </td>
+                                                          </tr>
+
+                                                          {/* LEVEL 4: Nested Sub-Department Accordions */}
+                                                          {isExpanded && w.subDepartments.map(sd => {
+                                                            const sdKey = String(sd.subDeptId || sd.subDeptName);
+                                                            const isChildExpanded = !!expandedNestedSubDepts[`${l.ledger_id}_${wKey}_${sdKey}`];
+
+                                                            return (
+                                                              <React.Fragment key={sdKey}>
+                                                                <tr
+                                                                  onClick={() => toggleNestedSubDeptAccordion(l.ledger_id, wKey, sdKey)}
+                                                                  className={`cursor-pointer transition-all select-none border-t border-outline-variant/40 ${isChildExpanded
+                                                                    ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/80 dark:hover:bg-rose-950/60 shadow-2xs'
+                                                                    : 'bg-surface-container-low/70 hover:bg-surface-container text-on-surface'
+                                                                    }`}
+                                                                >
+                                                                  <td colSpan={6} className="py-2 pr-3 pl-8 relative">
+                                                                    {/* Rose Child continuous vertical line running through children */}
+                                                                    <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                    {/* Branch connector from Rose line to Child */}
+                                                                    <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                    <div className="flex items-center gap-2 pl-1">
+                                                                      <button
+                                                                        type="button"
+                                                                        className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer"
+                                                                        onClick={(e) => {
+                                                                          e.stopPropagation();
+                                                                          toggleNestedSubDeptAccordion(l.ledger_id, wKey, sdKey);
+                                                                        }}
+                                                                        title={isChildExpanded ? 'Collapse sub-department expenses' : 'Expand expenses'}
+                                                                      >
+                                                                        {isChildExpanded ? (
+                                                                          <ChevronDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+                                                                        ) : (
+                                                                          <ChevronRight className="w-3.5 h-3.5 text-on-surface-variant" />
+                                                                        )}
+                                                                      </button>
+                                                                      <Building2 className={`w-3.5 h-3.5 ${isChildExpanded ? 'text-rose-600 dark:text-rose-400' : 'text-on-surface-variant'}`} />
+                                                                      <span className={`text-xs ${isChildExpanded ? 'font-bold text-rose-950 dark:text-rose-100' : 'font-semibold text-on-surface'}`}>
+                                                                        {sd.subDeptName}
+                                                                      </span>
+                                                                      <span className={`text-[10px] px-1.5 py-0.2 roundedf font-medium ${isChildExpanded
+                                                                        ? 'bg-rose-50/20 text-rose-700 dark:text-rose-300'
+                                                                        : 'bg-surface-container-highest text-on-surface-variant'
+                                                                        }`}>
+                                                                        {sd.expenses.length} exp
+                                                                      </span>
+                                                                    </div>
+                                                                  </td>
+                                                                  <td className="px-3 py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400 text-xs">
+                                                                    {sd.totalAmount.toFixed(3)}
+                                                                  </td>
+                                                                  <td className="px-3 py-2 text-right">
+                                                                    <span className={`text-[10px] px-1.5 py-0.2 rounded ${isChildExpanded
+                                                                      ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium'
+                                                                      : 'text-on-surface-variant/70'
+                                                                      }`}>
+                                                                      {isChildExpanded ? 'Expanded' : 'Collapsed'}
+                                                                    </span>
+                                                                  </td>
+                                                                </tr>
+
+                                                                {/* EXPENSES */}
+                                                                {isChildExpanded && getSortedLedgerExpenses(sd.expenses, activeViewMode).map(exp => {
+                                                                  const ticketLabel = formatTicketDisplay(exp);
+                                                                  const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
+                                                                  const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || 'General';
+
+                                                                  const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
+
+                                                                  return (
+                                                                    <tr
+                                                                      key={exp.expense_id}
+                                                                      onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
+                                                                      className={`cursor-pointer transition-colors ${isLastActiveExp
+                                                                        ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
+                                                                        : 'border-b border-outline-variant/30 bg-surface hover:bg-surface-container/70'
+                                                                        }`}
+                                                                    >
+                                                                      <td className="py-2 pr-3 pl-12 font-medium text-primary relative">
+                                                                        {/* Rose Child */}
+                                                                        <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                        {/* Horizontal connector to expense from Rose line */}
+                                                                        <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
+                                                                        <div className="flex items-center gap-1.5 pl-0.5">
+                                                                          <span>{exp.expense_id}</span>
+                                                                        </div>
+                                                                      </td>
+                                                                      <td className="px-3 py-2 font-medium text-on-surface">
+                                                                        <span className="truncate max-w-xs block" title={expDescription}>
+                                                                          {expDescription}
+                                                                        </span>
+                                                                      </td>
+                                                                      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                                                                        {exp.ticket_details || exp.ticket ? (
+                                                                          <button
+                                                                            type="button"
+                                                                            onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
+                                                                            className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer"
+                                                                          >
+                                                                            {ticketLabel}
+                                                                          </button>
+                                                                        ) : (
+                                                                          <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
+                                                                        )}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-on-surface-variant">
+                                                                        {exp.expense_type_detail?.expense_name || 'General'}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
+                                                                      <td className="px-3 py-2">
+                                                                        {claimId ? (
+                                                                          <span className="text-[11px] font-semibold text-primary">
+                                                                            Bundle {claimId}
+                                                                          </span>
+                                                                        ) : (
+                                                                          <span className="text-[10px] text-on-surface-variant italic">Direct</span>
+                                                                        )}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                                                                        {parseFloat(exp.amount).toFixed(3)}
+                                                                      </td>
+                                                                      <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                                                                        {isLedgerEditable && (
+                                                                          <button
+                                                                            onClick={(e) => {
+                                                                              e.stopPropagation();
+                                                                              if (isOnlyExpenseInBundleOrLedger(l, exp)) {
+                                                                                confirmPopup({
+                                                                                  preset: "remove",
+                                                                                  button2: "Close",
+                                                                                  title: "Cannot Remove Expense",
+                                                                                  description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
+                                                                                  showButton1: false,
+                                                                                });
+                                                                                return;
+                                                                              }
+                                                                              handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
+                                                                            }}
+                                                                            className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
+                                                                            title="Remove Expense from this Ledger Batch"
+                                                                          >
+                                                                            <Trash2 className="w-3 h-3" />
+                                                                            <span>Remove</span>
+                                                                          </button>
+                                                                        )}
+                                                                      </td>
+                                                                    </tr>
+                                                                  );
+                                                                })}
+                                                              </React.Fragment>
+                                                            );
+                                                          })}
+                                                        </React.Fragment>
+                                                      );
+                                                    })
+                                                  )}
+                                                  {/* VIEW MODE 3: FLAT TABLE */}
+                                                  {activeViewMode === 'flat_table' && (
+                                                    getSortedLedgerExpenses(ledgerExpenses, activeViewMode).map((exp: any) => {
+                                                      const subDeptName = exp.ticket_details?.sub_department_name || exp.sub_department_name || '-';
+                                                      const ticketLabel = formatTicketDisplay(exp);
+                                                      const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
+                                                      const workerObj = exp.worker_detail || (typeof exp.worker === 'object' && exp.worker !== null ? exp.worker : null);
+                                                      const workerName = workerObj?.full_name || workerObj?.username || (typeof exp.worker === 'object' && exp.worker !== null ? (exp.worker.full_name || exp.worker.username || `Worker ${exp.worker.id}`) : `Worker ${exp.worker}`);
+                                                      const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || '';
+
+                                                      const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
+
+                                                      return (
+                                                        <tr
+                                                          key={exp.expense_id}
+                                                          onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
+                                                          className={`cursor-pointer transition-colors ${isLastActiveExp
+                                                            ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
+                                                            : 'hover:bg-surface-container-high/40'
+                                                            }`}
+                                                        >
+                                                          <td className="px-3 py-2 font-medium text-primary">{exp.expense_id}</td>
+                                                          <td className="px-3 py-2">
+                                                            <div className="flex flex-col min-w-0">
+                                                              {expDescription ? (
+                                                                <span className="font-medium text-on-surface truncate max-w-xs" title={expDescription}>
+                                                                  {expDescription}
+                                                                </span>
+                                                              ) : null}
+                                                              <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
+                                                                <AvatarCircle
+                                                                  user={workerObj}
+                                                                  name={workerName}
+                                                                  size="xs"
+                                                                />
+                                                                <span className="text-[11px] text-on-surface-variant truncate">{workerName}</span>
+                                                                <span className="text-[10px] px-1 py-0.2 rounded bg-surface-container-highest text-on-surface-variant border border-outline-variant shrink-0">
+                                                                  {subDeptName}
+                                                                </span>
+                                                              </div>
                                                             </div>
                                                           </td>
-                                                          <td className="px-3 py-2.5 text-right font-bold text-emerald-600 dark:text-emerald-400 text-xs">
-                                                            {w.totalAmount.toFixed(3)}
+                                                          <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+                                                            {exp.ticket_details || exp.ticket ? (
+                                                              <button
+                                                                type="button"
+                                                                onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
+                                                                className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer text-left block"
+                                                              >
+                                                                <span>{ticketLabel}</span>
+                                                                {exp.ticket_details?.title && (
+                                                                  <span className="block text-[10px] text-on-surface-variant truncate max-w-xs font-normal">
+                                                                    {exp.ticket_details.title}
+                                                                  </span>
+                                                                )}
+                                                              </button>
+                                                            ) : (
+                                                              <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
+                                                            )}
                                                           </td>
-                                                          <td className="px-3 py-2.5 text-right">
-                                                            <span className={`text-[10px] font-medium px-2 py-0.5 rounded ${isExpanded
-                                                              ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
-                                                              : 'text-on-surface-variant'
-                                                              }`}>
-                                                              {isExpanded ? 'Expanded' : 'Collapsed'}
-                                                            </span>
+                                                          <td className="px-3 py-2 text-on-surface-variant">
+                                                            {exp.expense_type_detail?.expense_name || 'General'}
+                                                          </td>
+                                                          <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
+                                                          <td className="px-3 py-2">
+                                                            {claimId ? (
+                                                              <span className="text-[11px] font-semibold text-primary">
+                                                                Bundle {claimId}
+                                                              </span>
+                                                            ) : (
+                                                              <span className="text-[10px] text-on-surface-variant italic">Direct</span>
+                                                            )}
+                                                          </td>
+                                                          <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                                                            {parseFloat(exp.amount).toFixed(3)}
+                                                          </td>
+                                                          <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                                                            {isLedgerEditable && (
+                                                              <button
+                                                                onClick={(e) => {
+                                                                  e.stopPropagation();
+                                                                  if (isOnlyExpenseInBundleOrLedger(l, exp)) {
+                                                                    confirmPopup({
+                                                                      preset: "remove",
+                                                                      button2: "Close",
+                                                                      title: "Cannot Remove Expense",
+                                                                      description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
+                                                                      showButton1: false,
+                                                                    });
+                                                                    return;
+                                                                  }
+                                                                  handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
+                                                                }}
+                                                                className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
+                                                                title="Remove Expense from this Ledger Batch"
+                                                              >
+                                                                <Trash2 className="w-3 h-3" />
+                                                                <span>Remove</span>
+                                                              </button>
+                                                            )}
                                                           </td>
                                                         </tr>
-
-                                                        {/* LEVEL 4: Nested Sub-Department Accordions */}
-                                                        {isExpanded && w.subDepartments.map(sd => {
-                                                          const sdKey = String(sd.subDeptId || sd.subDeptName);
-                                                          const isChildExpanded = !!expandedNestedSubDepts[`${l.ledger_id}_${wKey}_${sdKey}`];
-
-                                                          return (
-                                                            <React.Fragment key={sdKey}>
-                                                              <tr
-                                                                onClick={() => toggleNestedSubDeptAccordion(l.ledger_id, wKey, sdKey)}
-                                                                className={`cursor-pointer transition-all select-none border-t border-outline-variant/40 ${isChildExpanded
-                                                                  ? 'bg-rose-50/90 dark:bg-rose-950/40 hover:bg-rose-100/80 dark:hover:bg-rose-950/60 shadow-2xs'
-                                                                  : 'bg-surface-container-low/70 hover:bg-surface-container text-on-surface'
-                                                                  }`}
-                                                              >
-                                                                <td colSpan={6} className="py-2 pr-3 pl-8 relative">
-                                                                  {/* Rose Child continuous vertical line running through children */}
-                                                                  <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                  {/* Branch connector from Rose line to Child */}
-                                                                  <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                  <div className="flex items-center gap-2 pl-1">
-                                                                    <button
-                                                                      type="button"
-                                                                      className="p-0.5 rounded hover:bg-surface-container-highest/60 text-on-surface-variant cursor-pointer"
-                                                                      onClick={(e) => {
-                                                                        e.stopPropagation();
-                                                                        toggleNestedSubDeptAccordion(l.ledger_id, wKey, sdKey);
-                                                                      }}
-                                                                      title={isChildExpanded ? 'Collapse sub-department expenses' : 'Expand expenses'}
-                                                                    >
-                                                                      {isChildExpanded ? (
-                                                                        <ChevronDown className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
-                                                                      ) : (
-                                                                        <ChevronRight className="w-3.5 h-3.5 text-on-surface-variant" />
-                                                                      )}
-                                                                    </button>
-                                                                    <Building2 className={`w-3.5 h-3.5 ${isChildExpanded ? 'text-rose-600 dark:text-rose-400' : 'text-on-surface-variant'}`} />
-                                                                    <span className={`text-xs ${isChildExpanded ? 'font-bold text-rose-950 dark:text-rose-100' : 'font-semibold text-on-surface'}`}>
-                                                                      {sd.subDeptName}
-                                                                    </span>
-                                                                    <span className={`text-[10px] px-1.5 py-0.2 roundedf font-medium ${isChildExpanded
-                                                                      ? 'bg-rose-50/20 text-rose-700 dark:text-rose-300'
-                                                                      : 'bg-surface-container-highest text-on-surface-variant'
-                                                                      }`}>
-                                                                      {sd.expenses.length} exp
-                                                                    </span>
-                                                                  </div>
-                                                                </td>
-                                                                <td className="px-3 py-2 text-right font-semibold text-emerald-600 dark:text-emerald-400 text-xs">
-                                                                  {sd.totalAmount.toFixed(3)}
-                                                                </td>
-                                                                <td className="px-3 py-2 text-right">
-                                                                  <span className={`text-[10px] px-1.5 py-0.2 rounded ${isChildExpanded
-                                                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium'
-                                                                    : 'text-on-surface-variant/70'
-                                                                    }`}>
-                                                                    {isChildExpanded ? 'Expanded' : 'Collapsed'}
-                                                                  </span>
-                                                                </td>
-                                                              </tr>
-
-                                                              {/* EXPENSES */}
-                                                              {isChildExpanded && getSortedLedgerExpenses(sd.expenses, activeViewMode).map(exp => {
-                                                                const ticketLabel = formatTicketDisplay(exp);
-                                                                const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
-                                                                const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || 'General';
-
-                                                                const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
-
-                                                                return (
-                                                                  <tr
-                                                                    key={exp.expense_id}
-                                                                    onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
-                                                                    className={`cursor-pointer transition-colors ${isLastActiveExp
-                                                                      ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
-                                                                      : 'border-b border-outline-variant/30 bg-surface hover:bg-surface-container/70'
-                                                                      }`}
-                                                                  >
-                                                                    <td className="py-2 pr-3 pl-12 font-medium text-primary relative">
-                                                                      {/* Rose Child */}
-                                                                      <div className="absolute left-[16px] top-0 bottom-0 w-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                      {/* Horizontal connector to expense from Rose line */}
-                                                                      <div className="absolute left-[16px] top-1/2 -translate-y-1/2 w-3 h-[2px] bg-rose-500/60 dark:bg-rose-400/60" />
-                                                                      <div className="flex items-center gap-1.5 pl-0.5">
-                                                                        <span>{exp.expense_id}</span>
-                                                                      </div>
-                                                                    </td>
-                                                                    <td className="px-3 py-2 font-medium text-on-surface">
-                                                                      <span className="truncate max-w-xs block" title={expDescription}>
-                                                                        {expDescription}
-                                                                      </span>
-                                                                    </td>
-                                                                    <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                                                                      {exp.ticket_details || exp.ticket ? (
-                                                                        <button
-                                                                          type="button"
-                                                                          onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
-                                                                          className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer"
-                                                                        >
-                                                                          {ticketLabel}
-                                                                        </button>
-                                                                      ) : (
-                                                                        <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
-                                                                      )}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-on-surface-variant">
-                                                                      {exp.expense_type_detail?.expense_name || 'General'}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
-                                                                    <td className="px-3 py-2">
-                                                                      {claimId ? (
-                                                                        <span className="text-[11px] font-semibold text-primary">
-                                                                          Bundle {claimId}
-                                                                        </span>
-                                                                      ) : (
-                                                                        <span className="text-[10px] text-on-surface-variant italic">Direct</span>
-                                                                      )}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                                                                      {parseFloat(exp.amount).toFixed(3)}
-                                                                    </td>
-                                                                    <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                                                                      {isLedgerEditable && (
-                                                                        <button
-                                                                          onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            if (isOnlyExpenseInBundleOrLedger(l, exp)) {
-                                                                              confirmPopup({
-                                                                                preset: "remove",
-                                                                                button2: "Close",
-                                                                                title: "Cannot Remove Expense",
-                                                                                description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
-                                                                                showButton1: false,
-                                                                              });
-                                                                              return;
-                                                                            }
-                                                                            handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
-                                                                          }}
-                                                                          className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
-                                                                          title="Remove Expense from this Ledger Batch"
-                                                                        >
-                                                                          <Trash2 className="w-3 h-3" />
-                                                                          <span>Remove</span>
-                                                                        </button>
-                                                                      )}
-                                                                    </td>
-                                                                  </tr>
-                                                                );
-                                                              })}
-                                                            </React.Fragment>
-                                                          );
-                                                        })}
-                                                      </React.Fragment>
-                                                    );
-                                                  })
-                                                )}
-                                                {/* VIEW MODE 3: FLAT TABLE */}
-                                                {activeViewMode === 'flat_table' && (
-                                                  getSortedLedgerExpenses(ledgerExpenses, activeViewMode).map((exp: any) => {
-                                                    const subDeptName = exp.ticket_details?.sub_department_name || exp.sub_department_name || '-';
-                                                    const ticketLabel = formatTicketDisplay(exp);
-                                                    const claimId = typeof exp.claim === 'object' && exp.claim !== null ? exp.claim.claim_id : exp.claim;
-                                                    const workerObj = exp.worker_detail || (typeof exp.worker === 'object' && exp.worker !== null ? exp.worker : null);
-                                                    const workerName = workerObj?.full_name || workerObj?.username || (typeof exp.worker === 'object' && exp.worker !== null ? (exp.worker.full_name || exp.worker.username || `Worker ${exp.worker.id}`) : `Worker ${exp.worker}`);
-                                                    const expDescription = exp.ticket_details?.title || exp.remarks || exp.expense_type_detail?.expense_name || '';
-
-                                                    const isLastActiveExp = lastActiveRowKey === `exp_${exp.expense_id}`;
-
-                                                    return (
-                                                      <tr
-                                                        key={exp.expense_id}
-                                                        onClick={() => setLastActiveRowKey(`exp_${exp.expense_id}`)}
-                                                        className={`cursor-pointer transition-colors ${isLastActiveExp
-                                                          ? 'bg-blue-100/75 dark:bg-blue-900/40 border-none'
-                                                          : 'hover:bg-surface-container-high/40'
-                                                          }`}
-                                                      >
-                                                        <td className="px-3 py-2 font-medium text-primary">{exp.expense_id}</td>
-                                                        <td className="px-3 py-2">
-                                                          <div className="flex flex-col min-w-0">
-                                                            {expDescription ? (
-                                                              <span className="font-medium text-on-surface truncate max-w-xs" title={expDescription}>
-                                                                {expDescription}
-                                                              </span>
-                                                            ) : null}
-                                                            <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
-                                                              <AvatarCircle
-                                                                user={workerObj}
-                                                                name={workerName}
-                                                                size="xs"
-                                                              />
-                                                              <span className="text-[11px] text-on-surface-variant truncate">{workerName}</span>
-                                                              <span className="text-[10px] px-1 py-0.2 rounded bg-surface-container-highest text-on-surface-variant border border-outline-variant shrink-0">
-                                                                {subDeptName}
-                                                              </span>
-                                                            </div>
-                                                          </div>
-                                                        </td>
-                                                        <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
-                                                          {exp.ticket_details || exp.ticket ? (
-                                                            <button
-                                                              type="button"
-                                                              onClick={() => setSelectedTicketForModal && setSelectedTicketForModal(getTicketForModal(exp))}
-                                                              className="font-mono font-medium text-primary hover:underline text-[11px] cursor-pointer text-left block"
-                                                            >
-                                                              <span>{ticketLabel}</span>
-                                                              {exp.ticket_details?.title && (
-                                                                <span className="block text-[10px] text-on-surface-variant truncate max-w-xs font-normal">
-                                                                  {exp.ticket_details.title}
-                                                                </span>
-                                                              )}
-                                                            </button>
-                                                          ) : (
-                                                            <span className="text-on-surface-variant/60 italic text-[11px]">No Ticket</span>
-                                                          )}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-on-surface-variant">
-                                                          {exp.expense_type_detail?.expense_name || 'General'}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-on-surface-variant">{exp.expense_date}</td>
-                                                        <td className="px-3 py-2">
-                                                          {claimId ? (
-                                                            <span className="text-[11px] font-semibold text-primary">
-                                                              Bundle {claimId}
-                                                            </span>
-                                                          ) : (
-                                                            <span className="text-[10px] text-on-surface-variant italic">Direct</span>
-                                                          )}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
-                                                          {parseFloat(exp.amount).toFixed(3)}
-                                                        </td>
-                                                        <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
-                                                          {isLedgerEditable && (
-                                                            <button
-                                                              onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                if (isOnlyExpenseInBundleOrLedger(l, exp)) {
-                                                                  confirmPopup({
-                                                                    preset: "remove",
-                                                                    button2: "Close",
-                                                                    title: "Cannot Remove Expense",
-                                                                    description: "The only expense cannot be removed directly. Please remove the bundle first, then remove the expense from the bundle.",
-                                                                    showButton1: false,
-                                                                  });
-                                                                  return;
-                                                                }
-                                                                handleRemoveExpenseFromLedger(l.ledger_id, exp.expense_id);
-                                                              }}
-                                                              className="px-2 py-0.5 rounded border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px]"
-                                                              title="Remove Expense from this Ledger Batch"
-                                                            >
-                                                              <Trash2 className="w-3 h-3" />
-                                                              <span>Remove</span>
-                                                            </button>
-                                                          )}
-                                                        </td>
-                                                      </tr>
-                                                    );
-                                                  })
-                                                )}
-                                              </tbody>
-                                            </table>
-                                          </div>
+                                                      );
+                                                    })
+                                                  )}
+                                                </tbody>
+                                              </table>
+                                            </div>
                                           </>
                                         )}
                                       </td>

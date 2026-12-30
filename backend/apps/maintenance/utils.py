@@ -325,7 +325,7 @@ def generate_work_order_no(store=None, nature=None):
         timezone.now()) else datetime.now()
 
     # Automatically switch to mode = 2 from 01-01-2027 (change condition to `if True:` to force mode 2)
-    mode = 2
+    mode = 2 if now.date() >= datetime(2027, 1, 1).date() else 1
 
     store_obj = store
     if isinstance(store, (int, str)):
@@ -385,17 +385,22 @@ def generate_work_order_no(store=None, nature=None):
                 cleaned = re.sub(r'[^A-Za-z0-9]', '',
                                  sub_dept.sub_department_name or '').upper()
                 subdept_code = cleaned[:2] or 'GE'
-
-            count = Ticket.objects.filter(
-                nature__sub_department=sub_dept,
-                created_date__year__gte=2027,
-            ).count() + 1
         else:
             subdept_code = 'GEN'
-            count = Ticket.objects.filter(
-                nature__sub_department__isnull=True,
-                created_date__year__gte=2027,
-            ).count() + 1
+
+        # Running counter per sub-department: take the highest number already
+        # issued for this sub-department code (across all stores/dates) and add 1.
+        suffix_re = re.compile(
+            rf'-{re.escape(subdept_code)}(\d+)$', re.IGNORECASE)
+        existing = Ticket.objects.filter(
+            work_order_no__iregex=rf'-{re.escape(subdept_code)}[0-9]+$'
+        ).values_list('work_order_no', flat=True)
+        last_no = 0
+        for wo in existing:
+            m = suffix_re.search(wo or '')
+            if m:
+                last_no = max(last_no, int(m.group(1)))
+        count = last_no + 1
 
         date_str = now.strftime("%d%m%y")
         while True:
