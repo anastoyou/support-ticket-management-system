@@ -19,5 +19,15 @@ export const usePermission = () => {
     );
   };
 
-  return { hasPermission };
+  // Like hasPermission, but only super admins pass automatically
+  // (the Administrator role must be given the permission explicitly).
+  const hasStrictPermission = (perm: string): boolean => {
+    if (user?.is_superuser) return true;
+    const normalized = perm.toLowerCase();
+    return permissions.some(
+      (p) => p.toLowerCase() === normalized || p.toLowerCase().endsWith('.' + normalized)
+    );
+  };
+
+  return { hasPermission, hasStrictPermission };
 };

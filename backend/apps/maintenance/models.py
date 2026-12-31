@@ -278,6 +278,7 @@ class Ticket(models.Model):
              "Can view the all expance the having in a tickets with detaild view when ticket"),
             ("can_view_dashboard", "Can view dashboard"),
             ("can_view_tickets", "Can view tickets"),
+            ("can_change_ticket_created_date", "Can change ticket created date"),
         ]
 
     def __str__(self):

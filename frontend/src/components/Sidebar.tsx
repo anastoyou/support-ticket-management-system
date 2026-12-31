@@ -157,12 +157,13 @@ export const menuItems: MenuItem[] = [
     permission: 'finance.can_view_worker_payments',
     workerOnly: true,
   },
-  {
-    title: 'Server Control',
-    icon: <Power className="w-4 h-4" />,
-    path: '/system/restart',
-    permission: 'common.can_restart_servers',
-  }
+
+  // {
+  //   title: 'Server Control',
+  //   icon: <Power className="w-4 h-4" />,
+  //   path: '/system/restart',
+  //   permission: 'common.can_restart_servers',
+  // }
 ];
 
 export const getFlatMenuItems = (items: MenuItem[] = menuItems): FlatMenuItem[] => {
@@ -343,12 +344,12 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
       </div>
       <Can permission="common.can_use_ai">
         <div className="px-3 pt-2.5 pb-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setAiExpanded((prev) => !prev)}
-              aria-expanded={aiExpanded}
-              className="w-full flex items-center justify-between px-3 py-1.5 rounded text-xs font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
-            >
+          <button
+            type="button"
+            onClick={() => setAiExpanded((prev) => !prev)}
+            aria-expanded={aiExpanded}
+            className="w-full flex items-center justify-between px-3 py-1.5 rounded text-xs font-medium text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer"
+          >
             <div className="flex items-center gap-2.5">
               <Sparkles className="w-3.5 h-3.5 text-[#D97757] shrink-0" />
               <span>AI Assistant</span>

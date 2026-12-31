@@ -308,11 +308,19 @@ def change_status(obj, new_status, changed_by=None, remarks=None):
                 lambda: activate_ticket_drafts(obj, actor=changed_by))
 
 
-def generate_work_order_no(store=None, nature=None):
+def can_change_ticket_created_date(user):
+    """Only super admins, or users given the permission explicitly."""
+    if not user or getattr(user, 'is_anonymous', True):
+        return False
+    return bool(user.is_superuser or user.has_perm('maintenance.can_change_ticket_created_date'))
+
+
+def generate_work_order_no(store=None, nature=None, at=None):
     """
     Generates a unique work order number for a ticket.
     mode = 1 (before 01-01-2027): [store_short_code]-[DDMMYY]-[hhmmA/P]
-    mode = 2 (from 01-01-2027):   [store_short_code]-[subdept_short_code][count]
+    mode = 2 (from 01-01-2027):   [store_short_code]-[DDMMYY]-[subdept_short_code][count]
+    `at` is the ticket's created date and time (defaults to now).
     """
     import re
     import uuid
@@ -321,8 +329,11 @@ def generate_work_order_no(store=None, nature=None):
     from django.utils import timezone
     from apps.maintenance.models import Ticket
 
-    now = timezone.localtime(timezone.now()) if timezone.is_aware(
-        timezone.now()) else datetime.now()
+    if at is not None:
+        now = timezone.localtime(at) if timezone.is_aware(at) else at
+    else:
+        now = timezone.localtime(timezone.now()) if timezone.is_aware(
+            timezone.now()) else datetime.now()
 
     # Automatically switch to mode = 2 from 01-01-2027 (change condition to `if True:` to force mode 2)
     mode = 2 if now.date() >= datetime(2027, 1, 1).date() else 1

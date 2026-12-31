@@ -6,6 +6,14 @@ import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { enqueueJob, isNetworkError, toQueuedFile } from '@/utils/offlineUploadQueue';
+import { usePermission } from '@/hooks/usePermission';
+
+/** Current local time as a value for <input type="datetime-local">. */
+const nowLocalInputValue = () => {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+};
 
 const inputCls = "w-full bg-surface-container border border-outline-variant text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors placeholder:text-on-surface-variant/60";
 
@@ -56,6 +64,11 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
     const isTechnician = userRoleName.includes('technician');
     const [typeChoiceOpen, setTypeChoiceOpen] = useState(false);
+
+    // Super admins (or users given the permission) may set the ticket created date.
+    const { hasStrictPermission } = usePermission();
+    const canChangeCreatedDate = hasStrictPermission('maintenance.can_change_ticket_created_date');
+    const [createdDate, setCreatedDate] = useState(''); // '' = now
 
     const isAdminOrOfficeAdmin = useMemo(() => {
         return Boolean(
@@ -113,6 +126,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             setAttachmentItems([]);
             setErrorMessage(null);
             setThrottleStatus(null);
+            setCreatedDate('');
         }
     }, [isOpen, stores, availableDepartments]);
 
@@ -286,6 +300,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         });
         setAttachmentItems([]);
         setErrorMessage(null);
+        setCreatedDate('');
     };
 
     const handleClose = () => {
@@ -346,7 +361,10 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                     title: createForm.title,
                     description: createForm.description,
                     device_info: detectDeviceInfo(),
-                    emergency
+                    emergency,
+                    ...(canChangeCreatedDate && createdDate
+                        ? { created_date: new Date(createdDate).toISOString() }
+                        : {})
                 })
             });
 
@@ -721,6 +739,35 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                                                 className={`${inputCls} resize-none`}
                                             />
                                         </div>
+
+                                        {/* Created Date (super admin / permitted users only) */}
+                                        {canChangeCreatedDate && (
+                                            <div>
+                                                <label className="block text-xs font-medium text-on-surface mb-1.5">
+                                                    Created Date <span className="text-on-surface-variant font-normal">(leave empty for now)</span>
+                                                </label>
+                                                <div className="flex items-center gap-2">
+                                                    <input
+                                                        type="datetime-local"
+                                                        value={createdDate}
+                                                        max={nowLocalInputValue()}
+                                                        onChange={e => setCreatedDate(e.target.value)}
+                                                        className={inputCls}
+                                                    />
+                                                    {createdDate && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setCreatedDate('')}
+                                                            className="p-2 rounded text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors"
+                                                            title="Use current date and time"
+                                                            aria-label="Clear created date"
+                                                        >
+                                                            <X className="w-3.5 h-3.5" />
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        )}
 
                                         {/* Media Attachment Dropzone & Live Camera Capture */}
                                         <div>

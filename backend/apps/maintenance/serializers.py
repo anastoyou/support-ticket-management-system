@@ -158,6 +158,10 @@ class TicketSerializer(serializers.ModelSerializer):
 
 
 class TicketWriteSerializer(serializers.ModelSerializer):
+    # created_date is auto_now_add on the model, so it is declared here to accept
+    # a value from super admins / users with can_change_ticket_created_date.
+    created_date = serializers.DateTimeField(required=False)
+
     class Meta:
         model = Ticket
         fields = '__all__'
@@ -167,6 +171,18 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             'status': {'required': False},
             'priority': {'required': False},
         }
+
+    def validate_created_date(self, value):
+        from django.utils import timezone
+        from rest_framework.exceptions import PermissionDenied
+        from .utils import can_change_ticket_created_date
+        request = self.context.get('request')
+        if not can_change_ticket_created_date(getattr(request, 'user', None)):
+            raise PermissionDenied(
+                {'created_date': 'You do not have permission to change the ticket created date.'})
+        if value > timezone.now():
+            raise serializers.ValidationError('Created date cannot be in the future.')
+        return value
 
     def validate(self, data):
         store = data.get('store') or (getattr(self.instance, 'store', None) if self.instance else None)
@@ -212,7 +228,8 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             data['work_order_no'] = self.instance.work_order_no
         elif not data.get('work_order_no'):
             from .utils import generate_work_order_no
-            data['work_order_no'] = generate_work_order_no(store, nature=data.get('nature'))
+            data['work_order_no'] = generate_work_order_no(
+                store, nature=data.get('nature'), at=data.get('created_date'))
 
         if priority and department and priority.department != department:
             from .models import Priority
@@ -279,14 +296,34 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             data['deleted_warnings'] = instance._deleted_warnings
         return data
 
+    @staticmethod
+    def _apply_created_date(ticket, created_date):
+        """Write created_date directly: auto_now_add would overwrite it on save()."""
+        if created_date is None:
+            return
+        from .models import TicketHistory
+        Ticket.objects.filter(pk=ticket.pk).update(created_date=created_date)
+        # Keep the ticket snapshot in its history rows in step.
+        TicketHistory.objects.filter(ticket=ticket).update(created_date=created_date)
+        ticket.created_date = created_date
+
     def create(self, validated_data):
         from django.core.exceptions import ValidationError as DjangoValidationError
+        created_date = validated_data.pop('created_date', None)
         try:
-            return super().create(validated_data)
+            ticket = super().create(validated_data)
         except DjangoValidationError as e:
             raise serializers.ValidationError(detail=e.messages if hasattr(e, 'messages') else str(e))
+        self._apply_created_date(ticket, created_date)
+        return ticket
 
     def update(self, instance, validated_data):
+        created_date = validated_data.pop('created_date', None)
+        # validate() always re-adds the unchanged work_order_no, so ignore it here.
+        if created_date is not None and set(validated_data) <= {'work_order_no'}:
+            # Only the created date is being changed: skip the full save() and its signals.
+            self._apply_created_date(instance, created_date)
+            return instance
         request = self.context.get('request')
         user = request.user if request else None
         if user and not user.is_anonymous:
@@ -297,9 +334,11 @@ class TicketWriteSerializer(serializers.ModelSerializer):
             
         from django.core.exceptions import ValidationError as DjangoValidationError
         try:
-            return super().update(instance, validated_data)
+            ticket = super().update(instance, validated_data)
         except DjangoValidationError as e:
             raise serializers.ValidationError(detail=e.messages if hasattr(e, 'messages') else str(e))
+        self._apply_created_date(ticket, created_date)
+        return ticket
 
 
 

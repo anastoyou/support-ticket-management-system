@@ -319,6 +319,7 @@
     "maintenance.can_view_reconciled_ticket": "Allows can view reconciled ticket.",
     "maintenance.can_view_rejected_ticket": "Allows can view rejected ticket.",
     "maintenance.can_view_tickets": "Allows can view tickets.",
+    "maintenance.can_change_ticket_created_date": "Allows changing the created date of a ticket (Raise Support Ticket and ticket details).",
     "maintenance.can_view_worker_complaint": "Allows can view worker complaints against managers.",
     "maintenance.change_active": "Allows can change active.",
     "maintenance.change_allocation": "Allows can change allocation.",

@@ -970,7 +970,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     const [isCallWorkerModalOpen, setIsCallWorkerModalOpen] = useState(false);
     const [isCallLocationModalOpen, setIsCallLocationModalOpen] = useState(false);
 
-    const { hasPermission } = usePermission();
+    const { hasPermission, hasStrictPermission } = usePermission();
+
+    // Super admins (or users given the permission) may change the ticket created date.
+    const canChangeCreatedDate = !readOnly && hasStrictPermission('maintenance.can_change_ticket_created_date');
+    const [isEditingCreatedDate, setIsEditingCreatedDate] = useState(false);
+    const [editedCreatedDate, setEditedCreatedDate] = useState('');
 
     const canChangePriority = useMemo(() => {
         if (readOnly) return false;
@@ -2380,6 +2385,47 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
         }
     };
 
+    /** ISO date -> value for <input type="datetime-local"> in local time. */
+    const toLocalInputValue = (iso?: string | Date) => {
+        const d = iso ? new Date(iso) : new Date();
+        if (isNaN(d.getTime())) return '';
+        d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+        return d.toISOString().slice(0, 16);
+    };
+
+    const handleSaveCreatedDate = async () => {
+        if (!editedCreatedDate) return;
+        const newDate = new Date(editedCreatedDate);
+        if (newDate.getTime() > Date.now()) {
+            showError('Created date cannot be in the future.');
+            return;
+        }
+        setActionLoading(true);
+        try {
+            const response = await fetch(`${API_URL}/maintenance/ticket/${ticketDetails.ticket_id}/`, {
+                method: 'PATCH',
+                headers: {
+                    Authorization: `Token ${token}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({ created_date: newDate.toISOString() })
+            });
+            if (response.ok) {
+                setIsEditingCreatedDate(false);
+                await refreshTicketData();
+            } else {
+                const err = await response.json().catch(() => null);
+                const msg = err?.created_date ? ([] as string[]).concat(err.created_date).join(', ') : err?.detail || JSON.stringify(err);
+                showError(`Failed to change created date: ${msg}`);
+            }
+        } catch (err) {
+            console.error(err);
+            showError('Network error saving created date');
+        } finally {
+            setActionLoading(false);
+        }
+    };
+
     // Derived variables
     const hasIssueCategoryForDept = mediaCategories.some(cat => {
         const isIssue = cat.category_name === 'Before Repair' || cat.category_name?.toLowerCase().includes('issue');
@@ -2609,6 +2655,59 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                 <p className="text-xs text-primary font-semibold mt-0.5">
                                                     {typeof ticketDetails.created_by.role === 'object' ? ticketDetails.created_by.role.role_name : String(ticketDetails.created_by.role)}
                                                 </p>
+                                            )}
+                                            {isEditingCreatedDate ? (
+                                                <div className="flex items-center gap-1.5 mt-1">
+                                                    <input
+                                                        type="datetime-local"
+                                                        value={editedCreatedDate}
+                                                        max={toLocalInputValue()}
+                                                        onChange={e => setEditedCreatedDate(e.target.value)}
+                                                        disabled={actionLoading}
+                                                        className="text-[11px] bg-surface dark:bg-dark-surface border border-outline-variant dark:border-dark-outline-variant rounded px-2 py-0.5 text-on-surface dark:text-dark-on-surface focus:outline-none focus:border-primary"
+                                                        aria-label="Ticket created date"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleSaveCreatedDate}
+                                                        disabled={actionLoading || !editedCreatedDate}
+                                                        className="p-1 rounded text-primary hover:bg-surface-container-high disabled:opacity-50 cursor-pointer"
+                                                        title="Save created date"
+                                                    >
+                                                        {actionLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setIsEditingCreatedDate(false)}
+                                                        disabled={actionLoading}
+                                                        className="p-1 rounded text-outline hover:bg-surface-container-high cursor-pointer"
+                                                        title="Cancel"
+                                                    >
+                                                        <X className="w-3.5 h-3.5" />
+                                                    </button>
+                                                </div>
+                                            ) : (
+                                                <div className="flex items-center gap-1 mt-0.5 text-[11px] text-outline">
+                                                    <Clock className="w-3 h-3 shrink-0" />
+                                                    <span>
+                                                        Created {ticketDetails.created_date
+                                                            ? new Date(ticketDetails.created_date).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
+                                                            : '-'}
+                                                    </span>
+                                                    {canChangeCreatedDate && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setEditedCreatedDate(toLocalInputValue(ticketDetails.created_date));
+                                                                setIsEditingCreatedDate(true);
+                                                            }}
+                                                            className="p-0.5 rounded hover:text-primary hover:bg-surface-container-high cursor-pointer"
+                                                            title="Change created date"
+                                                        >
+                                                            <Edit2 className="w-3 h-3" />
+                                                        </button>
+                                                    )}
+                                                </div>
                                             )}
 
                                         </div>
