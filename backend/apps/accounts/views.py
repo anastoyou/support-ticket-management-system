@@ -11,6 +11,7 @@ from .models import Role, CustomUser, PasswordResetOTP, WhatsAppLog
 from .serializers import (
     RoleSerializer,
     CustomUserSerializer,
+    prefetch_user_relations,
     save_user_signature,
     clear_user_signature,
     is_administrator_actor,
@@ -210,6 +211,12 @@ class CustomUserViewSet(viewsets.ModelViewSet):
 
         return qs.distinct()
 
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        if self.action == 'list':
+            queryset = prefetch_user_relations(queryset)
+        return queryset
+
     @action(detail=False, methods=['get'], url_path='signature-verification')
     def signature_verification(self, request):
         """Return department-scoped technician signature list and counts (verified vs unverified)."""
@@ -324,7 +331,7 @@ class CustomUserViewSet(viewsets.ModelViewSet):
             )
 
         return Response({
-            'results': CustomUserSerializer(qs, many=True, context={'request': request}).data,
+            'results': CustomUserSerializer(prefetch_user_relations(qs), many=True, context={'request': request}).data,
             'counts': {
                 'all': total_count,
                 'unverified': unverified_count,

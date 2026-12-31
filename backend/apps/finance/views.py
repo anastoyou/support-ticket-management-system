@@ -4500,6 +4500,7 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
 
         # Expenses of unapproved emergency tickets are not up for approval yet.
         queryset = exclude_drafts(queryset, ticket_field='expense__ticket')
+        queryset = self._with_relations(queryset)
 
         my_role_only = self.request.query_params.get("assigned_to_me")
         if my_role_only is not None and my_role_only.lower() in ('true', '1', 'yes'):
@@ -4549,6 +4550,31 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         if to_date:
             queryset = queryset.filter(created_at__date__lte=to_date)
 
+        return queryset.order_by('-created_at', '-instance_id')
+
+    @staticmethod
+    def _with_relations(queryset):
+        """
+        Load everything ApprovalInstanceSerializer reads in bulk. Any relation missing
+        here costs a query per row, and a slow list can exceed the IIS proxy timeout.
+        """
+        history = ApprovalInstance.objects.select_related(
+            'step', 'step__assigned_role', 'action_by').prefetch_related('step__assigned_users')
+        ticket_summary = (
+            'ticket__store', 'ticket__department', 'ticket__status',
+            'ticket__nature__sub_department__department')
+        user_summary = (
+            'role', 'sub_departments',
+            'preferred_collection_store__area', 'secondary_collection_store__area')
+        ledger_lookups = [
+            f'{path}__{field}'
+            for path in ('ledger__bundles', 'ledger__bundles__expenses', 'ledger__expenses')
+            for field in ticket_summary + tuple(f'worker__{f}' for f in user_summary)
+        ] + [
+            f'{path}__added_by__{field}'
+            for path in ('ledger__bundles__expenses', 'ledger__expenses')
+            for field in user_summary
+        ]
         return queryset.select_related(
             'step', 'step__workflow', 'step__assigned_role', 'action_by', 'action_by__role',
             'claim', 'claim__worker', 'claim__ticket', 'claim__ticket__store',
@@ -4563,18 +4589,19 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
             'claim__expenses__ticket__store',
             'claim__expenses__responsible_store',
             'claim__expenses__worker',
-            'ledger__bundles__worker',
-            'ledger__bundles__ticket__store',
             'ledger__bundles__expenses__receipts',
             'ledger__bundles__expenses__expense_type',
             'ledger__bundles__expenses__responsible_store',
-            'ledger__bundles__expenses__worker',
             'ledger__expenses__receipts',
             'ledger__expenses__expense_type',
             'ledger__expenses__responsible_store',
-            'ledger__expenses__worker',
-            'expense__receipts'
-        ).order_by('-created_at', '-instance_id')
+            *ledger_lookups,
+            'expense__receipts',
+            'expense__ticket__attachments',
+            Prefetch('claim__approval_instances', queryset=history),
+            Prefetch('ledger__approval_instances', queryset=history),
+            Prefetch('expense__approval_instances', queryset=history),
+        )
 
     @action(detail=True, methods=['post'], url_path='action')
     def action_step(self, request, pk=None):

@@ -993,13 +993,16 @@ class ApprovalService:
         return instance
 
     @classmethod
-    def can_user_action_step(cls, actor, step, instance=None):
+    def can_user_action_step(cls, actor, step, instance=None, object_perm_pks=None):
         """
         Determines if a user has permission to action an approval step:
         1. Superuser
         2. User-wise: Direct assignment in step.assigned_users (takes priority if configured)
         3. Role-wise: Matching step.assigned_role
         4. Fallback: Only if step has neither assigned_users nor assigned_role
+
+        object_perm_pks: optional callable(perm_name) -> set of target pks the actor has
+        object-level permission on. Lists pass it to avoid a permission query per row.
         """
         if not actor or not actor.is_authenticated or not step:
             return False
@@ -1020,8 +1023,13 @@ class ApprovalService:
                 target_entity = instance.ledger
                 perm_name = 'finance.approve_ledger'
 
-        if perm_name and target_entity and actor.has_perm(perm_name, target_entity):
-            return True
+        if perm_name and target_entity:
+            if object_perm_pks is not None:
+                has_object_perm = target_entity.pk in object_perm_pks(perm_name)
+            else:
+                has_object_perm = actor.has_perm(perm_name, target_entity)
+            if has_object_perm:
+                return True
 
         # 1. User-wise: If specific users are assigned to the step, ONLY those assigned users can action it
         assigned_users = list(step.assigned_users.all())

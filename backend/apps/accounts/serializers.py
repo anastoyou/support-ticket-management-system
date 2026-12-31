@@ -253,6 +253,35 @@ def _serialize_store_brief(store):
     }
 
 
+def prefetch_user_relations(queryset):
+    """
+    Load everything CustomUserSerializer reads in bulk. Without this a user list
+    runs dozens of queries per user and can exceed the IIS proxy timeout.
+    """
+    from django.db.models import Prefetch
+    from apps.maintenance.models import Allocation
+    return queryset.prefetch_related(
+        'role',
+        'signature_verified_by',
+        'preferred_collection_store',
+        'secondary_collection_store',
+        'accessible_stores__area',
+        'accessible_stores__manager',
+        'sub_departments__department',
+        'rates',
+        'skilled_natures__nature__sub_department__department',
+        'skilled_natures__nature__default_priority',
+        'managed_store__area',
+        Prefetch(
+            'allocations',
+            queryset=Allocation.objects.filter(
+                ticket__status__status_name__iexact='in progress'
+            ).only('allocation_id', 'worker_id'),
+            to_attr='prefetched_in_progress_allocations',
+        ),
+    )
+
+
 class CustomUserSerializer(serializers.ModelSerializer):
     hourly_rate = serializers.DecimalField(
         max_digits=10, decimal_places=2, required=False, write_only=True, allow_null=True)
@@ -590,10 +619,19 @@ class CustomUserSerializer(serializers.ModelSerializer):
         from apps.maintenance.serializers import WorkNatureSerializer
 
         # Populate nested objects for reads
-        representation['role'] = RoleSerializer(
-            instance.role).data if instance.role else None
-        representation['accessible_stores'] = StoreSerializer(
-            instance.accessible_stores.all(), many=True).data
+        # Roles and stores repeat across users, so serialize each one once per response.
+        role_cache = self.context.setdefault('_role_representations', {})
+        if instance.role and instance.role_id not in role_cache:
+            role_cache[instance.role_id] = RoleSerializer(instance.role).data
+        representation['role'] = role_cache[instance.role_id] if instance.role else None
+
+        store_cache = self.context.setdefault('_store_representations', {})
+        accessible_stores = []
+        for store in instance.accessible_stores.all():
+            if store.pk not in store_cache:
+                store_cache[store.pk] = StoreSerializer(store).data
+            accessible_stores.append(store_cache[store.pk])
+        representation['accessible_stores'] = accessible_stores
         representation['sub_departments'] = SubDepartmentSerializer(
             instance.sub_departments.all(), many=True).data
 
@@ -627,8 +665,11 @@ class CustomUserSerializer(serializers.ModelSerializer):
         pref_store = getattr(instance, 'preferred_collection_store', None)
         sec_store = getattr(instance, 'secondary_collection_store', None)
         if pref_store is None:
-            from apps.finance.models import PaymentSettings
-            pref_store = PaymentSettings.get_settings().default_collection_store
+            if '_default_collection_store' not in self.context:
+                from apps.finance.models import PaymentSettings
+                self.context['_default_collection_store'] = (
+                    PaymentSettings.get_settings().default_collection_store)
+            pref_store = self.context['_default_collection_store']
             representation['preferred_collection_store'] = pref_store.store_id if pref_store else None
         effective_store = sec_store or pref_store
         representation['preferred_collection_store_detail'] = _serialize_store_brief(
@@ -647,8 +688,10 @@ class CustomUserSerializer(serializers.ModelSerializer):
         representation['collectable_cash_offices'] = collectable
 
         # Add current hourly rate
-        latest_rate = instance.rates.order_by(
-            '-effective_from', '-rate_id').first()
+        rates = sorted(
+            instance.rates.all(),
+            key=lambda r: (r.effective_from, r.rate_id), reverse=True)
+        latest_rate = rates[0] if rates else None
         representation['hourly_rate'] = str(
             latest_rate.hourly_rate) if latest_rate else None
 
@@ -660,7 +703,7 @@ class CustomUserSerializer(serializers.ModelSerializer):
                 "effective_from": str(r.effective_from),
                 "effective_to": str(r.effective_to) if r.effective_to else None
             }
-            for r in instance.rates.all().order_by('-effective_from', '-rate_id')
+            for r in rates
         ]
 
         # Add skills
@@ -687,10 +730,15 @@ class CustomUserSerializer(serializers.ModelSerializer):
             representation['managed_store'] = None
 
         # Count active tickets in 'In Progress' state for this worker
-        from apps.maintenance.models import Allocation
-        representation['in_progress_count'] = Allocation.objects.filter(
-            worker=instance,
-            ticket__status__status_name__iexact='in progress'
-        ).count()
+        in_progress = getattr(
+            instance, 'prefetched_in_progress_allocations', None)
+        if in_progress is not None:
+            representation['in_progress_count'] = len(in_progress)
+        else:
+            from apps.maintenance.models import Allocation
+            representation['in_progress_count'] = Allocation.objects.filter(
+                worker=instance,
+                ticket__status__status_name__iexact='in progress'
+            ).count()
 
         return representation

@@ -1245,7 +1245,7 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
 
     def get_assigned_users_ids(self, obj):
         if obj.step:
-            return list(obj.step.assigned_users.values_list('pk', flat=True))
+            return [u.pk for u in obj.step.assigned_users.all()]
         return []
 
     def get_assigned_users_names(self, obj):
@@ -1255,7 +1255,7 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
 
     def get_assigned_users_usernames(self, obj):
         if obj.step:
-            return list(obj.step.assigned_users.values_list('username', flat=True))
+            return [u.username for u in obj.step.assigned_users.all()]
         return []
 
     def get_action_by_full_name(self, obj):
@@ -1263,12 +1263,23 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
             return obj.action_by.full_name or obj.action_by.username
         return None
 
+    def _object_perm_pks(self, perm_name):
+        """Pks the current user has object-level `perm_name` on, loaded once per response."""
+        cache = self.context.setdefault('_object_perm_pks', {})
+        if perm_name not in cache:
+            from guardian.shortcuts import get_objects_for_user
+            cache[perm_name] = set(get_objects_for_user(
+                self.context['request'].user, perm_name,
+                accept_global_perms=False).values_list('pk', flat=True))
+        return cache[perm_name]
+
     def get_can_action(self, obj):
         request = self.context.get('request')
         if not request or not request.user or not request.user.is_authenticated:
             return False
         from .services import ApprovalService
-        return ApprovalService.can_user_action_step(request.user, obj.step, obj)
+        return ApprovalService.can_user_action_step(
+            request.user, obj.step, obj, object_perm_pks=self._object_perm_pks)
 
     def get_approval_history(self, obj):
         request = self.context.get('request')
@@ -1278,18 +1289,16 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
         if cache_key and cache_key in history_cache:
             return history_cache[cache_key]
 
-        queryset = None
-        if obj.claim:
-            queryset = ApprovalInstance.objects.filter(claim=obj.claim)
-        elif obj.ledger:
-            queryset = ApprovalInstance.objects.filter(ledger=obj.ledger)
-        elif obj.expense:
-            queryset = ApprovalInstance.objects.filter(expense=obj.expense)
-
-        if queryset:
+        target = obj.claim or obj.ledger or obj.expense
+        if target:
             from .services import ApprovalService
-            instances = queryset.prefetch_related('step__assigned_users').select_related(
-                'step', 'step__assigned_role', 'action_by').order_by('step__step_order', 'created_at')
+            if 'approval_instances' in getattr(target, '_prefetched_objects_cache', {}):
+                instances = target.approval_instances.all()
+            else:
+                instances = target.approval_instances.select_related(
+                    'step', 'step__assigned_role', 'action_by').prefetch_related('step__assigned_users')
+            instances = sorted(
+                instances, key=lambda i: (i.step.step_order, i.created_at))
             res = [
                 {
                     'instance_id': inst.instance_id,
@@ -1299,7 +1308,7 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
                     'assigned_role_name': inst.step.assigned_role.role_name if (inst.step and inst.step.assigned_role) else '',
                     'assigned_users_names': [u.full_name or u.username for u in inst.step.assigned_users.all()] if inst.step else [],
                     'assigned_users_ids': [u.pk for u in inst.step.assigned_users.all()] if inst.step else [],
-                    'can_action': ApprovalService.can_user_action_step(request.user, inst.step, inst) if (request and request.user and request.user.is_authenticated and inst.status == 'Pending') else False,
+                    'can_action': ApprovalService.can_user_action_step(request.user, inst.step, inst, object_perm_pks=self._object_perm_pks) if (request and request.user and request.user.is_authenticated and inst.status == 'Pending') else False,
                     'action_by_username': inst.action_by.username if inst.action_by else None,
                     'action_by_full_name': (inst.action_by.full_name or inst.action_by.username) if inst.action_by else None,
                     'status': inst.status,
