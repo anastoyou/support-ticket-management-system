@@ -26,6 +26,11 @@ class TicketUserSerializer(serializers.ModelSerializer):
         ]
 
 
+def user_lookups(path):
+    """prefetch_related lookups for everything TicketUserSerializer reads from the user at `path`."""
+    return (f'{path}__role', f'{path}__sub_departments__department')
+
+
 class WorkLogStoreSerializer(serializers.ModelSerializer):
     class Meta:
         model = Store
@@ -115,7 +120,8 @@ class TicketSerializer(serializers.ModelSerializer):
                    for a in obj.allocations.all())
 
     def get_allocations(self, obj):
-        return AllocationSerializer(obj.allocations.all(), many=True).data
+        return AllocationSerializer(
+            obj.allocations.all(), many=True, context=self.context).data
 
     def get_age_days(self, obj):
         from django.utils import timezone
@@ -680,7 +686,7 @@ class WorkerLeaveSerializer(serializers.ModelSerializer):
 
     def get_worker_department(self, obj):
         if obj.worker and hasattr(obj.worker, 'sub_departments'):
-            subs = list(obj.worker.sub_departments.values_list('sub_department_name', flat=True))
+            subs = [sd.sub_department_name for sd in obj.worker.sub_departments.all()]
             if subs:
                 return ", ".join(subs)
         return None

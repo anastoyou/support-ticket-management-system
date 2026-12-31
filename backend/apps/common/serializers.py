@@ -11,8 +11,20 @@ class MediaCategorySerializer(serializers.ModelSerializer):
         depth = 1
 
 
+class UserBriefSerializer(serializers.ModelSerializer):
+    """
+    A user nested in another record. Use this instead of `depth`, which sends every column of
+    the user, the password hash included.
+    """
+    class Meta:
+        model = CustomUser
+        fields = ['user_id', 'username', 'full_name', 'employee_no', 'profile_image', 'role']
+        read_only_fields = fields
+
+
 class MediaSerializer(serializers.ModelSerializer):
     file_url = serializers.SerializerMethodField()
+    uploaded_by = UserBriefSerializer(read_only=True)
 
     class Meta:
         model = Media

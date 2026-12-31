@@ -52,6 +52,8 @@ export const WebSocketListener: React.FC = () => {
             window.dispatchEvent(new CustomEvent('chat-message', { detail: data.message }));
           } else if (data.type === 'notification') {
             window.dispatchEvent(new CustomEvent('notification-received', { detail: data.notification }));
+          } else if (data.type === 'transfer_request_count') {
+            window.dispatchEvent(new CustomEvent('transfer-request-count', { detail: data.pending }));
           }
         } catch (err) {
           console.error('[WebSocket] Failed to parse message data:', err);

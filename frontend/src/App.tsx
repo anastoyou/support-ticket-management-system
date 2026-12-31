@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useSelector, useDispatch } from 'react-redux';
 import {
@@ -16,25 +16,8 @@ import { LogoLoader } from './components/LogoLoader';
 
 // Page Views
 import { LoginView } from './pages/LoginView';
-import { SignupView } from './pages/SignupView';
-import { ForgotPasswordView } from './pages/ForgotPasswordView';
-import { ApprovalPendingView } from './pages/ApprovalPendingView';
-import { DashboardView } from './pages/DashboardView';
 // import { TicketsView } from './pages/TicketsView';
-import { StoresView } from './pages/StoresView';
-import { MaintenanceView } from './pages/MaintenanceView';
-import { WorkforceView } from './pages/WorkforceView';
-import { ReportsView } from './pages/ReportsView';
-import { FinanceView } from './pages/FinanceView';
-import { WorkerPaymentView } from './pages/finance/WorkerPaymentView';
-import { ComplaintsView } from './pages/ComplaintsView';
-import { SelfTransferView } from './pages/stores/SelfTransferView';
-import { TransferRequestsView } from './pages/stores/TransferRequestsView';
-import { ServerControlView } from './pages/system/ServerControlView';
-import Test from './Test';
 import PageTitle from './PageTitle';
-import { TicketsView } from './pages/ticket/TicketsView';
-import { TicketHistoryView } from './pages/ticket/TicketHistoryView';
 import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 import { OfflineUploadIndicator } from './components/OfflineUploadIndicator';
 
@@ -45,6 +28,39 @@ import { StoreCompletionModal } from './components/StoreCompletionModal';
 import { SignatureCompletionModal } from './components/SignatureCompletionModal';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
+
+// Each page is downloaded when it is first opened, so the first load only carries what it needs.
+const lazyPage = (load: () => Promise<React.ComponentType>): React.FC => {
+  const Page = lazy(async () => ({ default: await load() }));
+  return () => (
+    <Suspense fallback={
+      // 7rem leaves room for the header and page padding, so no scrollbar appears.
+      <div className="flex min-h-[calc(100dvh-7rem)] w-full items-center justify-center">
+        <LogoLoader label="Loading..." />
+      </div>
+    }>
+      <Page />
+    </Suspense>
+  );
+};
+
+const SignupView = lazyPage(() => import('./pages/SignupView').then(m => m.SignupView));
+const ForgotPasswordView = lazyPage(() => import('./pages/ForgotPasswordView').then(m => m.ForgotPasswordView));
+const ApprovalPendingView = lazyPage(() => import('./pages/ApprovalPendingView').then(m => m.ApprovalPendingView));
+const DashboardView = lazyPage(() => import('./pages/DashboardView').then(m => m.DashboardView));
+const StoresView = lazyPage(() => import('./pages/StoresView').then(m => m.StoresView));
+const MaintenanceView = lazyPage(() => import('./pages/MaintenanceView').then(m => m.MaintenanceView));
+const WorkforceView = lazyPage(() => import('./pages/WorkforceView').then(m => m.WorkforceView));
+const ReportsView = lazyPage(() => import('./pages/ReportsView').then(m => m.ReportsView));
+const FinanceView = lazyPage(() => import('./pages/FinanceView').then(m => m.FinanceView));
+const WorkerPaymentView = lazyPage(() => import('./pages/finance/WorkerPaymentView').then(m => m.WorkerPaymentView));
+const ComplaintsView = lazyPage(() => import('./pages/ComplaintsView').then(m => m.ComplaintsView));
+const SelfTransferView = lazyPage(() => import('./pages/stores/SelfTransferView').then(m => m.SelfTransferView));
+const TransferRequestsView = lazyPage(() => import('./pages/stores/TransferRequestsView').then(m => m.TransferRequestsView));
+const ServerControlView = lazyPage(() => import('./pages/system/ServerControlView').then(m => m.ServerControlView));
+const TicketsView = lazyPage(() => import('./pages/ticket/TicketsView').then(m => m.TicketsView));
+const TicketHistoryView = lazyPage(() => import('./pages/ticket/TicketHistoryView').then(m => m.TicketHistoryView));
+const Test = lazyPage(() => import('./Test').then(m => m.default));
 
 
 // Theme helper functions

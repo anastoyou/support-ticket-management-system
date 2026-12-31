@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.permissions import IsAuthenticated
 from .models import MediaCategory, Media, Notification, DashboardUpdate
+from .pagination import UnfilteredListPagination
 from django.db.models import Q
 from rest_framework import exceptions
 from .serializers import MediaCategorySerializer, MediaSerializer, NotificationSerializer, MediaWriteSerializer, DashboardUpdateSerializer
@@ -342,6 +343,8 @@ class MediaViewSet(viewsets.ModelViewSet):
     queryset = Media.objects.all()
     serializer_class = MediaSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = UnfilteredListPagination
+    unpaged_filters = (('ticket',),)
 
     def perform_create(self, serializer):
         if not serializer.validated_data.get('uploaded_by') and self.request.user and self.request.user.is_authenticated:
@@ -362,6 +365,12 @@ class MediaViewSet(viewsets.ModelViewSet):
         ticket = self.request.query_params.get("ticket")
         if ticket:
             queryset = queryset.filter(ticket_id=ticket)
+
+        if self.action in ('list', 'retrieve'):
+            # MediaSerializer nests these with all their fields, many-to-many ids included.
+            queryset = queryset.select_related(
+                'ticket', 'category', 'expense', 'complaint', 'uploaded_by'
+            ).prefetch_related('complaint__related_tickets')
 
         return queryset
 
@@ -576,6 +585,15 @@ def log_to_file(text):
 
 
 def run_deployment():
+    from django.db import connection
+    try:
+        _run_deployment()
+    finally:
+        # Runs in its own thread, so nothing else returns its connection to the pool.
+        connection.close()
+
+
+def _run_deployment():
     start_msg = "Deployment process has started on the server."
     create_deployment_notification("Deployment Started", start_msg)
     log_to_file(f"STATUS: Deployment Started\n{start_msg}")

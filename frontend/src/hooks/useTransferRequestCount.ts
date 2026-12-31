@@ -1,52 +1,70 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { useSelector } from 'react-redux';
 import type { RootState } from '../store';
 import { API_URL, TRANSFER_REQUESTS_UPDATED } from '../pages/stores/transferTypes';
 
-const POLL_MS = 60_000;
+// One count shared by every component using the hook, so the page makes a single API call.
+let count = 0;
+let version = 0;
+let loadedToken: string | null = null;
+const subscribers = new Set<() => void>();
+
+const setCount = (next: number) => {
+  count = next;
+  version += 1;
+  subscribers.forEach((notify) => notify());
+};
+
+const load = async (token: string) => {
+  loadedToken = token;
+  const startedAt = version;
+  try {
+    const res = await fetch(`${API_URL}/stores/transfer-requests/pending-count/`, {
+      headers: { Authorization: `Token ${token}` },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    // A count pushed while this was in flight is newer, so keep it.
+    if (loadedToken === token && version === startedAt) setCount(Number(data.pending) || 0);
+  } catch {
+    // keep last known count
+  }
+};
+
+const onPushedCount = (e: Event) => setCount(Number((e as CustomEvent).detail) || 0);
+
+// After a local action the server pushes the new count; only ask for it if the socket is down.
+const onLocalAction = () => {
+  if (loadedToken && window.updateWebSocket?.readyState !== WebSocket.OPEN) load(loadedToken);
+};
+
+const subscribe = (notify: () => void) => {
+  if (subscribers.size === 0) {
+    window.addEventListener('transfer-request-count', onPushedCount);
+    window.addEventListener(TRANSFER_REQUESTS_UPDATED, onLocalAction);
+  }
+  subscribers.add(notify);
+  return () => {
+    subscribers.delete(notify);
+    if (subscribers.size === 0) {
+      window.removeEventListener('transfer-request-count', onPushedCount);
+      window.removeEventListener(TRANSFER_REQUESTS_UPDATED, onLocalAction);
+      loadedToken = null;
+    }
+  };
+};
 
 /**
- * Number of pending store transfer requests, for admins' sidebar badge.
- * Refreshes on an interval, on transfer notifications, and after local actions.
+ * Number of pending store transfer requests, for approvers' badges.
+ * Fetched once per page load, then kept current by the existing WebSocket. No polling.
  */
 export const useTransferRequestCount = (enabled: boolean): number => {
   const token = useSelector((state: RootState) => state.auth.token);
-  const [count, setCount] = useState(0);
-
-  const load = useCallback(async () => {
-    if (!enabled || !token) return;
-    try {
-      const res = await fetch(`${API_URL}/stores/transfer-requests/pending-count/`, {
-        headers: { Authorization: `Token ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCount(Number(data.pending) || 0);
-      }
-    } catch {
-      // keep last known count
-    }
-  }, [enabled, token]);
+  const current = useSyncExternalStore(subscribe, () => count);
 
   useEffect(() => {
-    if (!enabled) {
-      setCount(0);
-      return;
-    }
-    load();
-    const id = window.setInterval(load, POLL_MS);
-    const onNotification = (e: Event) => {
-      const type = (e as CustomEvent).detail?.notification_type;
-      if (typeof type === 'string' && type.startsWith('store_transfer')) load();
-    };
-    window.addEventListener(TRANSFER_REQUESTS_UPDATED, load);
-    window.addEventListener('notification-received', onNotification);
-    return () => {
-      window.clearInterval(id);
-      window.removeEventListener(TRANSFER_REQUESTS_UPDATED, load);
-      window.removeEventListener('notification-received', onNotification);
-    };
-  }, [enabled, load]);
+    if (enabled && token && loadedToken !== token) load(token);
+  }, [enabled, token]);
 
-  return count;
+  return enabled ? current : 0;
 };

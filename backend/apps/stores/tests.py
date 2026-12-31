@@ -246,6 +246,33 @@ class StoreTransferRequestTests(TestCase):
         self.assertEqual(self.client.get(
             '/api/stores/transfer-requests/pending-count/').data['pending'], 0)
 
+    def test_pending_count_is_pushed_to_approvers(self):
+        import asyncio
+        from asgiref.sync import async_to_sync
+        from channels.layers import get_channel_layer
+        layer = get_channel_layer()
+        channel = async_to_sync(layer.new_channel)()
+        async_to_sync(layer.group_add)(f'user_{self.admin.pk}', channel)
+
+        async def receive():
+            return await asyncio.wait_for(layer.receive(channel), timeout=2)
+
+        def next_count():
+            while True:  # skip the ordinary notification sent alongside
+                event = async_to_sync(receive)()
+                if event['type'] == 'transfer_request_count':
+                    return event['pending']
+
+        for action, actor in (('cancel', self.manager), ('reject', self.admin),
+                              ('approve', self.admin)):
+            req_id = self._raise({'requested_store': 'C'}).data['request_id']
+            self.assertEqual(next_count(), 1)
+            self.client.force_authenticate(actor)
+            res = self.client.post(f'/api/stores/transfer-requests/{req_id}/{action}/',
+                                   {}, format='json')
+            self.assertEqual(res.status_code, 200, res.data)
+            self.assertEqual(next_count(), 0)
+
     def test_reject_and_cancel(self):
         req_id = self._raise({'requested_store': 'C'}).data['request_id']
         self.client.force_authenticate(self.manager)

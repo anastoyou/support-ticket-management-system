@@ -6,7 +6,7 @@ from .models import (
     ApprovalInstance, AuditEvent, Payment,
     PaymentSettings, BundleTransferLog, BundlePaymentOTP, Vendor
 )
-from apps.common.serializers import MediaSerializer
+from apps.common.serializers import MediaSerializer, UserBriefSerializer
 from apps.accounts.models import CustomUser
 from apps.stores.models import Store
 from apps.stores.serializers import SubDepartmentSerializer
@@ -176,7 +176,25 @@ def serialize_user_summary(user):
     return res
 
 
-def serialize_approval_instance_summary(inst, user=None):
+def object_perm_lookup(context):
+    """
+    Returns a callable(perm_name) -> pks the current user has that object-level permission on.
+    Each permission is loaded once per response instead of once per row.
+    """
+    cache = context.setdefault('_object_perm_pks', {})
+
+    def lookup(perm_name):
+        if perm_name not in cache:
+            from guardian.shortcuts import get_objects_for_user
+            cache[perm_name] = set(get_objects_for_user(
+                context['request'].user, perm_name,
+                accept_global_perms=False).values_list('pk', flat=True))
+        return cache[perm_name]
+
+    return lookup
+
+
+def serialize_approval_instance_summary(inst, user=None, object_perm_pks=None):
     if not inst:
         return None
     action_by_full_name = None
@@ -193,7 +211,7 @@ def serialize_approval_instance_summary(inst, user=None):
     if user and getattr(user, 'is_authenticated', False) and inst.status == 'Pending':
         from .services import ApprovalService
         can_action = ApprovalService.can_user_action_step(
-            user, inst.step, inst)
+            user, inst.step, inst, object_perm_pks=object_perm_pks)
 
     return {
         'instance_id': inst.instance_id,
@@ -459,8 +477,9 @@ class ExpenseSerializer(serializers.ModelSerializer):
         for inst in insts:
             if getattr(inst, 'expense_id', None) == obj.pk and 'expense' not in inst._state.fields_cache:
                 inst._state.fields_cache['expense'] = obj
+        perm_pks = object_perm_lookup(self.context) if user else None
         res = [serialize_approval_instance_summary(
-            inst, user=user) for inst in insts]
+            inst, user=user, object_perm_pks=perm_pks) for inst in insts]
         obj._cached_serialized_approval_instances_user = cache_key
         obj._cached_serialized_approval_instances = res
         return res
@@ -919,6 +938,9 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         return serialize_user_summary(getattr(latest, 'collected_by', None))
 
     def _get_latest_payment(self, obj):
+        if 'payments' in getattr(obj, '_prefetched_objects_cache', {}):
+            return max(obj.payments.all(),
+                       key=lambda p: (p.paid_at, p.payment_id), default=None)
         payment = obj.payments.select_related(
             'paid_by', 'cash_office').order_by('-paid_at', '-payment_id').first()
         if not payment and getattr(obj, 'ledger_id', None):
@@ -998,7 +1020,9 @@ class WorkerClaimSerializer(serializers.ModelSerializer):
         insts = list(obj.approval_instances.all())
         insts.sort(key=lambda x: (x.step.step_order if x.step else 0,
                    x.created_at or timezone.now()))
-        return [serialize_approval_instance_summary(inst, user=user) for inst in insts]
+        perm_pks = object_perm_lookup(self.context) if user else None
+        return [serialize_approval_instance_summary(
+            inst, user=user, object_perm_pks=perm_pks) for inst in insts]
 
     def get_approval_instances(self, obj):
         return self.get_approval_history(obj)
@@ -1031,6 +1055,8 @@ class WorkerClaimWriteSerializer(serializers.ModelSerializer):
 
 
 class ReconciliationSerializer(serializers.ModelSerializer):
+    verified_by = UserBriefSerializer(read_only=True)
+
     class Meta:
         model = Reconciliation
         fields = '__all__'
@@ -1174,7 +1200,9 @@ class LedgerSerializer(serializers.ModelSerializer):
         insts = list(obj.approval_instances.all())
         insts.sort(key=lambda x: (x.step.step_order if x.step else 0,
                    x.created_at or timezone.now()))
-        return [serialize_approval_instance_summary(inst, user=user) for inst in insts]
+        perm_pks = object_perm_lookup(self.context) if user else None
+        return [serialize_approval_instance_summary(
+            inst, user=user, object_perm_pks=perm_pks) for inst in insts]
 
 
 class LedgerWriteSerializer(serializers.ModelSerializer):
@@ -1265,13 +1293,7 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
 
     def _object_perm_pks(self, perm_name):
         """Pks the current user has object-level `perm_name` on, loaded once per response."""
-        cache = self.context.setdefault('_object_perm_pks', {})
-        if perm_name not in cache:
-            from guardian.shortcuts import get_objects_for_user
-            cache[perm_name] = set(get_objects_for_user(
-                self.context['request'].user, perm_name,
-                accept_global_perms=False).values_list('pk', flat=True))
-        return cache[perm_name]
+        return object_perm_lookup(self.context)(perm_name)
 
     def get_can_action(self, obj):
         request = self.context.get('request')

@@ -209,6 +209,70 @@ def get_effective_location_approval_throttle(store, department):
     return 5
 
 
+def _pending_ticket_payload(ticket):
+    return {
+        'ticket_id': ticket.ticket_id,
+        'work_order_no': ticket.work_order_no,
+        'title': ticket.title,
+        'status': ticket.status.status_name if ticket.status else 'Location Approval',
+        'created_date': ticket.created_date.isoformat() if ticket.created_date else None
+    }
+
+
+def location_approval_throttle_alerts(stores, departments):
+    """
+    Every (store, department) with tickets waiting for location approval, in the order given.
+    Gives the same answer as calling check_location_approval_throttle for each pair, but
+    with two queries in total instead of two per pair.
+    """
+    from apps.maintenance.models import Ticket
+    stores = list(stores)
+    departments = list(departments)
+
+    pending = {}
+    for t in Ticket.objects.filter(
+        store__in=[s.pk for s in stores],
+        status__status_name__iexact='Location Approval'
+    ).select_related('status').order_by('ticket_id'):
+        pending.setdefault((t.store_id, t.department_id), []).append(
+            _pending_ticket_payload(t))
+    if not pending:
+        return []
+
+    pair_limits = {
+        (sdt.store_id, sdt.department_id): sdt.throttle_limit
+        for sdt in StoreDepartmentThrottle.objects.all()
+    }
+
+    alerts = []
+    for s in stores:
+        for d in departments:
+            tickets = pending.get((s.pk, d.pk))
+            if not tickets:
+                continue
+            # Same precedence as get_effective_location_approval_throttle
+            limit = pair_limits.get((s.pk, d.pk))
+            if limit is None:
+                limit = s.location_approval_throttle
+            if limit is None:
+                limit = d.location_approval_throttle
+            if limit is None:
+                limit = 5
+            if limit <= 0:
+                continue
+            alerts.append({
+                'store_id': s.store_id,
+                'store_name': s.store_name,
+                'department_id': d.department_id,
+                'department_name': d.department_name,
+                'count': len(tickets),
+                'limit': limit,
+                'is_throttled': len(tickets) >= limit,
+                'pending_tickets': tickets
+            })
+    return alerts
+
+
 def check_location_approval_throttle(store, department):
     """
     Checks whether creating a new ticket for (store, department) is blocked
@@ -233,19 +297,9 @@ def check_location_approval_throttle(store, department):
         status__status_name__iexact='Location Approval'
     ).select_related('nature', 'priority', 'status')
 
-    count = pending_qs.count()
+    pending_tickets = [_pending_ticket_payload(t) for t in pending_qs]
+    count = len(pending_tickets)
     is_throttled = (count >= limit)
-
-    pending_tickets = [
-        {
-            'ticket_id': t.ticket_id,
-            'work_order_no': t.work_order_no,
-            'title': t.title,
-            'status': t.status.status_name if t.status else 'Location Approval',
-            'created_date': t.created_date.isoformat() if t.created_date else None
-        }
-        for t in pending_qs
-    ]
 
     return {
         'is_throttled': is_throttled,

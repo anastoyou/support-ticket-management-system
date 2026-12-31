@@ -104,6 +104,12 @@ class UpdatesConsumer(AsyncWebsocketConsumer):
             "notification": event.get("notification_data")
         }))
 
+    async def transfer_request_count(self, event):
+        await self.send(json.dumps({
+            "type": "transfer_request_count",
+            "pending": event.get("pending", 0)
+        }))
+
     # DB queries in database_sync_to_async helpers
     @database_sync_to_async
     def get_user_from_token(self, token_key):

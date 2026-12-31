@@ -301,20 +301,39 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     total_planned_system = 0.0
     total_actual_system = 0.0
 
-    for w in workers_qs[:50]:
-        w_allocs = Allocation.objects.filter(worker=w, ticket_id__in=matched_ticket_ids)
-        w_logs = exclude_drafts(WorkLog.objects.filter(worker=w, ticket_id__in=matched_ticket_ids))
-        if from_dt:
-            w_logs = w_logs.filter(work_date__gte=from_dt.date())
-        if to_dt:
-            w_logs = w_logs.filter(work_date__lte=to_dt.date())
+    # One grouped query each for allocations and work logs, instead of several per worker
+    workers = list(workers_qs[:50])
+    worker_ids = [w.pk for w in workers]
+    job_stats = {
+        row['worker_id']: row
+        for row in Allocation.objects.filter(
+            worker_id__in=worker_ids, ticket_id__in=matched_ticket_ids
+        ).order_by().values('worker_id').annotate(
+            planned=Sum('planned_hours'),
+            total_jobs=Count('ticket_id', distinct=True),
+            completed_jobs=Count(
+                'ticket_id', distinct=True,
+                filter=Q(ticket__status__status_name__iexact='completed')),
+            overdue_jobs=Count(
+                'ticket_id', distinct=True,
+                filter=Q(ticket__status__status_name__iexact='in progress',
+                         ticket__created_date__lt=cutoff_48h)),
+        )
+    }
+    logged_hours = {
+        row['worker_id']: row['total']
+        for row in worklog_qs.filter(worker_id__in=worker_ids)
+        .order_by().values('worker_id').annotate(total=Sum('hours'))
+    }
 
-        planned = float(w_allocs.aggregate(total=Sum('planned_hours'))['total'] or 0.0)
-        logged = float(w_logs.aggregate(total=Sum('hours'))['total'] or 0.0)
+    for w in workers:
+        stats = job_stats.get(w.pk, {})
+        planned = float(stats.get('planned') or 0.0)
+        logged = float(logged_hours.get(w.pk) or 0.0)
 
         # Completed jobs by this worker
-        w_completed = ticket_qs.filter(allocations__worker=w, status__status_name__iexact='completed').distinct().count()
-        w_total_jobs = ticket_qs.filter(allocations__worker=w).distinct().count()
+        w_completed = stats.get('completed_jobs', 0)
+        w_total_jobs = stats.get('total_jobs', 0)
 
         # Efficiency calculation
         if logged > 0 and planned > 0:
@@ -328,11 +347,7 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
 
         w_on_time_pct = 100.0
         if w_total_jobs > 0:
-            w_overdue = ticket_qs.filter(
-                allocations__worker=w,
-                status__status_name__iexact='in progress',
-                created_date__lt=cutoff_48h
-            ).distinct().count()
+            w_overdue = stats.get('overdue_jobs', 0)
             w_on_time_pct = round(((w_total_jobs - w_overdue) / float(w_total_jobs)) * 100, 1)
 
         total_planned_system += planned
@@ -365,16 +380,37 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     if not is_admin and not is_management and not is_office_admin:
         stores_list = user.accessible_stores.filter(active=True)
 
-    for s in stores_list[:30]:
-        s_tickets = ticket_qs.filter(store=s)
-        s_total = s_tickets.count()
-        if s_total == 0:
+    breakdown_stores = list(stores_list[:30])
+    breakdown_store_ids = [s.pk for s in breakdown_stores]
+    store_stats = {
+        row['store_id']: row
+        for row in Ticket.objects.filter(
+            ticket_id__in=matched_ticket_ids, store_id__in=breakdown_store_ids
+        ).order_by().values('store_id').annotate(
+            total=Count('ticket_id'),
+            open=Count('ticket_id', filter=Q(status__status_name__iexact='open')),
+            in_progress=Count('ticket_id', filter=Q(status__status_name__iexact='in progress')),
+            location_approval=Count('ticket_id', filter=Q(status__status_name__iexact='location approval')),
+            completed=Count('ticket_id', filter=Q(status__status_name__iexact='completed')),
+        )
+    }
+    store_costs = {
+        row['responsible_store_id']: row['total']
+        for row in exclude_drafts(
+            Expense.objects.filter(responsible_store_id__in=breakdown_store_ids)
+        ).order_by().values('responsible_store_id').annotate(total=Sum('amount'))
+    }
+
+    for s in breakdown_stores:
+        stats = store_stats.get(s.pk)
+        if not stats:
             continue
-        s_open = s_tickets.filter(status__status_name__iexact='open').count()
-        s_in_prog = s_tickets.filter(status__status_name__iexact='in progress').count()
-        s_loc_appr = s_tickets.filter(status__status_name__iexact='location approval').count()
-        s_compl = s_tickets.filter(status__status_name__iexact='completed').count()
-        s_cost = float(exclude_drafts(Expense.objects.filter(responsible_store=s)).aggregate(total=Sum('amount'))['total'] or 0.0)
+        s_total = stats['total']
+        s_open = stats['open']
+        s_in_prog = stats['in_progress']
+        s_loc_appr = stats['location_approval']
+        s_compl = stats['completed']
+        s_cost = float(store_costs.get(s.pk) or 0.0)
 
         store_breakdown.append({
             'store_id': s.store_id,
@@ -390,10 +426,20 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     # Department Load Distribution
     dept_distribution = []
     depts_list = Department.objects.all()
+    dept_counts = {
+        row['department_id']: row['total']
+        for row in Ticket.objects.filter(ticket_id__in=matched_ticket_ids)
+        .order_by().values('department_id').annotate(total=Count('ticket_id'))
+    }
+    dept_costs = {
+        row['ticket__department_id']: row['total']
+        for row in exclude_drafts(Expense.objects.filter(ticket__isnull=False))
+        .order_by().values('ticket__department_id').annotate(total=Sum('amount'))
+    }
     for d in depts_list:
-        d_count = ticket_qs.filter(department=d).count()
+        d_count = dept_counts.get(d.pk, 0)
         if d_count > 0:
-            d_cost = float(exclude_drafts(Expense.objects.filter(ticket__department=d)).aggregate(total=Sum('amount'))['total'] or 0.0)
+            d_cost = float(dept_costs.get(d.pk) or 0.0)
             dept_distribution.append({
                 'department_id': d.department_id,
                 'department_name': d.department_name,
@@ -409,22 +455,8 @@ def get_dashboard_metrics(user, from_date_str=None, to_date_str=None, date_type=
     most_ticket_raised_store = stores_by_tickets[0] if stores_by_tickets else None
 
     # Location Approval Throttle Alerts (Stores with pending Location Approval tickets / reached limit)
-    throttle_alerts = []
-    from apps.stores.models import check_location_approval_throttle
-    for s in stores_list:
-        for d in depts_list:
-            t_res = check_location_approval_throttle(s, d)
-            if t_res.get('is_throttled') or t_res.get('count', 0) > 0:
-                throttle_alerts.append({
-                    'store_id': s.store_id,
-                    'store_name': s.store_name,
-                    'department_id': d.department_id,
-                    'department_name': d.department_name,
-                    'count': t_res.get('count', 0),
-                    'limit': t_res.get('limit', 0),
-                    'is_throttled': t_res.get('is_throttled', False),
-                    'pending_tickets': t_res.get('pending_tickets', [])
-                })
+    from apps.stores.models import location_approval_throttle_alerts
+    throttle_alerts = location_approval_throttle_alerts(stores_list, depts_list)
 
     # Assemble Final Dashboard Response Object
     return {

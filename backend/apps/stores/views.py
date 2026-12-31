@@ -92,7 +92,9 @@ class ManagerViewSet(viewsets.ModelViewSet):
         from django.db.models import Q
         qs = CustomUser.objects.filter(
             role__role_name__icontains='Store Manager'
-        ).select_related('role', 'managed_store').order_by('full_name')
+        ).select_related('role', 'managed_store').prefetch_related(
+            'accessible_stores__area', 'accessible_stores__manager'
+        ).order_by('full_name')
 
         store = self.request.query_params.get('store')
         if store:
@@ -151,6 +153,24 @@ def _transfer_approvers():
     return CustomUser.objects.filter(cond, is_active=True).distinct()
 
 
+def _broadcast_pending_count():
+    """Push the pending transfer count to approvers over their open WebSocket."""
+    from .models import StoreTransferRequest
+    try:
+        from asgiref.sync import async_to_sync
+        from channels.layers import get_channel_layer
+        channel_layer = get_channel_layer()
+        if not channel_layer:
+            return
+        pending = StoreTransferRequest.objects.filter(
+            status=StoreTransferRequest.Status.PENDING).count()
+        for user_id in _transfer_approvers().values_list('user_id', flat=True):
+            async_to_sync(channel_layer.group_send)(
+                f'user_{user_id}', {'type': 'transfer_request_count', 'pending': pending})
+    except Exception as err:  # live updates must never block the workflow
+        print("Failed to broadcast pending transfer count:", err)
+
+
 class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin,
                                   mixins.CreateModelMixin, viewsets.GenericViewSet):
     """
@@ -205,6 +225,7 @@ class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMix
             f"{user.full_name} requested a transfer"
             + (f" to {target}" if target else " of store access") + '.',
         )
+        _broadcast_pending_count()
         return Response(self.get_serializer(obj).data, status=http_status.HTTP_201_CREATED)
 
     @action(detail=False, methods=['get'], url_path='pending-count')
@@ -298,6 +319,7 @@ class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMix
                     f'You are no longer the manager of {target}. '
                     'Contact your administrator for your new assignment.',
                     notification_type='store_transfer_decision')
+        _broadcast_pending_count()
 
         return Response(self.get_serializer(obj).data)
 
@@ -321,6 +343,7 @@ class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMix
                 'Your store transfer request was rejected'
                 + (f': {obj.admin_remarks}' if obj.admin_remarks else '.'),
                 notification_type='store_transfer_decision')
+        _broadcast_pending_count()
         return Response(self.get_serializer(obj).data)
 
     @action(detail=True, methods=['post'])
@@ -334,6 +357,7 @@ class StoreTransferRequestViewSet(mixins.ListModelMixin, mixins.RetrieveModelMix
                 return Response({'detail': 'You can only cancel your own requests.'}, status=403)
             obj.status = StoreTransferRequest.Status.CANCELLED
             obj.save(update_fields=['status', 'updated_at'])
+        _broadcast_pending_count()
         return Response(self.get_serializer(obj).data)
 
 

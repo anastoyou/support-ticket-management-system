@@ -37,6 +37,7 @@ pillow==12.3.0
 propcache==0.5.2
 psycopg==3.3.4
 psycopg-binary==3.3.4
+psycopg-pool==3.3.4
 py-vapid==1.9.4
 pycparser==3.0
 pyOpenSSL==26.4.0

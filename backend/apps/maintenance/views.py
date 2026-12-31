@@ -18,9 +18,25 @@ from .serializers import (
     WorkLogSerializer, TicketHistorySerializer, TicketChatMessageSerializer,
     AllocationWriteSerializer, WorkLogWriteSerializer, TicketWriteSerializer,
     WorkNatureWriteSerializer, NatureWorkerWriteSerializer,
-    ComplaintIssueTypeSerializer, ComplaintSerializer, WorkerLeaveSerializer
+    ComplaintIssueTypeSerializer, ComplaintSerializer, WorkerLeaveSerializer,
+    user_lookups
 )
 from .drafts import draft_ticket_q, ensure_creator_allocated, is_record_draft
+from apps.common.pagination import UnfilteredListPagination
+
+
+class ReadPrefetchMixin:
+    """
+    Loads the relations a read serializer needs in bulk. Without this a list runs several
+    queries per row. Applied to reads only, so writes keep working on plain instances.
+    """
+    read_prefetch = ()
+
+    def filter_queryset(self, queryset):
+        queryset = super().filter_queryset(queryset)
+        if self.action in ('list', 'retrieve'):
+            queryset = queryset.prefetch_related(*self.read_prefetch)
+        return queryset
 
 
 class TicketPagination(PageNumberPagination):
@@ -60,7 +76,10 @@ class StatusViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class WorkNatureViewSet(viewsets.ModelViewSet):
+class WorkNatureViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    read_prefetch = (
+        'default_priority__department',
+    )
     queryset = WorkNature.objects.all().select_related(
         'sub_department', 'sub_department__department')
     serializer_class = WorkNatureSerializer
@@ -129,7 +148,12 @@ class WorkNatureViewSet(viewsets.ModelViewSet):
         return queryset
 
 
-class NatureWorkerViewSet(viewsets.ModelViewSet):
+class NatureWorkerViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    read_prefetch = (
+        *user_lookups('worker'),
+        'nature__sub_department__department',
+        'nature__default_priority__department',
+    )
     queryset = NatureWorker.objects.all().select_related(
         'nature',
         'nature__sub_department',
@@ -151,7 +175,19 @@ class NatureWorkerViewSet(viewsets.ModelViewSet):
         return queryset.filter(worker__active=True)
 
 
-class TicketViewSet(viewsets.ModelViewSet):
+class TicketViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    read_prefetch = (
+        'complaints',
+        'nature__sub_department__department',
+        'nature__default_priority__department',
+        'priority__department',
+        *user_lookups('allocations__worker'),
+        *user_lookups('created_by'),
+        *user_lookups('approved_by'),
+        *user_lookups('rejected_by'),
+        *user_lookups('closed_by'),
+        *user_lookups('location_approved_by'),
+    )
     queryset = Ticket.objects.all().order_by('-created_date').select_related(
         'store',
         'store__area',
@@ -582,7 +618,13 @@ class TicketViewSet(viewsets.ModelViewSet):
             {'detail': 'Tickets cannot be deleted to preserve system audit log and tracking integrity.'})
 
 
-class AllocationViewSet(viewsets.ModelViewSet):
+class AllocationViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    pagination_class = UnfilteredListPagination
+    unpaged_filters = (('ticket',),)
+    read_prefetch = (
+        'ticket__store',
+        *user_lookups('worker'),
+    )
     queryset = Allocation.objects.all().select_related('ticket', 'worker')
     serializer_class = AllocationSerializer
 
@@ -649,7 +691,17 @@ class AllocationViewSet(viewsets.ModelViewSet):
             allocation.worker.accessible_stores.add(allocation.ticket.store)
 
 
-class WorkLogViewSet(viewsets.ModelViewSet):
+class WorkLogViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    pagination_class = UnfilteredListPagination
+    unpaged_filters = (
+        ('ticket',), ('worker',), ('date',), ('work_date',),
+        ('from_date', 'to_date'), ('date_from', 'date_to'), ('start_date', 'end_date'),
+    )
+    read_prefetch = (
+        'allocation__ticket__store',
+        *user_lookups('worker'),
+        *user_lookups('allocation__worker'),
+    )
     queryset = WorkLog.objects.all().select_related('ticket', 'ticket__store', 'ticket__status',
                                                     'worker', 'allocation').prefetch_related('stores')
     serializer_class = WorkLogSerializer
@@ -1073,7 +1125,13 @@ class WorkLogViewSet(viewsets.ModelViewSet):
         })
 
 
-class TicketHistoryViewSet(viewsets.ModelViewSet):
+class TicketHistoryViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    pagination_class = UnfilteredListPagination
+    unpaged_filters = (('ticket',),)
+    read_prefetch = (
+        'ticket__store',
+        *user_lookups('changed_by'),
+    )
     queryset = TicketHistory.objects.all().select_related('ticket', 'changed_by')
     serializer_class = TicketHistorySerializer
 
@@ -1161,7 +1219,14 @@ class ComplaintIssueTypeViewSet(viewsets.ReadOnlyModelViewSet):
         return queryset
 
 
-class ComplaintViewSet(viewsets.ModelViewSet):
+class ComplaintViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    read_prefetch = (
+        'related_tickets__store',
+        'related_tickets__department',
+        'related_tickets__status',
+        *user_lookups('complainant'),
+        *user_lookups('against_user'),
+    )
     queryset = Complaint.objects.all()
     serializer_class = ComplaintSerializer
 

@@ -533,7 +533,8 @@ export const ReportsView: React.FC = () => {
         alert('Report saved successfully!');
         fetchSavedReports();
       } else {
-        alert('Failed to save report.');
+        const errData = await res.json().catch(() => ({}));
+        alert(errData.detail || 'Failed to save report.');
       }
     } catch (err) {
       alert('Error saving report.');

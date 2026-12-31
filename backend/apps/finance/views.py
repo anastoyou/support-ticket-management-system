@@ -65,6 +65,33 @@ def _require_vendor_for_credit(mark_as_credit, vendor):
         raise exceptions.ValidationError({'detail': e.messages[0] if e.messages else str(e)})
 
 
+# Everything ExpenseSerializer reads. A relation missing here costs queries per expense.
+EXPENSE_SELECT_RELATED = (
+    'worker', 'worker__role',
+    'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
+    'ticket__department', 'ticket__status',
+    'expense_type', 'expense_type__parent', 'expense_type__department',
+    'responsible_store', 'added_by', 'added_by__role',
+    'credit_assigned_to', 'credit_assigned_to__role',
+    'credit_marked_by', 'credit_marked_by__role',
+    'vendor', 'claim',
+)
+EXPENSE_PREFETCH = (
+    'receipts',
+    'worker__sub_departments',
+    'worker__preferred_collection_store__area',
+    'worker__secondary_collection_store__area',
+    'added_by__sub_departments',
+    'added_by__preferred_collection_store__area',
+    'added_by__secondary_collection_store__area',
+    'ledgers__ledger_group',
+    'claim__ledgers__ledger_group',
+    'approval_instances__step__assigned_role',
+    'approval_instances__step__assigned_users',
+    'approval_instances__action_by',
+)
+
+
 class FinancePagination(PageNumberPagination):
     page_size = 50
     page_size_query_param = 'page_size'
@@ -163,6 +190,11 @@ class FinancePagination(PageNumberPagination):
         return Response(res)
 
 
+class LedgerPagination(FinancePagination):
+    # A ledger carries all its bundles and expenses (about 0.6 MB each), so the default page is small.
+    page_size = 10
+
+
 class ExpenseTypeViewSet(viewsets.ModelViewSet):
     queryset = ExpenseType.objects.all().select_related('parent', 'department')
     serializer_class = ExpenseTypeSerializer
@@ -191,7 +223,10 @@ class ExpenseTypeViewSet(viewsets.ModelViewSet):
 
 
 class EmployeeRateViewSet(viewsets.ModelViewSet):
-    queryset = EmployeeRate.objects.all().select_related('worker', 'worker__role')
+    queryset = EmployeeRate.objects.all().select_related(
+        'worker', 'worker__role',
+        'worker__preferred_collection_store__area', 'worker__secondary_collection_store__area'
+    ).prefetch_related('worker__sub_departments')
     serializer_class = EmployeeRateSerializer
 
     def get_queryset(self):
@@ -2501,6 +2536,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
             'ticket__status'
         ).prefetch_related(
             'worker__sub_departments',
+            'worker__preferred_collection_store__area',
+            'worker__secondary_collection_store__area',
             'submitted_by__sub_departments',
             'approved_by__sub_departments',
             'ledgers__ledger_group',
@@ -4007,7 +4044,7 @@ class LedgerGroupViewSet(viewsets.ModelViewSet):
 class LedgerViewSet(viewsets.ModelViewSet):
     queryset = Ledger.objects.all()
     serializer_class = LedgerSerializer
-    pagination_class = FinancePagination
+    pagination_class = LedgerPagination
 
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:
@@ -4120,14 +4157,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(q_search).distinct()
 
         ledger_expenses_qs = Expense.objects.select_related(
-            'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-            'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor', 'claim'
-        ).prefetch_related(
-            'receipts', 'worker__sub_departments', 'ledgers',
-            'approval_instances__step__assigned_role',
-            'approval_instances__step__assigned_users',
-            'approval_instances__action_by'
-        )
+            *EXPENSE_SELECT_RELATED).prefetch_related(*EXPENSE_PREFETCH)
         if allocated_claim_ids is not None:
             ledger_expenses_qs = ledger_expenses_qs.filter(
                 claim_id__in=allocated_claim_ids)
@@ -4141,19 +4171,17 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'ticket', 'ticket__store', 'ticket__nature__sub_department__department', 'ticket__department', 'ticket__status'
         ).prefetch_related(
             'worker__sub_departments',
+            'worker__preferred_collection_store__area',
+            'worker__secondary_collection_store__area',
             'submitted_by__sub_departments',
             'approved_by__sub_departments',
             Prefetch(
                 'expenses',
+                # The bundle's expenses go through serialize_claim_expense_summary,
+                # which reads fewer relations than ExpenseSerializer.
                 queryset=Expense.objects.select_related(
-                    'worker', 'worker__role', 'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-                    'ticket__department', 'ticket__status', 'expense_type', 'expense_type__parent', 'expense_type__department', 'responsible_store', 'added_by', 'credit_assigned_to', 'credit_assigned_to__role', 'vendor', 'claim'
-                ).prefetch_related(
-                    'receipts', 'worker__sub_departments', 'ledgers',
-                    'approval_instances__step__assigned_role',
-                    'approval_instances__step__assigned_users',
-                    'approval_instances__action_by'
-                )
+                    *EXPENSE_SELECT_RELATED
+                ).prefetch_related('receipts', 'worker__sub_departments')
             ),
             'approval_instances__step__assigned_role',
             'approval_instances__step__assigned_users',
@@ -4161,6 +4189,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'ledgers__ledger_group',
             'payments',
             'payments__cash_office',
+            'payments__paid_by',
+            'payments__collected_by',
             'transfer_logs__from_cash_office',
             'transfer_logs__from_cash_officer',
             'transfer_logs__to_cash_office',
@@ -4168,6 +4198,7 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'transfer_logs__transferred_by',
             'payment_otps__cash_office',
             'payment_otps__cash_officer',
+            'payment_otps__collector',
         )
         if allocated_claim_ids is not None:
             ledger_bundles_qs = ledger_bundles_qs.filter(
@@ -4377,6 +4408,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             from django.db.models import Q
             qs = qs.filter(Q(responsible_store_id=store_id)
                            | Q(ticket__store_id=store_id))
+        qs = qs.select_related(
+            *EXPENSE_SELECT_RELATED).prefetch_related(*EXPENSE_PREFETCH)
         return Response(ExpenseSerializer(qs, many=True, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=['post'], url_path='change-group')

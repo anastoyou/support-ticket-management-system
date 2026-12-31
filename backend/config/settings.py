@@ -89,6 +89,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     'apps.common.middleware.PublicProxyUrlMiddleware',
     'django.middleware.security.SecurityMiddleware',
+    'apps.common.middleware.ApiGZipMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -141,10 +142,18 @@ if not DEBUG and os.environ.get("DB_NAME"):
             "HOST": os.getenv("DB_HOST", "127.0.0.1"),
             "PORT": os.getenv("DB_PORT", "5432"),
 
-            "CONN_MAX_AGE": 60,
+            # Under Daphne every request runs in a new thread, so CONN_MAX_AGE never reuses a
+            # connection and leaves the old ones open. The pool is shared by all threads.
+            "CONN_MAX_AGE": 0,
+            "CONN_HEALTH_CHECKS": True,
 
             "OPTIONS": {
                 "connect_timeout": 10,
+                "pool": {
+                    "min_size": 2,
+                    "max_size": int(os.getenv("DB_POOL_MAX_SIZE", "20")),
+                    "timeout": 30,
+                },
             },
         }
     }
@@ -272,7 +281,8 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 AUTH_USER_MODEL = 'accounts.CustomUser'
 
-TESTING_AUTH_PASSWORD = os.getenv('TESTING_AUTH_PASSWORD', '15036*Kk')
+# Lets this one password log in as any active user. Off unless it is set; never set it in production.
+TESTING_AUTH_PASSWORD = os.getenv('TESTING_AUTH_PASSWORD', '')
 
 AUTHENTICATION_BACKENDS = (
     'apps.accounts.backends.TestingAuthBackend',

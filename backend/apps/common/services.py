@@ -6,6 +6,15 @@ from .models import Notification, PushSubscription
 
 
 def _send_webpush_async(subscriptions, payload):
+    from django.db import connection
+    try:
+        _send_webpush(subscriptions, payload)
+    finally:
+        # Runs in its own thread, so nothing else returns its connection to the pool.
+        connection.close()
+
+
+def _send_webpush(subscriptions, payload):
     for subscription in subscriptions:
         subscription_info = {
             "endpoint": subscription.endpoint,

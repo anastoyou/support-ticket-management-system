@@ -413,8 +413,8 @@ class TestingAuthBackendTests(APITestCase):
         from django.contrib.auth import authenticate
         from django.test import override_settings
 
-        with override_settings(TESTING_AUTH_PASSWORD="15036*Kk"):
-            user = authenticate(username="99111", password="15036*Kk")
+        with override_settings(TESTING_AUTH_PASSWORD="dummy-testing-password"):
+            user = authenticate(username="99111", password="dummy-testing-password")
             self.assertEqual(user, self.user)
 
             # Real password still works via ModelBackend fallback
@@ -425,26 +425,39 @@ class TestingAuthBackendTests(APITestCase):
             self.assertIsNone(authenticate(username="99111", password="wrong"))
 
             # Unknown user fails even with testing password
-            self.assertIsNone(authenticate(username="nonexistent", password="15036*Kk"))
+            self.assertIsNone(authenticate(username="nonexistent", password="dummy-testing-password"))
 
     def test_authenticate_disabled_when_setting_empty(self):
         from django.contrib.auth import authenticate
         from django.test import override_settings
 
         with override_settings(TESTING_AUTH_PASSWORD=""):
-            self.assertIsNone(authenticate(username="99111", password="15036*Kk"))
+            self.assertIsNone(authenticate(username="99111", password="dummy-testing-password"))
             self.assertEqual(
                 authenticate(username="99111", password="real-password-123"),
                 self.user,
             )
 
+    def test_login_endpoint_refuses_when_setting_empty(self):
+        from django.test import override_settings
+
+        with override_settings(TESTING_AUTH_PASSWORD=""):
+            for password in ("dummy-testing-password", ""):
+                res = self.client.post(
+                    reverse("login"),
+                    {"employee_no": "99111", "password": password},
+                    format="json",
+                )
+                self.assertGreaterEqual(res.status_code, 400)
+                self.assertNotIn("token", res.data)
+
     def test_login_endpoint_accepts_testing_password(self):
         from django.test import override_settings
 
-        with override_settings(TESTING_AUTH_PASSWORD="15036*Kk"):
+        with override_settings(TESTING_AUTH_PASSWORD="dummy-testing-password"):
             res = self.client.post(
                 reverse("login"),
-                {"employee_no": "99111", "password": "15036*Kk"},
+                {"employee_no": "99111", "password": "dummy-testing-password"},
                 format="json",
             )
             self.assertEqual(res.status_code, status.HTTP_200_OK)

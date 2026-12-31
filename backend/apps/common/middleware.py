@@ -2,6 +2,7 @@ import threading
 import time
 from urllib.parse import urlparse
 from django.conf import settings
+from django.middleware.gzip import GZipMiddleware
 
 _thread_locals = threading.local()
 
@@ -40,6 +41,20 @@ class PublicProxyUrlMiddleware:
                 request.META['HTTP_X_FORWARDED_PROTO'] = self.scheme
                 request.META['wsgi.url_scheme'] = self.scheme
         return self.get_response(request)
+
+
+class ApiGZipMiddleware(GZipMiddleware):
+    """
+    Compress JSON and HTML responses. Django's own middleware would also compress uploaded
+    photos, videos and event streams, which costs CPU and gains nothing.
+    """
+    COMPRESSIBLE = ('application/json', 'text/html')
+
+    def process_response(self, request, response):
+        content_type = response.headers.get('Content-Type', '').lower()
+        if response.streaming or not content_type.startswith(self.COMPRESSIBLE):
+            return response
+        return super().process_response(request, response)
 
 
 def get_current_request():

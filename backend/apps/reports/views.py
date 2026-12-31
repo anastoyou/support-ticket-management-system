@@ -2,8 +2,10 @@
 Views for Reports App.
 """
 
+from django.db.models import Q
 from django.http import HttpResponse
 from rest_framework import viewsets, status, permissions
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
 
@@ -62,14 +64,20 @@ class ReportDefinitionViewSet(viewsets.ModelViewSet):
         if user.is_superuser:
             return ReportDefinition.objects.all()
 
-        role_name = user.role.role_name if user.role else ''
-        return ReportDefinition.objects.filter(
-            created_by=user
-        ) | ReportDefinition.objects.filter(
-            is_public=True
-        ) | ReportDefinition.objects.filter(
-            shared_roles__contains=[role_name]
-        ).distinct()
+        visible = Q(created_by=user) | Q(is_public=True)
+        if user.role:
+            # Matched here, not with shared_roles__contains, which SQLite does not support.
+            shared = ReportDefinition.objects.filter(
+                shared_roles__isnull=False).values_list('pk', 'shared_roles')
+            visible |= Q(pk__in=[
+                pk for pk, roles in shared if user.role.role_name in (roles or [])])
+        return ReportDefinition.objects.filter(visible)
+
+    def _check_can_change(self, report):
+        """Seeing a public or shared report does not allow changing it for everyone."""
+        user = self.request.user
+        if not user.is_superuser and report.created_by_id != user.pk:
+            raise PermissionDenied('Only the person who created this report can change it.')
 
     def _sanitize_definition(self, definition):
         if not isinstance(definition, dict):
@@ -93,8 +101,13 @@ class ReportDefinitionViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user, definition=definition)
 
     def perform_update(self, serializer):
+        self._check_can_change(serializer.instance)
         definition = self._sanitize_definition(serializer.validated_data.get('definition', {}))
         serializer.save(updated_by=self.request.user, definition=definition)
+
+    def perform_destroy(self, instance):
+        self._check_can_change(instance)
+        instance.delete()
 
     @action(detail=True, methods=['post'])
     def duplicate(self, request, pk=None):
@@ -243,7 +256,7 @@ def export_report(request):
 @permission_classes([permissions.IsAuthenticated])
 def generation_logs(request):
     """List generation logs for audit/history."""
-    logs = ReportGenerationLog.objects.all()[:100]
+    logs = ReportGenerationLog.objects.select_related('generated_by')[:100]
     serializer = ReportGenerationLogSerializer(logs, many=True)
     return Response(serializer.data)
 

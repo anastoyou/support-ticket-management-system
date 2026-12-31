@@ -161,12 +161,10 @@ class CustomUserViewSet(viewsets.ModelViewSet):
         if not user or user.is_anonymous:
             return CustomUser.objects.none()
 
-        if user.is_superuser:
-            return CustomUser.objects.all()
-
         role_name = (user.role.role_name.lower() if hasattr(user, 'role') and user.role else '')
         user_groups_lower = set(g.name.lower() for g in user.groups.all())
         can_view_all = (
+            user.is_superuser or
             user.has_perm('maintenance.view_all_department_tickets') or
             user.has_perm('maintenance.create_ticket_all_departments') or
             'administrator' in user_groups_lower or

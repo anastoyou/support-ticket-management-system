@@ -11,11 +11,16 @@ class RoleSerializer(serializers.ModelSerializer):
 
     def get_permissions(self, obj):
         from django.contrib.auth.models import Group
-        try:
-            group = Group.objects.get(name=obj.role_name)
-            return list(group.permissions.values_list('codename', flat=True))
-        except Group.DoesNotExist:
-            return []
+        # A list repeats the same few roles on every row, so look each one up once per response.
+        cache = self.context.setdefault('_role_permissions', {})
+        if obj.role_name not in cache:
+            try:
+                group = Group.objects.get(name=obj.role_name)
+                cache[obj.role_name] = list(
+                    group.permissions.values_list('codename', flat=True))
+            except Group.DoesNotExist:
+                cache[obj.role_name] = []
+        return cache[obj.role_name]
 
 
 def ensure_office_admin_default_nature(user, department_id=None):
@@ -632,8 +637,15 @@ class CustomUserSerializer(serializers.ModelSerializer):
                 store_cache[store.pk] = StoreSerializer(store).data
             accessible_stores.append(store_cache[store.pk])
         representation['accessible_stores'] = accessible_stores
-        representation['sub_departments'] = SubDepartmentSerializer(
-            instance.sub_departments.all(), many=True).data
+        sub_department_cache = self.context.setdefault(
+            '_sub_department_representations', {})
+        sub_departments = []
+        for sub_department in instance.sub_departments.all():
+            if sub_department.pk not in sub_department_cache:
+                sub_department_cache[sub_department.pk] = SubDepartmentSerializer(
+                    sub_department).data
+            sub_departments.append(sub_department_cache[sub_department.pk])
+        representation['sub_departments'] = sub_departments
 
         sig_url = None
         if getattr(instance, 'signature', None):
@@ -707,10 +719,13 @@ class CustomUserSerializer(serializers.ModelSerializer):
         ]
 
         # Add skills
-        representation['skills'] = WorkNatureSerializer(
-            [sn.nature for sn in instance.skilled_natures.all()],
-            many=True
-        ).data
+        nature_cache = self.context.setdefault('_nature_representations', {})
+        skills = []
+        for skill in instance.skilled_natures.all():
+            if skill.nature_id not in nature_cache:
+                nature_cache[skill.nature_id] = WorkNatureSerializer(skill.nature).data
+            skills.append(nature_cache[skill.nature_id])
+        representation['skills'] = skills
 
         # Add managed store details if exists
         managed_store = getattr(instance, 'managed_store', None)

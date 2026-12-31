@@ -1618,25 +1618,22 @@ export const StoresView: React.FC = () => {
 
                       <div>
                         <label className="block text-xs font-semibold text-outline mb-1">New Store / Location</label>
-                        <select
+                        <SearchableSelect
                           value={managerForm.store_id}
-                          onChange={e => {
-                            setManagerForm({ ...managerForm, store_id: e.target.value });
+                          onChange={val => {
+                            setManagerForm({ ...managerForm, store_id: val });
                             setConflictAction('swap');
                             setConflictReassignStoreId('');
                           }}
-                          className="w-full text-xs bg-surface dark:bg-dark-surface border border-outline-variant p-2.5 rounded outline-none focus:border-primary text-on-surface dark:text-dark-on-surface"
-                        >
-                          <option value="">No Store Assigned (Unassigned)</option>
-                          {extraData.map((s: any) => {
-                            const mgrName = s.manager?.full_name ? ` (Managed by ${s.manager.full_name})` : ' (Unmanaged)';
-                            return (
-                              <option key={s.store_id} value={s.store_id}>
-                                {s.store_id} -{s.store_name}{mgrName}
-                              </option>
-                            );
-                          })}
-                        </select>
+                          placeholder="No Store Assigned (Unassigned)"
+                          options={[
+                            { value: '', label: 'No Store Assigned (Unassigned)' },
+                            ...extraData.map((s: any) => ({
+                              value: s.store_id,
+                              label: `${s.store_id} - ${s.store_name}${s.manager?.full_name ? ` (Managed by ${s.manager.full_name})` : ' (Unmanaged)'}`
+                            }))
+                          ]}
+                        />
                       </div>
                     </Can>
                     <div>

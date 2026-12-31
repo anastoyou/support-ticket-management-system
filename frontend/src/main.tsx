@@ -40,6 +40,16 @@ document.addEventListener('keydown', event => {
   }
 });
 
+// A tab left open across a deployment can ask for a page file that no longer exists.
+// Reload once to pick up the new version; if it fails again soon after, show the error.
+window.addEventListener('vite:preloadError', (event) => {
+  const lastReload = Number(sessionStorage.getItem('chunk-reload-at') || 0);
+  if (Date.now() - lastReload < 30_000) return;
+  sessionStorage.setItem('chunk-reload-at', String(Date.now()));
+  event.preventDefault();
+  window.location.reload();
+});
+
 import { registerSW } from 'virtual:pwa-register'
 
   // Store the native PWA install prompt
