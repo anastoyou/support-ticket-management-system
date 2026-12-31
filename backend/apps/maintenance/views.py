@@ -176,8 +176,13 @@ class NatureWorkerViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
 
 
 class TicketViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
+    # Loaded separately, not joined: Postgres plans a query again on every request, and with
+    # many joins planning takes far longer than running it.
     read_prefetch = (
         'complaints',
+        'store__area',
+        'store__manager',
+        'department',
         'nature__sub_department__department',
         'nature__default_priority__department',
         'priority__department',
@@ -189,20 +194,13 @@ class TicketViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
         *user_lookups('location_approved_by'),
     )
     queryset = Ticket.objects.all().order_by('-created_date').select_related(
-        'store',
-        'store__area',
-        'store__manager',
-        'department',
-        'nature',
-        'nature__sub_department',
-        'priority',
-        'status',
-        'created_by'
+        'status'
     ).prefetch_related(
         'allocations',
         'allocations__worker',
-        Prefetch('history', queryset=TicketHistory.objects.order_by(
-            '-changed_date'), to_attr='cached_history')
+        # Only the date of the latest change is read, for age_days.
+        Prefetch('history', queryset=TicketHistory.objects.only(
+            'ticket_id', 'changed_date').order_by('-changed_date'), to_attr='cached_history')
     )
     serializer_class = TicketSerializer
     pagination_class = TicketPagination
@@ -355,7 +353,6 @@ class TicketViewSet(ReadPrefetchMixin, viewsets.ModelViewSet):
 
         # Emergency jobs: Open, unapproved, creator auto-assigned when raising it.
         if (params.get('emergency') or '').strip().lower() in ('1', 'true', 'yes'):
-            from django.db.models import F
             from .drafts import AUTO_ALLOCATION_REMARK
             queryset = queryset.filter(
                 approved_by__isnull=True,

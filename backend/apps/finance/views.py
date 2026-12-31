@@ -4512,46 +4512,42 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         """
         Load everything ApprovalInstanceSerializer reads in bulk. Any relation missing
         here costs a query per row, and a slow list can exceed the IIS proxy timeout.
+        Few joins on purpose: see the note above _user_summary_lookups.
         """
-        history = ApprovalInstance.objects.select_related(
-            'step', 'step__assigned_role', 'action_by').prefetch_related('step__assigned_users')
-        ticket_summary = (
-            'ticket__store', 'ticket__department', 'ticket__status',
-            'ticket__nature__sub_department__department')
-        user_summary = (
-            'role', 'sub_departments',
-            'preferred_collection_store__area', 'secondary_collection_store__area')
-        ledger_lookups = [
-            f'{path}__{field}'
-            for path in ('ledger__bundles', 'ledger__bundles__expenses', 'ledger__expenses')
-            for field in ticket_summary + tuple(f'worker__{f}' for f in user_summary)
-        ] + [
-            f'{path}__added_by__{field}'
-            for path in ('ledger__bundles__expenses', 'ledger__expenses')
-            for field in user_summary
-        ]
-        return queryset.select_related(
-            'step', 'step__workflow', 'step__assigned_role', 'action_by', 'action_by__role',
-            'claim', 'claim__worker', 'claim__ticket', 'claim__ticket__store',
-            'ledger', 'ledger__ledger_group', 'ledger__store',
-            'expense', 'expense__worker', 'expense__ticket', 'expense__ticket__store', 'expense__expense_type', 'expense__responsible_store'
-        ).prefetch_related(
+        history = ApprovalInstance.objects.prefetch_related(
+            'step__assigned_role', 'step__assigned_users', 'action_by')
+        # A fixed order: a bundle without its own ticket shows the ticket of its first expense.
+        expenses = Expense.objects.select_related(
+            'expense_type', 'responsible_store').order_by('expense_id')
+        ledger_expenses = expenses.prefetch_related(
+            'receipts',
+            *_user_summary_lookups('worker'),
+            *_user_summary_lookups('added_by'),
+            *TICKET_SUMMARY_LOOKUPS,
+        )
+        ledger_bundles = WorkerClaim.objects.prefetch_related(
+            *_user_summary_lookups('worker'),
+            *TICKET_SUMMARY_LOOKUPS,
+            Prefetch('expenses', queryset=ledger_expenses),
+        ).order_by('claim_id')
+        return queryset.prefetch_related(
+            'action_by',
+            'step__assigned_role',
             'step__assigned_users',
             'step__workflow__steps__assigned_role',
             'step__workflow__steps__assigned_users',
-            'claim__expenses__receipts',
-            'claim__expenses__expense_type',
-            'claim__expenses__ticket__store',
-            'claim__expenses__responsible_store',
-            'claim__expenses__worker',
-            'ledger__bundles__expenses__receipts',
-            'ledger__bundles__expenses__expense_type',
-            'ledger__bundles__expenses__responsible_store',
-            'ledger__expenses__receipts',
-            'ledger__expenses__expense_type',
-            'ledger__expenses__responsible_store',
-            *ledger_lookups,
+            'claim__worker',
+            'claim__ticket__store',
+            Prefetch('claim__expenses', queryset=expenses.prefetch_related(
+                'receipts', 'ticket__store')),
+            'ledger__store',
+            Prefetch('ledger__bundles', queryset=ledger_bundles),
+            Prefetch('ledger__expenses', queryset=ledger_expenses),
+            'expense__worker',
+            'expense__expense_type',
+            'expense__responsible_store',
             'expense__receipts',
+            'expense__ticket__store',
             'expense__ticket__attachments',
             Prefetch('claim__approval_instances', queryset=history),
             Prefetch('ledger__approval_instances', queryset=history),

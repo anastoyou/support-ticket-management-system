@@ -15,7 +15,8 @@ from apps.accounts.models import CustomUser, Role
 from apps.common.middleware import ApiGZipMiddleware
 from apps.common.models import Media, MediaCategory
 from apps.finance.models import (
-    Expense, ExpenseType, Ledger, LedgerGroup, Reconciliation, WorkerClaim,
+    ApprovalInstance, ApprovalStep, ApprovalWorkflow, Expense, ExpenseType, Ledger, LedgerGroup,
+    Reconciliation, WorkerClaim,
 )
 from apps.maintenance.models import (
     Allocation, Priority, Status, Ticket, WorkLog, WorkNature,
@@ -140,7 +141,7 @@ class ListQueryCountTests(TestCase):
             self.assertNotIn(b'password', response.content)
             self.assertNotIn(worker.password.encode(), response.content)
 
-    def test_finance_queries_do_not_join_many_tables(self):
+    def test_queries_do_not_join_many_tables(self):
         """
         Postgres plans a query on every request and the time explodes with the number of
         joins: one expense took 0.76 s on the live server, nearly all of it planning.
@@ -160,10 +161,20 @@ class ListQueryCountTests(TestCase):
         ledger = Ledger.objects.create(ledger_group=group, created_by=self.admin)
         ledger.bundles.add(claim)
         ledger.expenses.add(expenses[0])
+        workflow = ApprovalWorkflow.objects.create(
+            name='Perf Flow', entity_type='Bundle', is_active=False)
+        step = ApprovalStep.objects.create(workflow=workflow, step_order=1, step_name='Perf Step')
+        approvals = [
+            ApprovalInstance.objects.create(step=step, **target)
+            for target in ({'claim': claim}, {'ledger': ledger}, {'expense': expenses[1]})
+        ]
 
         client = APIClient()
         client.force_authenticate(self.admin)
         for url in (
+                '/api/finance/approvals/?page_size=all',
+                *(f'/api/finance/approvals/{a.pk}/' for a in approvals),
+                '/api/maintenance/ticket/', f'/api/maintenance/ticket/{ticket.pk}/',
                 '/api/finance/expense/', f'/api/finance/expense/{expenses[0].pk}/',
                 '/api/finance/claim/', f'/api/finance/claim/{claim.pk}/',
                 '/api/finance/ledgers/', f'/api/finance/ledgers/{ledger.pk}/',
@@ -174,6 +185,19 @@ class ListQueryCountTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(response.json())
                 self.assertLessEqual(max(q['sql'].count(' JOIN ') for q in queries), 8)
+
+    def test_tickets_can_be_filtered_by_approved_date(self):
+        """A local import of F inside get_queryset once made this filter a server error."""
+        Ticket.objects.filter(work_order_no='PERF-1').update(approved_date='2026-01-15T10:00:00Z')
+        client = APIClient()
+        client.force_authenticate(self.admin)
+        for dates in ('from_date=2026-01-01&to_date=2026-01-31', 'from_date=2026-01-01',
+                      'to_date=2026-01-31'):
+            with self.subTest(dates=dates):
+                response = client.get(f'/api/maintenance/ticket/?date_type=approved&{dates}')
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    [t['work_order_no'] for t in response.json()['results']], ['PERF-1'])
 
     def test_superuser_can_search_users(self):
         client = APIClient()

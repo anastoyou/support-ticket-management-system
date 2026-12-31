@@ -1364,6 +1364,14 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
         return []
 
     def get_target_summary(self, obj):
+        """Every step of one target shows the same summary, so it is built once per response."""
+        cache = self.context.setdefault('_target_summary_cache', {})
+        key = (obj.claim_id, obj.ledger_id, obj.expense_id)
+        if key not in cache:
+            cache[key] = self._build_target_summary(obj)
+        return cache[key]
+
+    def _build_target_summary(self, obj):
         if obj.claim:
             claim_expenses = list(obj.claim.expenses.all())
             first_exp = claim_expenses[0] if claim_expenses else None
