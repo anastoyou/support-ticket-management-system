@@ -14,7 +14,9 @@ from rest_framework.test import APIClient
 from apps.accounts.models import CustomUser, Role
 from apps.common.middleware import ApiGZipMiddleware
 from apps.common.models import Media, MediaCategory
-from apps.finance.models import Reconciliation
+from apps.finance.models import (
+    Expense, ExpenseType, Ledger, LedgerGroup, Reconciliation, WorkerClaim,
+)
 from apps.maintenance.models import (
     Allocation, Priority, Status, Ticket, WorkLog, WorkNature,
 )
@@ -137,6 +139,41 @@ class ListQueryCountTests(TestCase):
         for response in (media, reconciliation):
             self.assertNotIn(b'password', response.content)
             self.assertNotIn(worker.password.encode(), response.content)
+
+    def test_finance_queries_do_not_join_many_tables(self):
+        """
+        Postgres plans a query on every request and the time explodes with the number of
+        joins: one expense took 0.76 s on the live server, nearly all of it planning.
+        """
+        ticket = Ticket.objects.get(work_order_no='PERF-1')
+        worker = ticket.created_by
+        expense_type = ExpenseType.objects.create(
+            department=self.department, expense_name='Perf Type')
+        claim = WorkerClaim.objects.create(worker=worker, status='Approved')
+        expenses = [
+            Expense.objects.create(
+                ticket=ticket, worker=worker, added_by=self.admin, expense_type=expense_type,
+                amount=1, expense_date='2026-01-01', approved=True, **extra)
+            for extra in ({'claim': claim, 'is_claimed': True}, {})
+        ]
+        group = LedgerGroup.objects.create(group_name='Perf Group', created_by=self.admin)
+        ledger = Ledger.objects.create(ledger_group=group, created_by=self.admin)
+        ledger.bundles.add(claim)
+        ledger.expenses.add(expenses[0])
+
+        client = APIClient()
+        client.force_authenticate(self.admin)
+        for url in (
+                '/api/finance/expense/', f'/api/finance/expense/{expenses[0].pk}/',
+                '/api/finance/claim/', f'/api/finance/claim/{claim.pk}/',
+                '/api/finance/ledgers/', f'/api/finance/ledgers/{ledger.pk}/',
+                '/api/finance/ledgers/available-approved-expenses/'):
+            with self.subTest(url=url):
+                with CaptureQueriesContext(connection) as queries:
+                    response = client.get(url)
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json())
+                self.assertLessEqual(max(q['sql'].count(' JOIN ') for q in queries), 8)
 
     def test_superuser_can_search_users(self):
         client = APIClient()

@@ -65,30 +65,83 @@ def _require_vendor_for_credit(mark_as_credit, vendor):
         raise exceptions.ValidationError({'detail': e.messages[0] if e.messages else str(e)})
 
 
-# Everything ExpenseSerializer reads. A relation missing here costs queries per expense.
-EXPENSE_SELECT_RELATED = (
-    'worker', 'worker__role',
-    'ticket', 'ticket__store', 'ticket__nature__sub_department__department',
-    'ticket__department', 'ticket__status',
-    'expense_type', 'expense_type__parent', 'expense_type__department',
-    'responsible_store', 'added_by', 'added_by__role',
-    'credit_assigned_to', 'credit_assigned_to__role',
-    'credit_marked_by', 'credit_marked_by__role',
-    'vendor', 'claim',
+# What the serializers read, loaded in bulk: a relation missing here costs queries per row.
+#
+# Keep the joins (select_related) few. Postgres plans a query again on every request, and the
+# time grows steeply with the number of joins: at 20 joins, planning took over 100 ms for a
+# query that ran in 1 ms. Loading a relation with prefetch_related costs about 1 ms, and a
+# worker or ticket shared by many rows is built only once.
+def _user_summary_lookups(path):
+    """Everything serialize_user_summary reads from the user at `path`."""
+    return (
+        f'{path}__role',
+        f'{path}__sub_departments',
+        f'{path}__preferred_collection_store__area',
+        f'{path}__secondary_collection_store__area',
+    )
+
+
+# Everything serialize_ticket_summary reads.
+TICKET_SUMMARY_LOOKUPS = (
+    'ticket__store', 'ticket__department', 'ticket__status',
+    'ticket__nature__sub_department__department',
 )
+
+# Everything ExpenseSerializer reads.
+EXPENSE_SELECT_RELATED = ('expense_type', 'responsible_store', 'vendor', 'claim')
 EXPENSE_PREFETCH = (
     'receipts',
-    'worker__sub_departments',
-    'worker__preferred_collection_store__area',
-    'worker__secondary_collection_store__area',
-    'added_by__sub_departments',
-    'added_by__preferred_collection_store__area',
-    'added_by__secondary_collection_store__area',
+    *_user_summary_lookups('worker'),
+    *_user_summary_lookups('added_by'),
+    *_user_summary_lookups('credit_assigned_to'),
+    *_user_summary_lookups('credit_marked_by'),
+    *TICKET_SUMMARY_LOOKUPS,
+    'expense_type__parent',
+    'expense_type__department',
     'ledgers__ledger_group',
     'claim__ledgers__ledger_group',
     'approval_instances__step__assigned_role',
     'approval_instances__step__assigned_users',
     'approval_instances__action_by',
+)
+
+# Everything WorkerClaimSerializer reads.
+CLAIM_SELECT_RELATED = ('assigned_cash_office', 'assigned_cash_office__area')
+CLAIM_PREFETCH = (
+    *_user_summary_lookups('worker'),
+    *_user_summary_lookups('approved_by'),
+    *_user_summary_lookups('assigned_cash_officer'),
+    *_user_summary_lookups('last_transferred_by'),
+    *TICKET_SUMMARY_LOOKUPS,
+    # The bundle's expenses go through serialize_claim_expense_summary, which reads fewer
+    # relations than ExpenseSerializer. They need a fixed order: a bundle without its own
+    # ticket shows the ticket of its first expense.
+    Prefetch(
+        'expenses',
+        queryset=Expense.objects.select_related(
+            'expense_type', 'responsible_store', 'vendor'
+        ).prefetch_related(
+            'receipts',
+            *_user_summary_lookups('worker'),
+            *_user_summary_lookups('credit_assigned_to'),
+            *TICKET_SUMMARY_LOOKUPS,
+        ).order_by('expense_id')
+    ),
+    'approval_instances__step__assigned_role',
+    'approval_instances__step__assigned_users',
+    'approval_instances__action_by',
+    'ledgers__ledger_group',
+    'payments__cash_office',
+    'payments__paid_by',
+    'payments__collected_by',
+    'transfer_logs__from_cash_office__area',
+    'transfer_logs__from_cash_officer',
+    'transfer_logs__to_cash_office__area',
+    'transfer_logs__to_cash_officer',
+    'transfer_logs__transferred_by',
+    'payment_otps__cash_office__area',
+    'payment_otps__cash_officer',
+    'payment_otps__collector',
 )
 
 
@@ -288,8 +341,7 @@ class VendorViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.Cre
 
 
 class ExpenseViewSet(viewsets.ModelViewSet):
-    queryset = Expense.objects.all().order_by('-expense_date', '-expense_id').select_related('worker',
-                                                                                             'worker__role').prefetch_related('worker__sub_departments')
+    queryset = Expense.objects.all().order_by('-expense_date', '-expense_id')
     serializer_class = ExpenseSerializer
     pagination_class = FinancePagination
 
@@ -715,35 +767,8 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         elif '-expense_id' not in order_by_fields and 'expense_id' not in order_by_fields:
             order_by_fields.append('-expense_id')
 
-        return queryset.select_related(
-            'worker',
-            'worker__role',
-            'ticket',
-            'ticket__store',
-            'ticket__nature__sub_department__department',
-            'ticket__department',
-            'ticket__status',
-            'expense_type',
-            'expense_type__parent',
-            'expense_type__department',
-            'responsible_store',
-            'added_by',
-            'credit_assigned_to',
-            'credit_assigned_to__role',
-            'credit_marked_by',
-            'credit_marked_by__role',
-            'vendor',
-            'claim'
-        ).prefetch_related(
-            'receipts',
-            'ledgers',
-            'ledgers__ledger_group',
-            'claim__ledgers',
-            'claim__ledgers__ledger_group',
-            'approval_instances__step__assigned_role',
-            'approval_instances__step__assigned_users',
-            'approval_instances__action_by'
-        ).order_by(*order_by_fields).distinct()
+        return queryset.select_related(*EXPENSE_SELECT_RELATED).prefetch_related(
+            *EXPENSE_PREFETCH).order_by(*order_by_fields).distinct()
 
     def perform_create(self, serializer):
         user = self.request.user
@@ -2514,79 +2539,8 @@ class WorkerClaimViewSet(viewsets.ModelViewSet):
         else:
             order_fields = ['-claim_date', '-claim_id']
 
-        return queryset.select_related(
-            'worker',
-            'worker__role',
-            'worker__preferred_collection_store',
-            'worker__secondary_collection_store',
-            'submitted_by',
-            'submitted_by__role',
-            'approved_by',
-            'approved_by__role',
-            'assigned_cash_office',
-            'assigned_cash_office__area',
-            'assigned_cash_officer',
-            'assigned_cash_officer__role',
-            'last_transferred_by',
-            'last_transferred_by__role',
-            'ticket',
-            'ticket__store',
-            'ticket__nature__sub_department__department',
-            'ticket__department',
-            'ticket__status'
-        ).prefetch_related(
-            'worker__sub_departments',
-            'worker__preferred_collection_store__area',
-            'worker__secondary_collection_store__area',
-            'submitted_by__sub_departments',
-            'approved_by__sub_departments',
-            'ledgers__ledger_group',
-            'payments',
-            'payments__cash_office',
-            'payments__paid_by',
-            'payments__collected_by',
-            'transfer_logs__from_cash_office',
-            'transfer_logs__from_cash_officer',
-            'transfer_logs__to_cash_office',
-            'transfer_logs__to_cash_officer',
-            'transfer_logs__transferred_by',
-            'payment_otps__cash_office',
-            'payment_otps__cash_officer',
-            'payment_otps__collector',
-            Prefetch(
-                'expenses',
-                queryset=Expense.objects.select_related(
-                    'worker',
-                    'worker__role',
-                    'ticket',
-                    'ticket__store',
-                    'ticket__nature__sub_department__department',
-                    'ticket__department',
-                    'ticket__status',
-                    'expense_type',
-                    'expense_type__parent',
-                    'expense_type__department',
-                    'responsible_store',
-                    'added_by',
-                    'credit_assigned_to',
-                    'credit_assigned_to__role',
-                    'credit_marked_by',
-                    'vendor',
-                    'claim'
-                ).prefetch_related(
-                    'receipts',
-                    'worker__sub_departments',
-                    'ledgers',
-                    'approval_instances__step__assigned_role',
-                    'approval_instances__step__assigned_users',
-                    'approval_instances__action_by'
-                )
-
-            ),
-            'approval_instances__step__assigned_role',
-            'approval_instances__step__assigned_users',
-            'approval_instances__action_by'
-        ).order_by(*order_fields)
+        return queryset.select_related(*CLAIM_SELECT_RELATED).prefetch_related(
+            *CLAIM_PREFETCH).order_by(*order_fields)
 
     @action(detail=False, methods=['get'], url_path='unclaimed-workers')
     def unclaimed_workers(self, request):
@@ -4156,50 +4110,16 @@ class LedgerViewSet(viewsets.ModelViewSet):
                 )
             queryset = queryset.filter(q_search).distinct()
 
+        # Same order as get_optimized_ledger_queryset.
         ledger_expenses_qs = Expense.objects.select_related(
-            *EXPENSE_SELECT_RELATED).prefetch_related(*EXPENSE_PREFETCH)
+            *EXPENSE_SELECT_RELATED).prefetch_related(*EXPENSE_PREFETCH).order_by(
+                F('claim_id').asc(nulls_last=True), 'expense_id')
         if allocated_claim_ids is not None:
             ledger_expenses_qs = ledger_expenses_qs.filter(
                 claim_id__in=allocated_claim_ids)
 
         ledger_bundles_qs = WorkerClaim.objects.select_related(
-            'worker', 'worker__role', 'worker__preferred_collection_store', 'worker__secondary_collection_store',
-            'submitted_by', 'submitted_by__role', 'approved_by', 'approved_by__role',
-            'assigned_cash_office', 'assigned_cash_office__area',
-            'assigned_cash_officer', 'assigned_cash_officer__role',
-            'last_transferred_by',
-            'ticket', 'ticket__store', 'ticket__nature__sub_department__department', 'ticket__department', 'ticket__status'
-        ).prefetch_related(
-            'worker__sub_departments',
-            'worker__preferred_collection_store__area',
-            'worker__secondary_collection_store__area',
-            'submitted_by__sub_departments',
-            'approved_by__sub_departments',
-            Prefetch(
-                'expenses',
-                # The bundle's expenses go through serialize_claim_expense_summary,
-                # which reads fewer relations than ExpenseSerializer.
-                queryset=Expense.objects.select_related(
-                    *EXPENSE_SELECT_RELATED
-                ).prefetch_related('receipts', 'worker__sub_departments')
-            ),
-            'approval_instances__step__assigned_role',
-            'approval_instances__step__assigned_users',
-            'approval_instances__action_by',
-            'ledgers__ledger_group',
-            'payments',
-            'payments__cash_office',
-            'payments__paid_by',
-            'payments__collected_by',
-            'transfer_logs__from_cash_office',
-            'transfer_logs__from_cash_officer',
-            'transfer_logs__to_cash_office',
-            'transfer_logs__to_cash_officer',
-            'transfer_logs__transferred_by',
-            'payment_otps__cash_office',
-            'payment_otps__cash_officer',
-            'payment_otps__collector',
-        )
+            *CLAIM_SELECT_RELATED).prefetch_related(*CLAIM_PREFETCH).order_by('claim_id')
         if allocated_claim_ids is not None:
             ledger_bundles_qs = ledger_bundles_qs.filter(
                 claim_id__in=allocated_claim_ids)
@@ -4214,6 +4134,8 @@ class LedgerViewSet(viewsets.ModelViewSet):
             'store'
         ).prefetch_related(
             'created_by__sub_departments',
+            'ledger_group__paid_by',
+            'ledger_group__ledgers',
             Prefetch('expenses', queryset=ledger_expenses_qs),
             Prefetch('bundles', queryset=ledger_bundles_qs),
 
