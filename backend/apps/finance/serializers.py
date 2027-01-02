@@ -1368,8 +1368,48 @@ class ApprovalInstanceSerializer(serializers.ModelSerializer):
         cache = self.context.setdefault('_target_summary_cache', {})
         key = (obj.claim_id, obj.ledger_id, obj.expense_id)
         if key not in cache:
-            cache[key] = self._build_target_summary(obj)
+            short = self.context.get('short_target_summary')
+            cache[key] = (self._build_short_target_summary(obj) if short
+                          else self._build_target_summary(obj))
         return cache[key]
+
+    def _build_short_target_summary(self, obj):
+        """The same values as _build_target_summary, without the bills, tickets and receipts."""
+        if obj.claim:
+            claim = obj.claim
+            first_exp = next(iter(claim.expenses.all()), None)
+            if first_exp and first_exp.responsible_store:
+                store_name = first_exp.responsible_store.store_name
+            else:
+                store_name = claim.ticket.store.store_name if claim.ticket and claim.ticket.store else None
+            return {
+                'type': 'Bundle',
+                'id': claim.claim_id,
+                'label': f"Worker Claim Bundle {claim.claim_id}",
+                'worker': claim.worker.full_name or claim.worker.username if claim.worker else 'N/A',
+                'amount': str(claim.total_claimed_amount),
+                'store_name': store_name,
+            }
+        if obj.ledger:
+            return {
+                'type': 'Ledger',
+                'id': obj.ledger.ledger_id,
+                'label': f"Ledger Batch #{obj.ledger.ledger_id}",
+                'amount': str(obj.ledger.total_amount),
+                'store_name': obj.ledger.store.store_name if obj.ledger.store else 'General Location',
+            }
+        if obj.expense:
+            exp = obj.expense
+            store = exp.responsible_store or (exp.ticket.store if exp.ticket else None)
+            return {
+                'type': 'Expense',
+                'id': exp.expense_id,
+                'label': f"Single Expense {exp.expense_id}",
+                'worker': exp.worker.full_name or exp.worker.username if exp.worker else 'N/A',
+                'amount': str(exp.amount),
+                'store_name': store.store_name if store else 'General Location',
+            }
+        return None
 
     def _build_target_summary(self, obj):
         if obj.claim:

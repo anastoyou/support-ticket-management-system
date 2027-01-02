@@ -1151,7 +1151,7 @@ export const FinanceView: React.FC = () => {
           }
         }
 
-        fetch(`${API_URL}/finance/approvals/?page_size=100${dateParams}`, { headers, signal })
+        fetch(`${API_URL}/finance/approvals/?page_size=100&summary=short${dateParams}`, { headers, signal })
           .then(res => res.ok ? res.json() : null)
           .then(data => {
             if (data && !signal.aborted) setApprovals(parseList(data));
@@ -1172,7 +1172,7 @@ export const FinanceView: React.FC = () => {
           claimsUrl += `&search=${encodeURIComponent(debouncedSearchQuery)}`;
         }
 
-        const bundleApprovalsUrl = `${API_URL}/finance/approvals/?page_size=100${dateParams}`;
+        const bundleApprovalsUrl = `${API_URL}/finance/approvals/?page_size=100&summary=short${dateParams}`;
 
         const [resClaims, resApps] = await Promise.all([
           fetch(claimsUrl, fetchOptions),
@@ -1243,7 +1243,7 @@ export const FinanceView: React.FC = () => {
 
         // 3. Fresh fetch of approved unassigned claims, ledger batches & approvals directly from DB
         const claimsUrl = `${API_URL}/finance/claim/?status=Approved&ledger_filter=NOT_IN_LEDGER&page_size=all`;
-        const ledgerApprovalsUrl = `${API_URL}/finance/approvals/?page_size=100${dateParams}`;
+        const ledgerApprovalsUrl = `${API_URL}/finance/approvals/?page_size=100&summary=short${dateParams}`;
         const batchesUrl = `${API_URL}/finance/ledger-batches/?page_size=200`;
 
         const [resL, resG, resClaims, resApps, resBatches] = await Promise.all([

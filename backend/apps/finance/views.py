@@ -4447,6 +4447,16 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = ApprovalInstanceSerializer
     pagination_class = FinancePagination
 
+    def _short_summary(self):
+        """
+        ?summary=short leaves the bills, tickets and receipts out of target_summary. The
+        expense, bundle and ledger screens need only the status and steps of an approval.
+        """
+        return self.request.query_params.get('summary') == 'short'
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'short_target_summary': self._short_summary()}
+
     def get_queryset(self):
         queryset = super().get_queryset()
         user = self.request.user
@@ -4455,7 +4465,7 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
 
         # Expenses of unapproved emergency tickets are not up for approval yet.
         queryset = exclude_drafts(queryset, ticket_field='expense__ticket')
-        queryset = self._with_relations(queryset)
+        queryset = self._with_relations(queryset, self._short_summary())
 
         my_role_only = self.request.query_params.get("assigned_to_me")
         if my_role_only is not None and my_role_only.lower() in ('true', '1', 'yes'):
@@ -4508,7 +4518,7 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         return queryset.order_by('-created_at', '-instance_id')
 
     @staticmethod
-    def _with_relations(queryset):
+    def _with_relations(queryset, short_summary=False):
         """
         Load everything ApprovalInstanceSerializer reads in bulk. Any relation missing
         here costs a query per row, and a slow list can exceed the IIS proxy timeout.
@@ -4519,6 +4529,25 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
         # A fixed order: a bundle without its own ticket shows the ticket of its first expense.
         expenses = Expense.objects.select_related(
             'expense_type', 'responsible_store').order_by('expense_id')
+        queryset = queryset.prefetch_related(
+            'action_by',
+            'step__assigned_role',
+            'step__assigned_users',
+            'step__workflow__steps__assigned_role',
+            'step__workflow__steps__assigned_users',
+            'claim__worker',
+            'claim__ticket__store',
+            'ledger__store',
+            'expense__worker',
+            'expense__responsible_store',
+            'expense__ticket__store',
+            Prefetch('claim__approval_instances', queryset=history),
+            Prefetch('ledger__approval_instances', queryset=history),
+            Prefetch('expense__approval_instances', queryset=history),
+        )
+        if short_summary:
+            return queryset.prefetch_related(Prefetch('claim__expenses', queryset=expenses))
+
         ledger_expenses = expenses.prefetch_related(
             'receipts',
             *_user_summary_lookups('worker'),
@@ -4531,27 +4560,13 @@ class ApprovalInstanceViewSet(viewsets.ReadOnlyModelViewSet):
             Prefetch('expenses', queryset=ledger_expenses),
         ).order_by('claim_id')
         return queryset.prefetch_related(
-            'action_by',
-            'step__assigned_role',
-            'step__assigned_users',
-            'step__workflow__steps__assigned_role',
-            'step__workflow__steps__assigned_users',
-            'claim__worker',
-            'claim__ticket__store',
             Prefetch('claim__expenses', queryset=expenses.prefetch_related(
                 'receipts', 'ticket__store')),
-            'ledger__store',
             Prefetch('ledger__bundles', queryset=ledger_bundles),
             Prefetch('ledger__expenses', queryset=ledger_expenses),
-            'expense__worker',
             'expense__expense_type',
-            'expense__responsible_store',
             'expense__receipts',
-            'expense__ticket__store',
             'expense__ticket__attachments',
-            Prefetch('claim__approval_instances', queryset=history),
-            Prefetch('ledger__approval_instances', queryset=history),
-            Prefetch('expense__approval_instances', queryset=history),
         )
 
     @action(detail=True, methods=['post'], url_path='action')

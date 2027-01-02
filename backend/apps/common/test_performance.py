@@ -173,6 +173,7 @@ class ListQueryCountTests(TestCase):
         client.force_authenticate(self.admin)
         for url in (
                 '/api/finance/approvals/?page_size=all',
+                '/api/finance/approvals/?page_size=all&summary=short',
                 *(f'/api/finance/approvals/{a.pk}/' for a in approvals),
                 '/api/maintenance/ticket/', f'/api/maintenance/ticket/{ticket.pk}/',
                 '/api/finance/expense/', f'/api/finance/expense/{expenses[0].pk}/',
@@ -185,6 +186,51 @@ class ListQueryCountTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertTrue(response.json())
                 self.assertLessEqual(max(q['sql'].count(' JOIN ') for q in queries), 8)
+
+    def test_short_approvals_match_the_full_ones(self):
+        ticket = Ticket.objects.get(work_order_no='PERF-1')
+        worker = ticket.created_by
+        store = Store.objects.get(pk='P0')
+        expense_type = ExpenseType.objects.create(
+            department=self.department, expense_name='Perf Type')
+        workflow = ApprovalWorkflow.objects.create(
+            name='Perf Flow', entity_type='Bundle', is_active=False)
+        step = ApprovalStep.objects.create(workflow=workflow, step_order=1, step_name='Perf Step')
+
+        def expense(**extra):
+            return Expense.objects.create(
+                worker=worker, added_by=self.admin, expense_type=expense_type, amount=1,
+                expense_date='2026-01-01', approved=True, **extra)
+
+        def claim(**extra):
+            return WorkerClaim.objects.create(worker=worker, status='In Review', **extra)
+
+        with_store, with_ticket = claim(), claim(ticket=ticket)
+        expense(claim=with_store, responsible_store=store)
+        expense(claim=with_store)
+        expense(claim=with_ticket, ticket=ticket)
+        ledger = Ledger.objects.create(created_by=self.admin, store=store)
+        ledger.bundles.add(with_store)
+        for target in (
+                {'claim': with_store}, {'claim': with_ticket}, {'claim': claim()},
+                {'ledger': ledger}, {'ledger': Ledger.objects.create(created_by=self.admin)},
+                {'expense': expense(responsible_store=store)}, {'expense': expense(ticket=ticket)},
+                {'expense': expense()}):
+            ApprovalInstance.objects.create(step=step, **target)
+
+        client = APIClient()
+        client.force_authenticate(self.admin)
+        url = '/api/finance/approvals/?page_size=all'
+        full, short = client.get(url).json(), client.get(f'{url}&summary=short').json()
+        self.assertEqual(len(short), 8)
+        for a, b in zip(full, short):
+            a_target, b_target = a.pop('target_summary'), b.pop('target_summary')
+            self.assertEqual(a, b)
+            self.assertLessEqual(b_target.items(), {
+                k: v for k, v in a_target.items() if not isinstance(v, (list, dict))}.items())
+            self.assertEqual(
+                b_target.keys() ^ {'type', 'id', 'label', 'amount', 'store_name'},
+                set() if a['ledger'] else {'worker'})
 
     def test_tickets_can_be_filtered_by_approved_date(self):
         """A local import of F inside get_queryset once made this filter a server error."""
