@@ -11,6 +11,7 @@ import { API_URL, type Ticket, type UserStub, getMediaUrl, isImage, isVideo, Ava
 import { usePermission } from '@/hooks/usePermission';
 import Can from '@/hooks/Can';
 import { ZoomableImage } from '@/components/ZoomableImage';
+import { shrinkImage } from '@/utils/shrinkImage';
 
 export interface ComplaintIssueType {
     issue_type_id: number;
@@ -342,9 +343,9 @@ export const ComplaintModal: React.FC<ComplaintModalProps> = ({
 
             formData.append('description', description.trim());
 
-            selectedFiles.forEach(file => {
+            for (const file of await Promise.all(selectedFiles.map(shrinkImage))) {
                 formData.append('files', file);
-            });
+            }
 
             const res = await fetch(`${API_URL}/maintenance/complaint/`, {
                 method: 'POST',

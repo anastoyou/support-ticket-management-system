@@ -11,6 +11,7 @@ import type { RootState } from '../store';
 import { TicketDetailModal } from './ticket/TicketDetailModal';
 import { DateRangePickerCard } from './ticket/DateRangePickerCard';
 import { SearchableSelect, type SelectOption } from '../components/SearchableSelect';
+import { shrinkImage } from '@/utils/shrinkImage';
 import { ZoomableLightbox } from '@/components/ZoomableImage';
 
 import { API_URL, getUserId } from './finance/types';
@@ -2599,8 +2600,9 @@ export const FinanceView: React.FC = () => {
         const uploadPromises = files.map(async (file: File) => {
           const mediaFormData = new FormData();
           if (expenseBody.ticket) mediaFormData.append('ticket', String(expenseBody.ticket));
-          mediaFormData.append('file_url', file);
-          mediaFormData.append('file_name', file.name);
+          const upload = await shrinkImage(file);
+          mediaFormData.append('file_url', upload);
+          mediaFormData.append('file_name', upload.name);
           const workerId = expenseBody.worker || currentUser?.user_id || (currentUser as any)?.id;
           if (workerId) {
             mediaFormData.append('uploaded_by', String(workerId));

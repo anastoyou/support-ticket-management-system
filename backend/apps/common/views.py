@@ -17,7 +17,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.authentication import TokenAuthentication
 from rest_framework.permissions import IsAuthenticated
-from .models import MediaCategory, Media, Notification, DashboardUpdate
+from .models import MediaCategory, Media, MediaProcessingJob, Notification, DashboardUpdate
+from .media_processing import file_lock, queue_media
 from .pagination import UnfilteredListPagination
 from django.db.models import Q
 from rest_framework import exceptions
@@ -126,219 +127,6 @@ def rotate_video_file(file_path, angle):
     return False
 
 
-def add_image_watermark(file_path, firstname, date_str, location, ticket_no=""):
-    """
-    Stamps proof text (Ticket , First Name, Date/Time, Location) onto the bottom-left corner of an image file.
-    """
-    if not os.path.exists(file_path):
-        return False
-    try:
-        from PIL import Image, ImageDraw, ImageFont, ImageOps
-        with Image.open(file_path) as img:
-            img = ImageOps.exif_transpose(img)
-            img = img.convert('RGB')
-            W, H = img.size
-
-            font_size = max(16, int(min(W, H) * 0.033))
-            font_path = r"C:\Windows\Fonts\arial.ttf"
-            if not os.path.exists(font_path):
-                font_path = "arial.ttf"
-
-            try:
-                font = ImageFont.truetype(font_path, font_size)
-            except Exception:
-                font = ImageFont.load_default()
-
-            lines = []
-            if ticket_no:
-                lines.append(ticket_no)
-            lines.extend([
-                f"Uploaded by: {firstname}",
-                f"Date: {date_str}",
-                f"Location: {location}"
-            ])
-
-            draw = ImageDraw.Draw(img)
-            line_heights = []
-            line_widths = []
-            for line in lines:
-                bbox = draw.textbbox((0, 0), line, font=font)
-                w = bbox[2] - bbox[0]
-                h = bbox[3] - bbox[1]
-                line_widths.append(w)
-                line_heights.append(h + int(font_size * 0.2))
-
-            max_w = max(line_widths)
-            total_h = sum(line_heights)
-
-            padding = max(4, font_size // 3)
-            margin_left = max(6, W // 120)
-            margin_bottom = max(6, H // 120)
-
-            box_x1 = margin_left
-            box_y2 = H - margin_bottom
-            box_x2 = min(W, box_x1 + max_w + (padding * 2))
-            box_y1 = max(0, box_y2 - total_h - (padding * 2))
-
-            overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
-            overlay_draw = ImageDraw.Draw(overlay)
-            overlay_draw.rectangle(
-                [box_x1, box_y1, box_x2, box_y2], fill=(0, 0, 0, 160))
-
-            img = Image.alpha_composite(
-                img.convert('RGBA'), overlay).convert('RGB')
-            draw = ImageDraw.Draw(img)
-
-            curr_y = box_y1 + padding
-            for i, line in enumerate(lines):
-                x = box_x1 + padding
-                draw.text((x + 1, curr_y + 1), line,
-                          font=font, fill=(0, 0, 0, 220))
-                draw.text((x, curr_y), line, font=font,
-                          fill=(255, 255, 255, 255))
-                curr_y += line_heights[i]
-
-            img.save(file_path, format='JPEG', quality=95)
-            return True
-    except Exception as e:
-        print("Image watermark error:", e)
-        return False
-
-
-def add_video_watermark(file_path, firstname, date_str, location, angle=0, ticket_no=""):
-    """
-    Stamps proof text (Ticket, First Name, Date/Time, Location) onto the bottom-left corner of a video file using FFmpeg,
-    applying physical frame rotation FIRST if angle is non-zero so watermark is stamped on the upright video.
-    """
-    if not os.path.exists(file_path):
-        return False
-
-    temp_path = file_path + ".tmp_watermarked.mp4"
-    ffmpeg_cmd = "ffmpeg"
-    if os.path.exists(r"C:\ffmpeg\bin\ffmpeg.exe"):
-        ffmpeg_cmd = r"C:\ffmpeg\bin\ffmpeg.exe"
-
-    font_path = r"C\:/Windows/Fonts/arial.ttf"
-
-    def clean_text(txt):
-        return str(txt).replace(":", "\\:").replace("'", "").replace('"', "")
-
-    text_lines = []
-    if ticket_no:
-        text_lines.append(ticket_no)
-    text_lines.extend([
-        f"Uploaded by: {firstname}",
-        f"Date: {date_str}",
-        f"Location: {location}"
-    ])
-    full_text = clean_text("\n".join(text_lines))
-
-    watermark_draw = (
-        f"drawtext=fontfile='{font_path}':text='{full_text}':fontcolor=white:fontsize=h/30:"
-        f"line_spacing=5:box=1:boxcolor=black@0.65:boxborderw=5:x=12:y=h-th-12"
-    )
-
-    angle = (angle or 0) % 360
-    filters = []
-    if angle != 0:
-        rad = f"{angle}*PI/180"
-        filters.append(f"rotate={rad}:ow=rotw({rad}):oh=roth({rad})")
-
-    filters.append(watermark_draw)
-    vf = ",".join(filters)
-
-    try:
-        cmd = [
-            ffmpeg_cmd, "-y",
-            "-noautorotate",
-            "-i", file_path,
-            "-vf", vf,
-            "-metadata:s:v:0", "rotate=0",
-            "-c:a", "copy",
-            temp_path
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
-        if res.returncode != 0:
-            # Fallback for silent / audio-less videos
-            cmd = [
-                ffmpeg_cmd, "-y",
-                "-noautorotate",
-                "-i", file_path,
-                "-vf", vf,
-                "-metadata:s:v:0", "rotate=0",
-                temp_path
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True)
-
-        if res.returncode == 0 and os.path.exists(temp_path) and os.path.getsize(temp_path) > 0:
-            if replace_or_copy(temp_path, file_path):
-                return True
-        else:
-            print("FFmpeg video watermark failed stderr:", res.stderr)
-    except Exception as e:
-        print("FFmpeg video watermark error:", e)
-
-    if os.path.exists(temp_path):
-        try:
-            os.remove(temp_path)
-        except Exception:
-            pass
-    return False
-
-
-def watermark_media_instance(media, extra_angle=0):
-    """
-    Helper to extract metadata and stamp proof text onto a Media file.
-    """
-    if not media or not media.file_url:
-        return False
-
-    file_path = media.file_url.path
-    if not os.path.exists(file_path):
-        return False
-
-    firstname = ""
-    if media.uploaded_by:
-        if media.uploaded_by.first_name and media.uploaded_by.first_name.strip():
-            firstname = media.uploaded_by.first_name.strip()
-        elif media.uploaded_by.full_name and media.uploaded_by.full_name.strip():
-            firstname = media.uploaded_by.full_name.strip().split()[0]
-        else:
-            firstname = media.uploaded_by.username
-    if not firstname:
-        firstname = "User"
-
-    dt = media.uploaded_date or timezone.now()
-    if timezone.is_aware(dt):
-        dt = timezone.localtime(dt)
-    date_str = dt.strftime("%d/%m/%Y %I:%M %p")
-
-    location = ""
-    if media.ticket and media.ticket.store:
-        location = media.ticket.store.store_name
-    if not location:
-        location = "Maintenance"
-
-    ticket_no = f"WO: {media.ticket.work_order_no}" if (
-        media.ticket and media.ticket.work_order_no) else ""
-
-    ext = os.path.splitext(file_path)[1].lower()
-    if ext in ['.mp4', '.mov', '.webm', '.avi', '.mkv', '.m4v']:
-        rot_angle = (getattr(media, 'rotation', 0) or 0) + (extra_angle or 0)
-        success = add_video_watermark(
-            file_path, firstname, date_str, location, angle=rot_angle, ticket_no=ticket_no)
-        if success and rot_angle % 360 != 0:
-            media.rotation = 0
-            try:
-                media.save(update_fields=['rotation'])
-            except Exception:
-                pass
-        return success
-    elif ext in ['.jpg', '.jpeg', '.png', '.webp']:
-        return add_image_watermark(file_path, firstname, date_str, location, ticket_no=ticket_no)
-    return False
-
-
 class MediaViewSet(viewsets.ModelViewSet):
     queryset = Media.objects.all()
     serializer_class = MediaSerializer
@@ -353,6 +141,14 @@ class MediaViewSet(viewsets.ModelViewSet):
             media = serializer.save()
         # No auto-assign here: the worker is assigned only when they raise the
         # ticket as Emergency (see TicketViewSet.perform_create).
+
+    def perform_update(self, serializer):
+        if 'file_url' not in serializer.validated_data:
+            serializer.save()
+            return
+        # A replacement file: the old file's rotation does not apply to it.
+        media = serializer.save(rotation=serializer.validated_data.get('rotation', 0))
+        queue_media(media)
 
     def get_serializer_class(self):
         if self.action in ['create', 'update', 'partial_update']:
@@ -383,6 +179,18 @@ class MediaViewSet(viewsets.ModelViewSet):
         except (ValueError, TypeError):
             return Response({'detail': 'Invalid rotation angle.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        with file_lock:
+            media.refresh_from_db(fields=['rotation'])
+            # The file itself may not include the rotation chosen at upload yet
+            angle = (angle + (media.rotation or 0)) % 360
+            still_queued = MediaProcessingJob.objects.filter(media=media).exists()
+            if still_queued:
+                # The background worker turns the file when it adds the watermark
+                media.rotation = angle
+                media.save(update_fields=['rotation'])
+        if still_queued:
+            return Response(MediaSerializer(media).data)
+
         if media.file_url:
             file_path = media.file_url.path
             if os.path.exists(file_path):
@@ -405,12 +213,11 @@ class MediaViewSet(viewsets.ModelViewSet):
                         media.rotation = 0
                     except Exception as img_err:
                         print("PIL rotation note:", img_err)
-                        current_rot = getattr(media, 'rotation', 0) or 0
-                        media.rotation = (current_rot + angle) % 360
+                        media.rotation = angle
 
         from django.utils import timezone
         media.uploaded_date = timezone.now()
-        media.save()
+        media.save(update_fields=['rotation', 'uploaded_date'])
         return Response(MediaSerializer(media).data)
 
     def perform_destroy(self, instance):

@@ -21,6 +21,7 @@ interface PendingMediaItem {
 }
 import { Pagination } from './Pagination';
 import { SearchableSelect, type SelectOption } from '../../components/SearchableSelect';
+import { shrinkImage } from '@/utils/shrinkImage';
 import Can from '../../hooks/Can';
 import { usePermission } from '../../hooks/usePermission';
 import { confirmPopup } from '../../components/tailgrids/core/ConfirmationPopup';
@@ -1435,8 +1436,9 @@ export const ExpensesSubpage: React.FC<ExpensesSubpageProps> = ({
         const uploadPromises = attachedMediaList.map(async (item) => {
           const mediaFormData = new FormData();
           if (selectedTicketId) mediaFormData.append('ticket', String(selectedTicketId));
-          mediaFormData.append('file_url', item.file);
-          mediaFormData.append('file_name', item.file.name);
+          const upload = await shrinkImage(item.file);
+          mediaFormData.append('file_url', upload);
+          mediaFormData.append('file_name', upload.name);
           const workerId = selectedWorkerId || currentUser?.user_id || currentUser?.id;
           if (workerId) {
             mediaFormData.append('uploaded_by', String(workerId));

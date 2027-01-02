@@ -25,6 +25,7 @@ import { resolveExpenseStatus, renderFinanceStatusBadge, resolveRemarkOnExpenseT
 import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect, type SelectOption } from '@/components/SearchableSelect';
+import { shrinkImage } from '@/utils/shrinkImage';
 import { confirmPopup } from '@/components/tailgrids/core/ConfirmationPopup';
 import { ZoomableImage } from '@/components/ZoomableImage';
 import { TimeSheetModal } from '@/components/timesheet/TimeSheetModal';
@@ -1514,10 +1515,11 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     };
 
     const handleMediaReplacementSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file || !replacingMediaId) return;
+        const picked = e.target.files?.[0];
+        if (!picked || !replacingMediaId) return;
         setActionLoading(true);
         try {
+            const file = await shrinkImage(picked);
             const formData = new FormData();
             formData.append('file_url', file);
             formData.append('file_name', file.name);
@@ -1866,11 +1868,12 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     };
 
     /** Uploads one file. Resolves to 'queued' when there was no connection and it was saved on this device instead. */
-    const uploadMedia = async (file: File, categoryName: string, workerId?: number, expenseId?: number, skipRefresh = false, rotation = 0): Promise<Media | 'queued' | null> => {
+    const uploadMedia = async (original: File, categoryName: string, workerId?: number, expenseId?: number, skipRefresh = false, rotation = 0): Promise<Media | 'queued' | null> => {
         if (!user) return null;
         if (!skipRefresh) setActionLoading(true);
         const signal = uploadAbortRef.current?.signal;
         try {
+            const file = await shrinkImage(original);
             const fields = buildMediaFields(file, categoryName, workerId, expenseId, rotation);
 
             const queueOffline = async (): Promise<'queued' | null> =>

@@ -18,6 +18,10 @@ django_asgi_app = get_asgi_application()
 
 # Import routing configuration after Django ASGI is initialized to avoid AppRegistryNotReady
 import config.routing
+from apps.common.media_processing import start_worker
+
+# Watermarks and compresses uploads in the background
+start_worker()
 
 application = ProtocolTypeRouter({
     "http": django_asgi_app,

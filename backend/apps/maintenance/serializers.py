@@ -566,13 +566,7 @@ class ComplaintMediaSerializer(serializers.ModelSerializer):
         fields = ['media_id', 'file_name', 'file_url', 'rotation', 'uploaded_date']
 
     def get_file_url(self, obj):
-        if not obj.file_url:
-            return ""
-        url = obj.file_url.url
-        if obj.uploaded_date:
-            ts = int(obj.uploaded_date.timestamp())
-            return f"{url}?v={ts}"
-        return url
+        return obj.versioned_url
 
 
 class ComplaintTicketSimpleSerializer(serializers.ModelSerializer):

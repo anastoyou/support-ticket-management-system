@@ -153,6 +153,36 @@ class Media(models.Model):
     def __str__(self):
         return self.file_name
 
+    @property
+    def versioned_url(self):
+        """
+        The file's URL with a version that changes whenever the file on disk does, so browsers
+        do not keep showing the copy from before it was watermarked or rotated.
+        """
+        if not self.file_url:
+            return ''
+        try:
+            version = int(self.file_url.storage.get_modified_time(self.file_url.name).timestamp() * 1000)
+        except OSError:  # file is missing
+            version = int(self.uploaded_date.timestamp()) if self.uploaded_date else 0
+        return f"{self.file_url.url}?v={version}"
+
+
+class MediaProcessingJob(models.Model):
+    """An uploaded file still waiting to be watermarked and compressed (see media_processing.py)."""
+    media = models.OneToOneField(
+        Media, on_delete=models.CASCADE, related_name='processing_job')
+    is_video = models.BooleanField(default=False)
+    queued_at = models.DateTimeField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    last_error = models.TextField(blank=True, default='')
+
+    class Meta:
+        default_permissions = ()
+
+    def __str__(self):
+        return f"Processing job for media {self.media_id}"
+
 
 class Notification(models.Model):
     notification_id = models.AutoField(primary_key=True)
@@ -249,19 +279,9 @@ def send_push_on_notification_create(sender, instance, created, **kwargs):
 
 
 @receiver(models.signals.post_save, sender=Media)
-def compress_media_on_create(sender, instance, created, **kwargs):
+def queue_media_on_create(sender, instance, created, **kwargs):
     if kwargs.get('raw', False):
         return
     if created and instance.file_url:
-        try:
-            from apps.common.views import watermark_media_instance
-            watermark_media_instance(instance)
-        except Exception as w_err:
-            print("Failed to watermark media on creation:", w_err)
-
-        try:
-            from apps.common.services import compress_media_file_async
-            file_path = instance.file_url.path
-            compress_media_file_async(file_path)
-        except Exception as err:
-            print("Failed to start media compression:", err)
+        from apps.common.media_processing import queue_media
+        queue_media(instance)

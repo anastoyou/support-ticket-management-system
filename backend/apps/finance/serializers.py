@@ -289,15 +289,7 @@ def serialize_ticket_summary(ticket):
 def serialize_receipt_summary(r):
     if not r:
         return None
-    url = ''
-    if getattr(r, 'file_url', None):
-        try:
-            url = r.file_url.url
-            if getattr(r, 'uploaded_date', None):
-                ts = int(r.uploaded_date.timestamp())
-                url = f"{url}?v={ts}"
-        except Exception:
-            url = ''
+    url = getattr(r, 'versioned_url', '')
     return {
         'media_id': r.media_id,
         'file_name': getattr(r, 'file_name', None) or getattr(r, 'original_file_name', None) or '',

@@ -5,6 +5,7 @@ import { API_URL, RotatableVideoPlayer, rotateImageFile } from './TicketsTypesAn
 import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect } from '@/components/SearchableSelect';
+import { shrinkImage } from '@/utils/shrinkImage';
 import { enqueueJob, isNetworkError, toQueuedFile } from '@/utils/offlineUploadQueue';
 import Can from '@/hooks/Can';
 import { usePermission } from '@/hooks/usePermission';
@@ -419,6 +420,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                         fileToUpload = await rotateImageFile(item.file, item.rotation);
                         rotToSave = 0;
                     }
+                    fileToUpload = await shrinkImage(fileToUpload);
 
                     const fields: Record<string, string> = {
                         ticket: String(createdTicket.ticket_id),

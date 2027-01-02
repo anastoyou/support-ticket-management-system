@@ -32,13 +32,7 @@ class MediaSerializer(serializers.ModelSerializer):
         depth = 1
 
     def get_file_url(self, obj):
-        if not obj.file_url:
-            return ""
-        url = obj.file_url.url
-        if obj.uploaded_date:
-            ts = int(obj.uploaded_date.timestamp())
-            return f"{url}?v={ts}"
-        return url
+        return obj.versioned_url
 
 class MediaWriteSerializer(serializers.ModelSerializer):
     uploaded_by = serializers.PrimaryKeyRelatedField(
