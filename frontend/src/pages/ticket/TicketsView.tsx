@@ -222,10 +222,10 @@ export const TicketsView: React.FC = () => {
     const modalWasOpen = useRef(false);
     const [loading, setLoading] = useState(true);
     const [isExportingAll, setIsExportingAll] = useState(false);
-    const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' | 'warning' } | null>(null);
+    const [message, setMessage] = useState<{ text: string; type: 'success' | 'error' | 'warning'; sticky?: boolean } | null>(null);
 
     useEffect(() => {
-        if (message) {
+        if (message && !message.sticky) {
             const timer = setTimeout(() => {
                 setMessage(null);
             }, 5000);
@@ -777,8 +777,10 @@ export const TicketsView: React.FC = () => {
         }
     };
 
-    const handleCreateModalSuccess = () => {
-        setMessage({ text: 'Support Ticket created successfully!', type: 'success' });
+    const handleCreateModalSuccess = (mediaWarning?: string) => {
+        setMessage(mediaWarning
+            ? { text: mediaWarning, type: 'warning', sticky: true }
+            : { text: 'Support Ticket created successfully!', type: 'success' });
         fetchTickets();
     };
 

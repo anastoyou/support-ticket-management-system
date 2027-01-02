@@ -6,7 +6,7 @@ import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { shrinkImage } from '@/utils/shrinkImage';
-import { enqueueJob, isNetworkError, toQueuedFile } from '@/utils/offlineUploadQueue';
+import { uploadTicketMedia, type MediaUpload } from '@/utils/offlineUploadQueue';
 import Can from '@/hooks/Can';
 import { usePermission } from '@/hooks/usePermission';
 
@@ -17,7 +17,20 @@ const nowLocalInputValue = () => {
     return d.toISOString().slice(0, 16);
 };
 
-const inputCls = "w-full bg-surface-container border border-outline-variant text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors placeholder:text-on-surface-variant/60";
+/**
+ * Copies a picked file into memory. Phones can withdraw access to a picked photo or video at any
+ * time; finding that out before the ticket is created lets the user pick it again.
+ */
+const readPickedFile = async (file: File): Promise<File> => {
+    try {
+        return new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified });
+    } catch (err) {
+        console.error('Could not read picked file:', file.name, err);
+        throw new Error(`"${file.name}" can no longer be read from this device. Remove it, attach it again, then submit.`);
+    }
+};
+
+const inputCls ="w-full bg-surface-container border border-outline-variant text-on-surface text-xs rounded px-3 py-2 focus:outline-none focus:border-primary disabled:opacity-50 disabled:cursor-not-allowed transition-colors placeholder:text-on-surface-variant/60";
 
 interface CreateTicketAttachment {
     id: string;
@@ -32,7 +45,8 @@ interface CreateTicketAttachment {
 interface CreateTicketModalProps {
     isOpen: boolean;
     onClose: () => void;
-    onSuccess: () => void;
+    /** `mediaWarning` is set when the ticket was created but some of its media is not uploaded yet. */
+    onSuccess: (mediaWarning?: string) => void;
     token: string | null;
     user: any;
     stores: any[];
@@ -103,6 +117,8 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
     const fileInputRef = useRef<HTMLInputElement>(null);
     const cameraPhotoInputRef = useRef<HTMLInputElement>(null);
     const cameraVideoInputRef = useRef<HTMLInputElement>(null);
+    /** Goes up when the form is closed, so a submit still uploading does not clear the next ticket's form. */
+    const formSession = useRef(0);
 
     // Prevent background page scrolling while modal is open
     React.useEffect(() => {
@@ -114,12 +130,13 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
         };
     }, [isOpen]);
 
-    // Re-sync/reset form when modal opens
+    // Reset the form when the modal opens, and only then: the store and department lists can
+    // arrive later, and must not clear what the user has already typed or attached.
     React.useEffect(() => {
         if (isOpen) {
             setCreateForm({
-                store_id: stores.length === 1 ? String(stores[0].store_id) : '',
-                department_id: availableDepartments.length === 1 ? String(availableDepartments[0].department_id) : '',
+                store_id: '',
+                department_id: '',
                 nature_id: '',
                 title: '',
                 description: ''
@@ -130,6 +147,16 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             setThrottleStatus(null);
             setCreatedDate('');
         }
+    }, [isOpen]);
+
+    // Preselect the store and department when there is only one to choose from
+    React.useEffect(() => {
+        if (!isOpen) return;
+        setCreateForm(prev => ({
+            ...prev,
+            store_id: prev.store_id || (stores.length === 1 ? String(stores[0].store_id) : ''),
+            department_id: prev.department_id || (availableDepartments.length === 1 ? String(availableDepartments[0].department_id) : ''),
+        }));
     }, [isOpen, stores, availableDepartments]);
 
     const [localNatures, setLocalNatures] = useState<any[]>([]);
@@ -237,8 +264,9 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             const mime = file.type || '';
             const ext = file.name.split('.').pop()?.toLowerCase() || '';
             const isImg = mime.startsWith('image/') || ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'bmp'].includes(ext);
-            const isVid = (mime.startsWith('video/') || ['mp4', 'mov', 'avi', 'mkv', 'm4v', '3gp'].includes(ext)) && !file.name.endsWith('.webm');
-            const isAudio = mime.startsWith('audio/') || ['webm', 'ogg', 'wav', 'mp3', 'm4a', 'aac'].includes(ext);
+            // .webm can be a camera video or a voice note: only the type tells them apart
+            const isVid = mime.startsWith('video/') || (!mime.startsWith('audio/') && ['mp4', 'mov', 'avi', 'mkv', 'm4v', '3gp'].includes(ext));
+            const isAudio = !isVid && (mime.startsWith('audio/') || ['webm', 'ogg', 'wav', 'mp3', 'm4a', 'aac'].includes(ext));
             return {
                 id: `${file.name}-${Date.now()}-${idx}`,
                 file,
@@ -306,6 +334,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
     };
 
     const handleClose = () => {
+        formSession.current += 1;
         resetForm();
         onClose();
     };
@@ -324,6 +353,26 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             return;
         }
         submitTicket(false);
+    };
+
+    /** Id of the chosen department's "Before Repair" media category, if it can be loaded. */
+    const findBeforeRepairCategory = async (): Promise<string | undefined> => {
+        try {
+            const res = await fetch(`${API_URL}/common/mediacategory/`, {
+                headers: { Authorization: `Token ${token}` }
+            });
+            if (!res.ok) return undefined;
+            const beforeRepair = (await res.json()).filter((c: any) => c.category_name.toLowerCase() === 'before repair');
+            const ticketDeptId = Number(createForm.department_id);
+            const match = beforeRepair.find((c: any) => {
+                const deptId = Number(c.department?.department_id ?? c.department);
+                return !deptId || deptId === ticketDeptId;
+            }) || beforeRepair[0];
+            return match ? String(match.category_id) : undefined;
+        } catch (err) {
+            console.error('Failed to load media categories:', err);
+            return undefined;
+        }
     };
 
     const submitTicket = async (emergency: boolean) => {
@@ -349,7 +398,22 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
             return browser ? `${os} (${browser})` : os;
         };
 
+        const session = formSession.current;
         try {
+            // Everything slow or likely to fail happens before the ticket exists, so a problem
+            // with a file never leaves a ticket without its media.
+            const prepared: { file: File; rotation: number }[] = [];
+            for (const item of attachmentItems) {
+                let file = await readPickedFile(item.file);
+                let rotation = item.rotation % 360;
+                if (rotation !== 0 && item.isImg) {
+                    file = await rotateImageFile(file, rotation);
+                    rotation = 0;
+                }
+                prepared.push({ file: await shrinkImage(file), rotation });
+            }
+            const categoryId = await findBeforeRepairCategory();
+
             const response = await fetch(`${API_URL}/maintenance/ticket/`, {
                 method: 'POST',
                 headers: {
@@ -389,78 +453,28 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
             const createdTicket = await response.json();
 
-            // Upload attached media files if present
-            if (attachmentItems.length > 0 && createdTicket?.ticket_id) {
-                let categoryId: string | undefined = undefined;
-                try {
-                    const catRes = await fetch(`${API_URL}/common/mediacategory/`, {
-                        headers: { Authorization: `Token ${token}` }
-                    });
-                    if (catRes.ok) {
-                        const categories = await catRes.json();
-                        const ticketDeptId = Number(createForm.department_id);
-                        const catObj = categories.find((c: any) => {
-                            const isBeforeRepair = c.category_name.toLowerCase() === 'before repair';
-                            if (!isBeforeRepair) return false;
-                            const cDeptId = Number(c.department?.department_id ?? c.department);
-                            return !cDeptId || cDeptId === ticketDeptId;
-                        }) || categories.find((c: any) => c.category_name.toLowerCase() === 'before repair');
+            const uid = user?.user_id || user?.id;
+            const uploads: MediaUpload[] = prepared.map(({ file, rotation }) => {
+                const fields: Record<string, string> = {
+                    ticket: String(createdTicket.ticket_id),
+                    file_name: file.name,
+                };
+                if (categoryId) fields.category = categoryId;
+                if (uid) fields.uploaded_by = String(uid);
+                if (rotation !== 0) fields.rotation = String(rotation);
+                return { label: `Before Repair: ${file.name}`, fields, file };
+            });
+            const { waiting, failed } = await uploadTicketMedia(createdTicket.ticket_id, uploads);
 
-                        if (catObj) categoryId = String(catObj.category_id);
-                    }
-                } catch (catErr) {
-                    console.error('Failed to load media categories:', catErr);
-                }
+            const warnings: string[] = [];
+            if (waiting > 0) warnings.push(`${waiting} file(s) are saved on this device and will upload automatically. Keep the app open until they finish.`);
+            if (failed.length > 0) warnings.push(`Not uploaded: ${failed.join('; ')}`);
 
-                for (const item of attachmentItems) {
-                    let fileToUpload = item.file;
-                    let rotToSave = item.rotation;
-
-                    if (item.rotation % 360 !== 0 && item.isImg) {
-                        fileToUpload = await rotateImageFile(item.file, item.rotation);
-                        rotToSave = 0;
-                    }
-                    fileToUpload = await shrinkImage(fileToUpload);
-
-                    const fields: Record<string, string> = {
-                        ticket: String(createdTicket.ticket_id),
-                        file_name: fileToUpload.name,
-                    };
-                    if (categoryId) fields.category = categoryId;
-                    const uid = user?.user_id || user?.id;
-                    if (uid) fields.uploaded_by = String(uid);
-                    if (rotToSave % 360 !== 0) fields.rotation = rotToSave.toString();
-
-                    const formData = new FormData();
-                    Object.entries(fields).forEach(([k, v]) => formData.append(k, v));
-                    formData.append('file_url', fileToUpload);
-
-                    try {
-                        await fetch(`${API_URL}/common/media/`, {
-                            method: 'POST',
-                            headers: { Authorization: `Token ${token}` },
-                            body: formData
-                        });
-                    } catch (mediaErr) {
-                        if (isNetworkError(mediaErr)) {
-                            // Connection dropped after the ticket was created: keep the photo and send it later.
-                            await enqueueJob({
-                                kind: 'media',
-                                ticketId: createdTicket.ticket_id,
-                                label: `Before Repair: ${fileToUpload.name}`,
-                                fields,
-                                file: toQueuedFile(fileToUpload, fileToUpload.name),
-                            }).catch(queueErr => console.error('Could not save upload on this device:', queueErr));
-                        } else {
-                            console.error('Failed to upload file:', item.file.name, mediaErr);
-                        }
-                    }
-                }
+            onSuccess(warnings.length > 0 ? `Ticket created. ${warnings.join(' ')}` : undefined);
+            if (session === formSession.current) {
+                resetForm();
+                onClose();
             }
-
-            resetForm();
-            onSuccess();
-            onClose();
         } catch (err: any) {
             setErrorMessage(err.message || 'Connection issue. Please try again.');
         } finally {

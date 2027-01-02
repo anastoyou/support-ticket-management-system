@@ -187,6 +187,8 @@ export function toQueuedFile(file: File | Blob, name?: string): QueuedFile {
 // Sending
 
 class RefusedError extends Error { }
+/** The server answered, but failed: this job waits, the others can still go through. */
+class ServerTroubleError extends Error { }
 
 function authHeaders(): Record<string, string> {
     const token = localStorage.getItem('token');
@@ -206,10 +208,9 @@ async function describeRefusal(res: Response): Promise<string> {
 
 async function send(url: string, init: RequestInit): Promise<Response> {
     const res = await fetch(`${API_URL}${url}`, init);
-    if (res.status === 401 || res.status >= 500) {
-        // Logged out or server trouble: keep the job and try again later.
-        throw new TypeError(`Temporary failure (HTTP ${res.status})`);
-    }
+    // Logged out or server trouble: keep the job and try again later.
+    if (res.status === 401) throw new TypeError('Logged out (HTTP 401)');
+    if (res.status >= 500) throw new ServerTroubleError(`Server trouble (HTTP ${res.status})`);
     if (!res.ok) throw new RefusedError(await describeRefusal(res));
     return res;
 }
@@ -253,6 +254,13 @@ async function sendJob(job: OfflineJob) {
 
 let flushing: Promise<number> | null = null;
 
+/** Runs `fn` in one tab at a time, so two open tabs never send the same job twice. */
+function inOneTab<T>(fn: () => Promise<T>): Promise<T> {
+    // navigator.locks only exists on https and localhost.
+    if (typeof navigator === 'undefined' || !navigator.locks) return fn();
+    return navigator.locks.request('offline-upload-queue', fn) as Promise<T>;
+}
+
 /**
  * Sends every waiting job, oldest first. Stops at the first connection failure.
  * A job the server refuses keeps its error and waits for the user to retry or discard it.
@@ -260,7 +268,7 @@ let flushing: Promise<number> | null = null;
  */
 export function flushQueue(): Promise<number> {
     if (flushing) return flushing;
-    flushing = (async () => {
+    flushing = inOneTab(async () => {
         let sent = 0;
         const ticketIds = new Set<number>();
         try {
@@ -280,6 +288,7 @@ export function flushQueue(): Promise<number> {
                         continue;
                     }
                     await putJob(job);
+                    if (err instanceof ServerTroubleError) continue;
                     break; // connection trouble: try the rest later
                 }
             }
@@ -293,8 +302,70 @@ export function flushQueue(): Promise<number> {
             }
         }
         return sent;
-    })();
+    });
     return flushing;
+}
+
+export interface MediaUpload {
+    label: string;
+    fields: QueuedMediaFields;
+    file: File;
+}
+
+export interface MediaUploadResult {
+    /** Saved on this device and sent automatically later. */
+    waiting: number;
+    /** Not uploaded; each entry says which file and why. */
+    failed: string[];
+}
+
+/**
+ * Uploads files for a ticket. Every file is saved on this device before the first one is sent,
+ * so closing the app, losing signal or a server error part-way does not lose any of them.
+ */
+export async function uploadTicketMedia(ticketId: number, uploads: MediaUpload[]): Promise<MediaUploadResult> {
+    const result: MediaUploadResult = { waiting: 0, failed: [] };
+    const savedIds = new Set<string>();
+    const unsaved: MediaUpload[] = [];
+
+    for (const upload of uploads) {
+        try {
+            // Without an owner the queue would never send it.
+            if (currentUserId() === null) throw new Error('No logged-in user to save the upload for');
+            const job = await enqueueJob({
+                kind: 'media',
+                ticketId,
+                label: upload.label,
+                fields: upload.fields,
+                file: toQueuedFile(upload.file),
+            });
+            savedIds.add(job.id);
+        } catch (err) {
+            console.error('Could not save upload on this device:', err);
+            unsaved.push(upload);
+        }
+    }
+
+    // This device could not keep these (e.g. storage full): send them now or report them.
+    for (const { fields, file } of unsaved) {
+        try {
+            await postMedia(fields, toQueuedFile(file));
+        } catch (err) {
+            const reason = err instanceof RefusedError ? err.message : 'The connection or the server failed.';
+            result.failed.push(`${file.name}: ${reason}`);
+        }
+    }
+
+    if (savedIds.size > 0) {
+        if (flushing) await flushing.catch(() => { }); // it may have started before our files were saved
+        await flushQueue().catch(err => console.error('Could not send saved uploads:', err));
+        for (const job of await listJobs()) {
+            if (!savedIds.has(job.id)) continue;
+            if (job.error) result.failed.push(`${(job as MediaJob).file.name}: ${job.error}`);
+            else result.waiting += 1;
+        }
+    }
+    return result;
 }
 
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
