@@ -970,10 +970,8 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
     const [isCallWorkerModalOpen, setIsCallWorkerModalOpen] = useState(false);
     const [isCallLocationModalOpen, setIsCallLocationModalOpen] = useState(false);
 
-    const { hasPermission, hasStrictPermission } = usePermission();
+    const { hasPermission } = usePermission();
 
-    // Super admins (or users given the permission) may change the ticket created date.
-    const canChangeCreatedDate = !readOnly && hasStrictPermission('maintenance.can_change_ticket_created_date');
     const [isEditingCreatedDate, setIsEditingCreatedDate] = useState(false);
     const [editedCreatedDate, setEditedCreatedDate] = useState('');
 
@@ -2694,18 +2692,20 @@ export const TicketDetailModal: React.FC<TicketDetailModalProps> = ({
                                                             ? new Date(ticketDetails.created_date).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true })
                                                             : '-'}
                                                     </span>
-                                                    {canChangeCreatedDate && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                setEditedCreatedDate(toLocalInputValue(ticketDetails.created_date));
-                                                                setIsEditingCreatedDate(true);
-                                                            }}
-                                                            className="p-0.5 rounded hover:text-primary hover:bg-surface-container-high cursor-pointer"
-                                                            title="Change created date"
-                                                        >
-                                                            <Edit2 className="w-3 h-3" />
-                                                        </button>
+                                                    {!readOnly && (
+                                                        <Can permission="maintenance.can_change_ticket_created_date" strict>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setEditedCreatedDate(toLocalInputValue(ticketDetails.created_date));
+                                                                    setIsEditingCreatedDate(true);
+                                                                }}
+                                                                className="p-0.5 rounded hover:text-primary hover:bg-surface-container-high cursor-pointer"
+                                                                title="Change created date"
+                                                            >
+                                                                <Edit2 className="w-3 h-3" />
+                                                            </button>
+                                                        </Can>
                                                     )}
                                                 </div>
                                             )}

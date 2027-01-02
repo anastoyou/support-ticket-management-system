@@ -6,6 +6,7 @@ import { VoiceRecorder } from '@/components/VoiceRecorder';
 import { LiveCameraModal } from '@/components/LiveCameraModal';
 import { SearchableSelect } from '@/components/SearchableSelect';
 import { enqueueJob, isNetworkError, toQueuedFile } from '@/utils/offlineUploadQueue';
+import Can from '@/hooks/Can';
 import { usePermission } from '@/hooks/usePermission';
 
 /** Current local time as a value for <input type="datetime-local">. */
@@ -741,7 +742,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                                         </div>
 
                                         {/* Created Date (super admin / permitted users only) */}
-                                        {canChangeCreatedDate && (
+                                        <Can permission="maintenance.can_change_ticket_created_date" strict>
                                             <div>
                                                 <label className="block text-xs font-medium text-on-surface mb-1.5">
                                                     Created Date <span className="text-on-surface-variant font-normal">(leave empty for now)</span>
@@ -767,7 +768,7 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
                                                     )}
                                                 </div>
                                             </div>
-                                        )}
+                                        </Can>
 
                                         {/* Media Attachment Dropzone & Live Camera Capture */}
                                         <div>

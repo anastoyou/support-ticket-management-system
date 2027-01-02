@@ -13,6 +13,10 @@ interface CanProps {
 
     // Optional: custom CSS classes for the wrapper element
     className?: string;
+
+    // Optional: do not let the Administrator role pass automatically.
+    // Only super admins and users given the permission are allowed.
+    strict?: boolean;
 }
 
 // Global developer mode state
@@ -34,8 +38,9 @@ function Can({
     children,
     isSuggestedPermission = false,
     className = "",
+    strict = false,
 }: CanProps) {
-    const { hasPermission } = usePermission();
+    const { hasPermission, hasStrictPermission } = usePermission();
 
     const [copied, setCopied] = useState(false);
     const [showDebug, setShowDebug] = useState(permissionDebugEnabled);
@@ -62,7 +67,9 @@ function Can({
             ? permission
             : [permission];
 
-        allowed = permissionsList.some((p) => hasPermission(p));
+        allowed = permissionsList.some((p) =>
+            strict ? hasStrictPermission(p) : hasPermission(p)
+        );
     }
 
     const displayValue =
