@@ -284,7 +284,6 @@ class Command(BaseCommand):
                     username=uname,
                     defaults={
                         "full_name": f"Worker {uname}",
-                        "email": f"worker_{uname}@example.com",
                         "active": True,
                         "role": worker_role
                     }

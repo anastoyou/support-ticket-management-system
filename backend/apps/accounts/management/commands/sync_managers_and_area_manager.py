@@ -50,11 +50,6 @@ SELECT
     GET_LOC_NAME(S.US_SITE) AS LOC_NAME,
     U.USR_PROFILE,
 
-    (SELECT MAIL_ID
-       FROM GOLD_LOC_LNK
-      WHERE GLL_GL_LOC_CODE = S.US_SITE
-        AND ROWNUM = 1) AS MAIL_ID,
-
     (SELECT GLL_COMP_NAME
        FROM GOLD_LOC_LNK
       WHERE GLL_GL_LOC_CODE = S.US_SITE
@@ -398,10 +393,6 @@ class Command(BaseCommand):
                 row.get("USR_PROFILE")
             ).upper()
 
-            mail_id = safe_string(
-                row.get("MAIL_ID")
-            )
-
             type1 = safe_string(
                 row.get("TYPE1")
             ).upper()
@@ -498,10 +489,6 @@ class Command(BaseCommand):
             )
 
             self.stdout.write(
-                f"MAIL_ID     : {mail_id}"
-            )
-
-            self.stdout.write(
                 f"TYPE1       : {type1}"
             )
 
@@ -589,10 +576,6 @@ class Command(BaseCommand):
 
                 self.stdout.write(
                     f"         username = {username}"
-                )
-
-                self.stdout.write(
-                    f"         email    = {mail_id}"
                 )
 
                 self.stdout.write(
@@ -838,7 +821,6 @@ class Command(BaseCommand):
                 user_obj = (
                     CustomUser.objects.create_user(
                         username=username,
-                        email=mail_id,
                         password=password,
                         full_name=username,
                         active=True,
@@ -861,8 +843,6 @@ class Command(BaseCommand):
             # -------------------------------------------------
 
             else:
-
-                user_obj.email = mail_id
 
                 user_obj.set_password(
                     password

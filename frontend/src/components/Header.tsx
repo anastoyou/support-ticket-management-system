@@ -4,7 +4,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Menu, User, LogOut, Sun, Moon, ChevronDown,
-  Mail, Phone, Shield, MessageSquare, Bell, Maximize, Minimize
+  Phone, Shield, MessageSquare, Bell, Maximize, Minimize
 } from 'lucide-react';
 import type { RootState } from '../store';
 import { clearCredentials } from '../store/authSlice';
@@ -441,10 +441,6 @@ export const Header: React.FC<HeaderProps> = ({ onToggleSidebar, pageTitle, isSi
                   <div className="flex items-center gap-2">
                     <Shield className="w-4 h-4 text-outline" />
                     <span>ID: <span className="font-semibold text-on-surface dark:text-dark-on-surface">{user?.employee_no}</span></span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Mail className="w-4 h-4 text-outline" />
-                    <span className="truncate">{user?.email}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     <Phone className="w-4 h-4 text-outline" />

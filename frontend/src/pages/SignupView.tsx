@@ -4,7 +4,7 @@ import { useDispatch } from 'react-redux';
 import { motion } from 'framer-motion';
 import { setCredentials } from '../store/authSlice';
 import {
-  User, Lock, Mail, Phone, Clock, MessageSquare,
+  User, Lock, Phone, Clock, MessageSquare,
   AlertCircle, Camera, Check, RefreshCw
 } from 'lucide-react';
 
@@ -22,7 +22,6 @@ export const SignupView: React.FC = () => {
 
   const [employeeNo, setEmployeeNo] = useState('');
   const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [password, setPassword] = useState('');
@@ -124,7 +123,7 @@ export const SignupView: React.FC = () => {
     e.preventDefault();
     setError('');
 
-    if (!employeeNo || !fullName || !email || !phone || !whatsappNumber || !password || !imageFile) {
+    if (!employeeNo || !fullName || !phone || !whatsappNumber || !password || !imageFile) {
       setError('All fields including the profile image are required.');
       return;
     }
@@ -168,7 +167,6 @@ export const SignupView: React.FC = () => {
     const formData = new FormData();
     formData.append('employee_no', employeeNo);
     formData.append('full_name', fullName);
-    formData.append('email', email);
     formData.append('phone', phone);
     formData.append('whatsapp_number', whatsappNumber);
     formData.append('password', password);
@@ -249,7 +247,6 @@ export const SignupView: React.FC = () => {
   const showNaturesError = submitted && isTechnician && selectedNatures.length === 0;
   const showEmpNoError = submitted && !employeeNo;
   const showFullNameError = submitted && !fullName;
-  const showEmailError = submitted && !email;
   const showPhoneError = (submitted && (!phone || phone.length !== 8)) || !!phoneError;
   const showWhatsappError = (submitted && (!whatsappNumber || (whatsappNumber.length !== 8 && whatsappNumber.length !== 10))) || !!whatsappError;
   const showPasswordError = submitted && !password;
@@ -450,25 +447,6 @@ export const SignupView: React.FC = () => {
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="John Doe"
                 className={`w-full px-4 py-2.5 bg-surface-container-low dark:bg-dark-surface-container-low border ${showFullNameError ? 'border-red-500 text-red-500 focus:ring-red-500' : 'border-outline-variant dark:border-dark-outline-variant'} rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent text-sm transition-all`}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-on-surface-variant dark:text-dark-on-surface-variant mb-2">
-              Email Address
-            </label>
-            <div className="relative">
-              <span className="absolute inset-y-0 left-0 flex items-center pl-3 text-outline dark:text-dark-on-surface-variant">
-                <Mail className="w-5 h-5" />
-              </span>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="john.doe@company.com"
-                className={`w-full pl-10 pr-4 py-2.5 bg-surface-container-low dark:bg-dark-surface-container-low border ${showEmailError ? 'border-red-500 text-red-500 focus:ring-red-500' : 'border-outline-variant dark:border-dark-outline-variant'} rounded-lg focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent text-sm transition-all`}
               />
             </div>
           </div>

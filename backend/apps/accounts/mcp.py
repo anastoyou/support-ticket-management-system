@@ -20,7 +20,6 @@ class AccountTools(MCPToolset):
             "username": user.username,
             "employee_no": user.employee_no,
             "full_name": user.full_name,
-            "email": user.email,
             "role": user.role.role_name if user.role else None,
             "is_superuser": bool(user.is_superuser),
             "active": bool(user.active),

@@ -426,7 +426,6 @@ export const WorkforceView: React.FC = () => {
                 )}
                 <div className="min-w-0 leading-tight">
                   <div className="font-semibold text-on-surface truncate">{item.full_name}</div>
-                  <div className="text-[11px] text-on-surface-variant truncate">{item.email}</div>
                   {item.phone && (
                     <div className="text-[10px] text-on-surface-variant/85 truncate">
                       P: {item.phone} {item.whatsapp_number && `| WA: ${item.whatsapp_number}`}
@@ -689,7 +688,6 @@ export const WorkforceView: React.FC = () => {
     employee_no: '',
     username: '',
     full_name: '',
-    email: '',
     phone: '',
     whatsapp_number: '',
     password: '',
@@ -1073,7 +1071,6 @@ export const WorkforceView: React.FC = () => {
       employee_no: '',
       full_name: '',
       username: '',
-      email: '',
       phone: '',
       whatsapp_number: '',
       password: '',
@@ -1110,7 +1107,6 @@ export const WorkforceView: React.FC = () => {
     setEmployeeForm({
       employee_no: item.employee_no || '',
       full_name: item.full_name || '',
-      email: item.email || '',
       phone: item.phone || '',
       username: item.username || '',
       whatsapp_number: item.whatsapp_number || '',
@@ -1205,7 +1201,6 @@ export const WorkforceView: React.FC = () => {
     formData.append('employee_no', employeeForm.employee_no);
     formData.append('username', employeeForm.username);
     formData.append('full_name', employeeForm.full_name);
-    formData.append('email', employeeForm.email);
     formData.append('phone', employeeForm.phone);
     formData.append('whatsapp_number', employeeForm.whatsapp_number);
     if (employeeForm.password) {
@@ -1418,7 +1413,7 @@ export const WorkforceView: React.FC = () => {
   const sourceList = isSignatureTabActive ? signatureWorkers : data;
 
   const filteredData = sourceList.filter(item => {
-    const text = (item.full_name || item.username || item.employee_no || item.phone || item.email || item.worker?.full_name || item.nature?.nature_name || '').toLowerCase();
+    const text = (item.full_name || item.username || item.employee_no || item.phone || item.worker?.full_name || item.nature?.nature_name || '').toLowerCase();
     const matchesSearch = text.includes(search.toLowerCase());
 
     if (subpage === 'employees' || !subpage) {
@@ -1861,8 +1856,6 @@ export const WorkforceView: React.FC = () => {
                               {item.role?.role_name || item.role || 'No Role'}
                             </span>
                           </div>
-
-                          <p className="text-xs text-on-surface-variant truncate">{item.email}</p>
 
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-outline pt-0.5">
                             {item.phone && <span className="">📞 {item.phone}</span>}
@@ -2340,17 +2333,6 @@ export const WorkforceView: React.FC = () => {
                           placeholder="e.g. John Doe"
                           value={employeeForm.full_name}
                           onChange={e => setEmployeeForm({ ...employeeForm, full_name: e.target.value })}
-                          className="w-full text-xs bg-surface-container border border-outline-variant p-2.5 rounded text-on-surface focus:outline-none focus:border-primary"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-medium text-on-surface-variant mb-1.5">Email Address *</label>
-                        <input
-                          required
-                          type="email"
-                          placeholder="e.g. john@example.com"
-                          value={employeeForm.email}
-                          onChange={e => setEmployeeForm({ ...employeeForm, email: e.target.value })}
                           className="w-full text-xs bg-surface-container border border-outline-variant p-2.5 rounded text-on-surface focus:outline-none focus:border-primary"
                         />
                       </div>

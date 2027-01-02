@@ -30,7 +30,6 @@ export interface StoreBriefDetails {
 export interface UserDetails {
   user_id: number;
   username: string;
-  email: string;
   employee_no: string;
   full_name: string;
   phone: string;

@@ -38,12 +38,12 @@ class DepartmentWiseValidationTestCase(TestCase):
 
         # Create users
         self.manager = CustomUser.objects.create_user(
-            username="manager1", email="m1@test.com", password="pwd",
+            username="manager1", password="pwd",
             full_name="Mgr One", role=self.role_mgr
         )
         self.manager.accessible_stores.add(self.store)
         self.worker = CustomUser.objects.create_user(
-            username="worker1", email="w1@test.com", password="pwd",
+            username="worker1", password="pwd",
             full_name="Worker One", role=self.role_tech
         )
 
@@ -223,7 +223,7 @@ class TicketStatusFilteringAPITests(APITestCase):
         self.store = Store.objects.create(store_id="S-001", store_name="Store-001", area=self.area)
         
         self.user = CustomUser.objects.create_user(
-            username="manager1", email="m1@test.com", password="pwd",
+            username="manager1", password="pwd",
             full_name="Mgr One", role=self.role_mgr
         )
         self.user.accessible_stores.add(self.store)
@@ -312,7 +312,7 @@ class StatusChangeRuleTestCase(TestCase):
         self.store = Store.objects.create(store_id="S-002", store_name="Store-002", area=self.area)
         self.dept = Department.objects.create(department_name="Test Dept")
         self.subdept = SubDepartment.objects.create(department=self.dept, sub_department_name="Sub-Dept")
-        self.user = CustomUser.objects.create_user(username="testuser2", email="t2@test.com", password="pwd", full_name="Test User 2")
+        self.user = CustomUser.objects.create_user(username="testuser2", password="pwd", full_name="Test User 2")
         self.priority = Priority.objects.create(department=self.dept, priority_name="Normal", level=1)
         self.priority_high = Priority.objects.create(department=self.dept, priority_name="High", level=2)
         
@@ -486,7 +486,7 @@ class TicketChatMessageAPITests(APITestCase):
         self.store = Store.objects.create(store_id="S-001", store_name="Store-001", area=self.area)
         
         self.user = CustomUser.objects.create_user(
-            username="manager1", email="m1@test.com", password="pwd",
+            username="manager1", password="pwd",
             full_name="Mgr One", role=self.role_mgr
         )
         self.user.accessible_stores.add(self.store)
@@ -548,15 +548,15 @@ class WorkLogAndTimeTrackingTestCase(TestCase):
         self.store = Store.objects.create(store_id="S-100", store_name="Store-100", area=self.area)
 
         self.admin = CustomUser.objects.create_user(
-            username="admin_user", email="adm@test.com", password="pwd",
+            username="admin_user", password="pwd",
             full_name="Admin User", role=self.role_admin
         )
         self.worker1 = CustomUser.objects.create_user(
-            username="tech_worker_1", email="tw1@test.com", password="pwd",
+            username="tech_worker_1", password="pwd",
             full_name="Tech Worker 1", role=self.role_tech
         )
         self.worker2 = CustomUser.objects.create_user(
-            username="tech_worker_2", email="tw2@test.com", password="pwd",
+            username="tech_worker_2", password="pwd",
             full_name="Tech Worker 2", role=self.role_tech
         )
 
@@ -786,7 +786,7 @@ class LocationApprovalThrottleTestCase(TestCase):
         self.store = Store.objects.create(store_id="S-THROTTLE-1", store_name="Throttle Store 1", area=self.area)
 
         self.user = CustomUser.objects.create_user(
-            username="manager_throttle", email="m_thr@test.com", password="pwd",
+            username="manager_throttle", password="pwd",
             full_name="Throttle Manager", role=self.role_mgr
         )
         self.user.accessible_stores.add(self.store)
@@ -1098,11 +1098,11 @@ class WorkerLeaveOverlapTests(APITestCase):
         self.role_admin = Role.objects.create(role_name="Admin")
 
         self.worker = CustomUser.objects.create_user(
-            username="tech_overlap", email="tech@test.com", password="pwd",
+            username="tech_overlap", password="pwd",
             full_name="Tech Overlap", role=self.role_tech
         )
         self.admin = CustomUser.objects.create_user(
-            username="admin_overlap", email="admin@test.com", password="pwd",
+            username="admin_overlap", password="pwd",
             full_name="Admin Overlap", role=self.role_admin, is_superuser=True
         )
         self.client.force_authenticate(user=self.worker)

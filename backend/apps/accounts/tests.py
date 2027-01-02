@@ -14,7 +14,6 @@ class PasswordResetTests(APITestCase):
             username="11111",
             employee_no="11111",
             full_name="Test User",
-            email="test@example.com",
             phone="12345678",
             whatsapp_number="98765432",
             active=True
@@ -26,7 +25,6 @@ class PasswordResetTests(APITestCase):
             username="22222",
             employee_no="22222",
             full_name="No WA User",
-            email="nowa@example.com",
             phone="87654321",
             whatsapp_number=None,
             active=True
@@ -158,7 +156,7 @@ class SignatureVerificationDepartmentTests(APITestCase):
         self.role_sm, _ = Role.objects.get_or_create(role_name="Store Manager")
 
         self.superuser = User.objects.create_superuser(
-            username="super_sig", email="super@test.local", password="pw", role=self.role_admin, full_name="Super Admin"
+            username="super_sig", password="pw", role=self.role_admin, full_name="Super Admin"
         )
         self.office_a = User.objects.create_user(
             username="oa_maint", password="pw", role=self.role_office, full_name="OA Maint", active=True
@@ -325,7 +323,6 @@ class SignatureBackgroundRemovalTests(APITestCase):
             username="tech_sig_bg",
             employee_no="90102",
             full_name="Tech Sig BG",
-            email="tech_sig_bg@example.com",
             role=self.tech_role,
             active=True,
         )
@@ -404,7 +401,6 @@ class TestingAuthBackendTests(APITestCase):
             username="99111",
             employee_no="99111",
             full_name="Testing Auth User",
-            email="testing_auth@example.com",
             password="real-password-123",
             active=True,
         )

@@ -21,13 +21,13 @@ class RoleAdmin(SearchableModelAdmin):
 @admin.register(CustomUser)
 class CustomUserAdmin(SearchableDropdownMixin, UnfoldModelAdmin, UserAdmin):
     model = CustomUser
-    list_display = ('user_id', 'profile_image_preview', 'username', 'email', 'employee_no', 'full_name',
+    list_display = ('user_id', 'profile_image_preview', 'username', 'employee_no', 'full_name',
                     'phone', 'whatsapp_number', 'role', 'has_signature', 'signature_verified',
                     'preferred_collection_store', 'secondary_collection_store',
                     'profile_updated_at', 'active', 'is_staff')
     list_filter = ('active', 'has_signature', 'signature_verified', 'is_staff', 'is_superuser', ('role', AutocompleteSelectFilter))
     list_filter_submit = True
-    search_fields = ('username', 'email', 'employee_no', 'full_name', 'phone')
+    search_fields = ('username', 'employee_no', 'full_name', 'phone')
     autocomplete_fields = ('role', 'preferred_collection_store', 'secondary_collection_store', 'signature_verified_by')
     readonly_fields = ('profile_updated_at', 'has_signature', 'signature_verified_at',
                        'profile_image_preview', 'profile_image_detail', 'signature_detail')
@@ -70,7 +70,13 @@ class CustomUserAdmin(SearchableDropdownMixin, UnfoldModelAdmin, UserAdmin):
         return "No signature image uploaded"
     signature_detail.short_description = 'Current Signature Preview'
 
-    fieldsets = UserAdmin.fieldsets + (
+    fieldsets = (
+        (None, {'fields': ('username', 'password')}),
+        ('Personal info', {'fields': ('first_name', 'last_name')}),
+        ('Permissions', {
+            'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions'),
+        }),
+        ('Important dates', {'fields': ('last_login', 'date_joined')}),
         ('Custom Info', {
             'fields': (
                 'employee_no', 'full_name', 'phone', 'whatsapp_number',

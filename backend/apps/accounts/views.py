@@ -86,7 +86,6 @@ def _serialize_auth_user_payload(user, use_subdept_dicts=True):
     return {
         "user_id": user.user_id,
         "username": user.username,
-        "email": user.email,
         "employee_no": user.employee_no,
         "full_name": user.full_name,
         "phone": user.phone,
@@ -304,7 +303,6 @@ class CustomUserViewSet(viewsets.ModelViewSet):
                 | Q(username__icontains=search)
                 | Q(employee_no__icontains=search)
                 | Q(phone__icontains=search)
-                | Q(email__icontains=search)
             )
 
         qs = qs.select_related(
@@ -528,7 +526,6 @@ class SignupView(APIView):
         from apps.stores.models import Store, SubDepartment
         employee_no = request.data.get('employee_no')
         full_name = request.data.get('full_name')
-        email = request.data.get('email')
         phone = request.data.get('phone')
         whatsapp_number = request.data.get('whatsapp_number')
         password = request.data.get('password')
@@ -539,7 +536,7 @@ class SignupView(APIView):
         nature_id = request.data.get('nature')
 
         # Validation checks
-        if not all([employee_no, full_name, email, phone, whatsapp_number, password]) or not profile_image:
+        if not all([employee_no, full_name, phone, whatsapp_number, password]) or not profile_image:
             return Response(
                 {"error": "All fields including the profile image are required."},
                 status=status.HTTP_400_BAD_REQUEST
@@ -577,13 +574,6 @@ class SignupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # Check if email already exists
-        if CustomUser.objects.filter(email=email).exists():
-            return Response(
-                {"error": "User with this Email Address already exists."},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
         # Create user
         try:
             from django.utils import timezone
@@ -593,7 +583,6 @@ class SignupView(APIView):
                 username=employee_no,
                 employee_no=employee_no,
                 full_name=full_name,
-                email=email,
                 phone=phone,
                 whatsapp_number=whatsapp_number,
                 role=role,

@@ -169,7 +169,6 @@ def serialize_user_summary(user):
         'sub_departments': sub_departments_data,
         'phone': getattr(user, 'phone', '') or '',
         'whatsapp_number': getattr(user, 'whatsapp_number', '') or '',
-        'email': getattr(user, 'email', '') or '',
     }
     if uid:
         _USER_SUMMARY_CACHE[uid] = (now, res)

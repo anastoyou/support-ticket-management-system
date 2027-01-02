@@ -97,11 +97,11 @@ class ThrottleSettingsAPITests(APITestCase):
         self.store = Store.objects.create(store_id="ST100", store_name="Store 100")
 
         self.admin = CustomUser.objects.create_user(
-            username="admin_user", email="admin@test.com", password="pwd",
+            username="admin_user", password="pwd",
             full_name="Admin", role=self.role_admin
         )
         self.office_admin_it = CustomUser.objects.create_user(
-            username="office_it", email="office_it@test.com", password="pwd",
+            username="office_it", password="pwd",
             full_name="Office Admin IT", role=self.role_office
         )
         self.office_admin_it.sub_departments.add(self.subdept_it)
@@ -289,3 +289,39 @@ class StoreTransferRequestTests(TestCase):
         self.assertEqual(StoreTransferRequest.objects.get(pk=req2).status, 'REJECTED')
         self.store_a.refresh_from_db()
         self.assertEqual(self.store_a.manager, self.manager)
+
+
+class ManagerWithoutEmailTests(TestCase):
+    """Manager accounts have no email; the login name is the username or the employee number."""
+
+    def setUp(self):
+        Role.objects.create(role_name="Store Manager")
+        self.client = APIClient()
+        self.client.force_authenticate(User.objects.create_superuser(
+            username="root", employee_no="ROOT", full_name="Root", password="x"))
+
+    def _create(self, **payload):
+        return self.client.post(
+            '/api/stores/managers/', {'full_name': 'New Manager', **payload}, format='json')
+
+    def test_username_falls_back_to_employee_no(self):
+        res = self._create(employee_no='E100')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['username'], 'E100')
+        self.assertNotIn('email', res.data)
+
+    def test_given_username_is_kept(self):
+        res = self._create(employee_no='E101', username='john')
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data['username'], 'john')
+
+    def test_username_or_employee_no_is_required(self):
+        res = self._create()
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('username', res.data)
+
+    def test_fallback_username_must_be_free(self):
+        User.objects.create_user(username='E102', full_name='Someone Else')
+        res = self._create(employee_no='E102')
+        self.assertEqual(res.status_code, 400)
+        self.assertIn('username', res.data)

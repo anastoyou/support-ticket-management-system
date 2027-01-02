@@ -1,9 +1,12 @@
 from django.db import models
-from django.contrib.auth.models import AbstractUser
+from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.contrib.auth.models import PermissionsMixin
+from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core.validators import RegexValidator
 from django.db.models.signals import m2m_changed
 from django.dispatch import receiver
 from django.conf import settings
+from django.utils import timezone
 import os
 import re
 
@@ -87,9 +90,63 @@ class Role(models.Model):
         return self.role_name
 
 
-class CustomUser(AbstractUser):
-    # Overriding the default id PK
+class CustomUserManager(BaseUserManager):
+    """Creates users from a username and password. Accounts have no email."""
+
+    def _create_user(self, username, password, **extra_fields):
+        if not username:
+            raise ValueError("The given username must be set")
+        user = self.model(username=self.model.normalize_username(username), **extra_fields)
+        user.set_password(password)
+        user.save(using=self._db)
+        return user
+
+    def create_user(self, username, password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", False)
+        extra_fields.setdefault("is_superuser", False)
+        return self._create_user(username, password, **extra_fields)
+
+    create_user.alters_data = True
+
+    def create_superuser(self, username, password=None, **extra_fields):
+        extra_fields.setdefault("is_staff", True)
+        extra_fields.setdefault("is_superuser", True)
+        if extra_fields["is_staff"] is not True:
+            raise ValueError("Superuser must have is_staff=True.")
+        if extra_fields["is_superuser"] is not True:
+            raise ValueError("Superuser must have is_superuser=True.")
+        return self._create_user(username, password, **extra_fields)
+
+    create_superuser.alters_data = True
+
+
+class CustomUser(AbstractBaseUser, PermissionsMixin):
+    """
+    Same fields as Django's AbstractUser, minus email. AbstractUser is not used as the base
+    because setting `email = None` on it still leaves an `email` attribute, which third-party
+    code (e.g. the oauth2_provider admin) takes to mean the column exists.
+    """
     user_id = models.AutoField(primary_key=True)
+    username = models.CharField(
+        "username", max_length=150, unique=True,
+        help_text="Required. 150 characters or fewer. Letters, digits and @/./+/-/_ only.",
+        validators=[UnicodeUsernameValidator()],
+        error_messages={"unique": "A user with that username already exists."},
+    )
+    first_name = models.CharField("first name", max_length=150, blank=True)
+    last_name = models.CharField("last name", max_length=150, blank=True)
+    is_staff = models.BooleanField(
+        "staff status", default=False,
+        help_text="Designates whether the user can log into this admin site.",
+    )
+    is_active = models.BooleanField(
+        "active", default=True,
+        help_text=(
+            "Designates whether this user should be treated as active. "
+            "Unselect this instead of deleting accounts."
+        ),
+    )
+    date_joined = models.DateTimeField("date joined", default=timezone.now)
     employee_no = models.CharField(
         max_length=50, unique=True, null=True, blank=True)
     full_name = models.CharField(max_length=255)
@@ -123,6 +180,11 @@ class CustomUser(AbstractUser):
         'stores.SubDepartment', blank=True, related_name='users')
     active = models.BooleanField(default=False)
     profile_updated_at = models.DateTimeField(null=True, blank=True)
+
+    objects = CustomUserManager()
+
+    USERNAME_FIELD = 'username'
+    REQUIRED_FIELDS = []
 
     class Meta:
         permissions = [
@@ -173,6 +235,12 @@ class CustomUser(AbstractUser):
                     uf.append(extra)
             kwargs['update_fields'] = uf
         super().save(*args, **kwargs)
+
+    def get_full_name(self):
+        return f"{self.first_name} {self.last_name}".strip()
+
+    def get_short_name(self):
+        return self.first_name
 
     def get_signature_status(self):
         if not self.has_signature or not self.signature:

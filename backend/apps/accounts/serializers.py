@@ -308,7 +308,7 @@ class CustomUserSerializer(serializers.ModelSerializer):
             'signature_verified_by': {'read_only': True},
         }
         fields = [
-            'user_id', 'username', 'email', 'first_name', 'last_name',
+            'user_id', 'username', 'first_name', 'last_name',
             'employee_no', 'full_name', 'phone', 'whatsapp_number', 'profile_image',
             'signature', 'has_signature',
             'signature_verified', 'signature_verified_by', 'signature_verified_at',

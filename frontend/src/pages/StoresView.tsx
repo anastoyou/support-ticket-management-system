@@ -353,7 +353,6 @@ export const StoresView: React.FC = () => {
           }
         },
         { headerName: 'Username', field: 'username', width: 120, minWidth: 105 },
-        { headerName: 'Email', field: 'email', flex: 1.2, minWidth: 150 },
         { headerName: 'Phone', field: 'phone', width: 110, minWidth: 105 },
         { headerName: 'WhatsApp', field: 'whatsapp_number', width: 110, minWidth: 105 },
         { headerName: 'Assigned Store', field: 'store.store_name', flex: 1.4, minWidth: 150, valueGetter: (p: any) => p.data?.store?.store_name || 'No Store Assigned' },
@@ -441,7 +440,6 @@ export const StoresView: React.FC = () => {
     employee_no: '',
     username: '',
     password: '',
-    email: '',
     full_name: '',
     phone: '',
     whatsapp_number: '',
@@ -519,7 +517,6 @@ export const StoresView: React.FC = () => {
       employee_no: '',
       username: '',
       password: '',
-      email: '',
       full_name: '',
       phone: '',
       whatsapp_number: '',
@@ -679,7 +676,6 @@ export const StoresView: React.FC = () => {
         employee_no: item.employee_no || '',
         username: item.username || '',
         password: '',
-        email: item.email || '',
         full_name: item.full_name || '',
         phone: item.phone || '',
         whatsapp_number: item.whatsapp_number || '',
@@ -909,7 +905,6 @@ export const StoresView: React.FC = () => {
       item.employee_no,
       item.full_name,
       item.username,
-      item.email,
       item.phone,
       item.whatsapp_number,
       item.store_id,
@@ -1119,8 +1114,6 @@ export const StoresView: React.FC = () => {
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-outline pt-0.5 text-start flex-wrap">
-                            <span>📧 {item.email || 'N/A'}</span>
-                            <span>·</span>
                             <span>🏪 {item.store?.store_name || 'No Store Assigned'}</span>
                           </div>
                         </div>
@@ -1501,8 +1494,8 @@ export const StoresView: React.FC = () => {
                       </Can>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      <Can permission="accounts.can_edit_full_manager_details">
+                    <Can permission="accounts.can_edit_full_manager_details">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label className="block text-xs font-semibold text-outline mb-1">Blog ID (Login) *</label>
                           <input
@@ -1514,32 +1507,19 @@ export const StoresView: React.FC = () => {
                             className="w-full text-xs bg-surface dark:bg-dark-surface border border-outline-variant p-2.5 rounded outline-none focus:border-primary text-on-surface dark:text-dark-on-surface"
                           />
                         </div>
-                      </Can>
-                      <div>
-                        <label className="block text-xs font-semibold text-outline mb-1">Email</label>
-                        <input
-                          type="email"
-                          placeholder="e.g. john@example.com"
-                          value={managerForm.email}
-                          onChange={e => setManagerForm({ ...managerForm, email: e.target.value })}
-                          className="w-full text-xs bg-surface dark:bg-dark-surface border border-outline-variant p-2.5 rounded outline-none focus:border-primary text-on-surface dark:text-dark-on-surface"
-                        />
-                      </div>
-                    </div>
-
-                    <Can permission="accounts.can_edit_full_manager_details">
-                      <div>
-                        <label className="block text-xs font-semibold text-outline mb-1">
-                          Password {editItem ? '(Leave blank to keep current)' : '*'}
-                        </label>
-                        <input
-                          type="password"
-                          required={!editItem}
-                          placeholder={editItem ? '•••••••• (Leave blank to keep current)' : 'Set password'}
-                          value={managerForm.password}
-                          onChange={e => setManagerForm({ ...managerForm, password: e.target.value })}
-                          className="w-full text-xs bg-surface dark:bg-dark-surface border border-outline-variant p-2.5 rounded outline-none focus:border-primary text-on-surface dark:text-dark-on-surface"
-                        />
+                        <div>
+                          <label className="block text-xs font-semibold text-outline mb-1">
+                            Password {editItem ? '(Leave blank to keep current)' : '*'}
+                          </label>
+                          <input
+                            type="password"
+                            required={!editItem}
+                            placeholder={editItem ? '•••••••• (Leave blank to keep current)' : 'Set password'}
+                            value={managerForm.password}
+                            onChange={e => setManagerForm({ ...managerForm, password: e.target.value })}
+                            className="w-full text-xs bg-surface dark:bg-dark-surface border border-outline-variant p-2.5 rounded outline-none focus:border-primary text-on-surface dark:text-dark-on-surface"
+                          />
+                        </div>
                       </div>
                     </Can>
 

@@ -1206,7 +1206,7 @@ class PaymentTransferOtpSignatureTestCase(TestCase):
             role_name="Cash Officer")
 
         self.admin_user = User.objects.create_superuser(
-            username="super_admin_pay", email="admin@test.local", password="pw", role=self.role_admin
+            username="super_admin_pay", password="pw", role=self.role_admin
         )
         self.office_admin = User.objects.create_user(
             username="office_admin_pay", password="pw", role=self.role_office, full_name="Office Admin"

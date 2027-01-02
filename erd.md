@@ -38,7 +38,6 @@ erDiagram
         int user_id PK
         string employee_no
         string full_name
-        string email
         string phone
         string whatsapp_number
         string profile_image

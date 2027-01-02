@@ -21,7 +21,7 @@ class TicketUserSerializer(serializers.ModelSerializer):
     class Meta:
         model = CustomUser
         fields = [
-            'user_id', 'username', 'email', 'employee_no', 'full_name',
+            'user_id', 'username', 'employee_no', 'full_name',
             'phone', 'whatsapp_number', 'profile_image', 'role', 'sub_departments'
         ]
 

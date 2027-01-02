@@ -31,7 +31,7 @@ class ListQueryCountTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.admin = CustomUser.objects.create_superuser(
-            username='perf_admin', password='x', email='perf@example.com', full_name='Perf Admin')
+            username='perf_admin', password='x', full_name='Perf Admin')
         cls.department = Department.objects.create(
             department_name='Perf Dept', location_approval_throttle=2)
         cls.sub_department = SubDepartment.objects.create(

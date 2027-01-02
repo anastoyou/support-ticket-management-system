@@ -62,7 +62,6 @@ class Command(BaseCommand):
                 self.stdout.write(f"Full Name: {user.full_name}")
                 self.stdout.write(
                     f"Role: {user.role.role_name if user.role else 'No Role'}")
-                self.stdout.write(f"Email: {user.email}")
                 self.stdout.write(f"Active: {user.active}")
 
                 # Fetch and print permissions

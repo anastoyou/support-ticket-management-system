@@ -76,7 +76,7 @@ class ManagerSerializer(serializers.ModelSerializer):
         from apps.accounts.models import CustomUser
         model = CustomUser
         fields = [
-            'user_id', 'employee_no', 'username', 'password', 'email', 'full_name', 'phone', 
+            'user_id', 'employee_no', 'username', 'password', 'full_name', 'phone', 
             'whatsapp_number', 'role', 'store', 'store_id', 'accessible_stores', 'active', 'last_login', 'profile_image'
         ]
         depth = 1
@@ -103,6 +103,12 @@ class ManagerSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'employee_no': 'A user with this Employee ID already exists.'})
 
         username = attrs.get('username')
+        if not instance and not (username and username.strip()):
+            # New managers without a username log in with their employee number
+            username = (emp_no or '').strip()
+            if not username:
+                raise serializers.ValidationError({'username': 'A username or Employee ID is required.'})
+            attrs['username'] = username
         if username and isinstance(username, str) and username.strip():
             clean_username = username.strip()
             qs = CustomUser.objects.filter(username__iexact=clean_username)
@@ -110,15 +116,6 @@ class ManagerSerializer(serializers.ModelSerializer):
                 qs = qs.exclude(pk=instance.pk)
             if qs.exists():
                 raise serializers.ValidationError({'username': 'A user with this username already exists.'})
-
-        email = attrs.get('email')
-        if email and isinstance(email, str) and email.strip():
-            clean_email = email.strip()
-            qs = CustomUser.objects.filter(email__iexact=clean_email)
-            if instance:
-                qs = qs.exclude(pk=instance.pk)
-            if qs.exists():
-                raise serializers.ValidationError({'email': 'A user with this email already exists.'})
 
         return attrs
 
@@ -145,13 +142,9 @@ class ManagerSerializer(serializers.ModelSerializer):
             except Role.DoesNotExist:
                 role = None
 
-        email = validated_data.get('email')
-        username = validated_data.get('username') or email
-
         user = CustomUser.objects.create(
             employee_no=validated_data.get('employee_no'),
-            username=username,
-            email=email,
+            username=validated_data['username'],
             full_name=validated_data.get('full_name'),
             phone=validated_data.get('phone'),
             whatsapp_number=validated_data.get('whatsapp_number'),
@@ -193,7 +186,6 @@ class ManagerSerializer(serializers.ModelSerializer):
                 can_edit_full = False
 
         instance.full_name = validated_data.get('full_name', instance.full_name)
-        instance.email = validated_data.get('email', instance.email)
         instance.phone = validated_data.get('phone', instance.phone)
         instance.whatsapp_number = validated_data.get('whatsapp_number', instance.whatsapp_number)
         if 'active' in validated_data:

@@ -34,7 +34,7 @@ class EmergencyDraftTests(TestCase):
         self.store_user = CustomUser.objects.create_user(
             username='draft_store', password='pw', role=self.role_store)
         self.office = CustomUser.objects.create_superuser(
-            username='draft_office', password='pw', email='office@example.invalid')
+            username='draft_office', password='pw')
 
         self.store = Store.objects.create(
             store_id='DR-S1', store_name='Draft Store', short_code='DRS')
